@@ -22,11 +22,16 @@
 //
 // PROVENANCE — VENDORED, DETACHED. The Bash operand parser (tokenize, substitutions,
 // heredocs, eval / bash -c / xargs / source handling, Grep glob analysis) is copied from
-// GSD's hooks/gsd-secret-read-guard.js (gsd-hook-version 1.19.0, sha256 48bf0a185be5be4b…),
-// with lib/hook-exit.js and lib/filename-classification.js inlined. /gsd:update does NOT
+// GSD's hooks/gsd-secret-read-guard.js (gsd-hook-version 1.22.0, sha256 667651de3c85d8f7…),
+// with lib/hook-exit.js and lib/filename-classification.js inlined; its tokenizer and
+// dollar-quoting readers live in dhx/lib/shell-tokenize.js. A command holding dollar-quoting
+// (`$'…'`, `$"…"`, `$${`, `$$(`, a quote with `((` / `$[`) is scanned under bash's, zsh's and
+// dash's reading and then the plain one, and denied on any (GSD #5255), within work budgets
+// set once per command. /gsd:update does NOT
 // touch this file: a GSD parser fix must be hand-synced here — rebuild with
 // `python3 scripts/vendor-dhx-key-read-guard.py` (it asserts the source sha). GSD's own guard keeps running beside
-// this one for .env / .secrets. Changed from GSD: the name predicate (key names,
+// this one for .env / .secrets, and alone enforces GSD's gsd-debugger launch rule (#5214) and its
+// project exemption list (#4432), neither carried here. Changed from GSD: the name predicate (key names,
 // IdentityFile targets, .aws/credentials, whole .ssh / .aws directories) and fragment
 // matching inside operands; exemptions for key USE (the -i / IdentityFile= value of
 // ssh / scp / sftp / ssh-copy-id; ssh-add and ssh-keygen entirely), for grep-family
@@ -45,8 +50,7 @@
 // is broad — `/`, home or an ancestor of it, the session cwd or an ancestor, a git repo root,
 // a Windows drive / Users dir, or unknowable (`$(pwd)`, a bare `$VAR`). Named subdirectories
 // pass. `compose config` is denied unless --quiet / --no-interpolate / a listing flag, because
-// it renders env_file VALUES into its output. The scan runs in its own try/catch: a throw
-// there skips the container checks only and never unwinds the key checks.
+// it renders env_file VALUES into its output. A throw in the scan denies (FAILS CLOSED below).
 //
 // CONFIGURED SECRET FILES (dhx addition, 2026-10-08 — hooks docs/decisions.md row of that
 // date). File-mounted Compose secrets (relater docker/secrets/*) carry names neither GSD's
@@ -65,15 +69,21 @@
 //
 // FAILS CLOSED (dhx, 2026-10-13 — hooks docs/decisions.md § dhx-key-read-guard fails closed).
 // A hook-internal error DENIES (exit 2, "Key read guard: internal error"), unlike the GSD
-// original: the crash policy, a throw in the container scan, and stdin still open after 3 s
-// (vendor transform K7). The manifest entry carries onFailure: "block" and launches through
+// original: the crash policy, a throw in the container scan, a shell reading that errors (GSD
+// logs `reading-failed` and allows), and stdin still open after 3 s (vendor transform K7). GSD's
+// own limits deny as GSD does: a scan past its work budget or the parser's stack is
+// `command-too-complex`, a `$'…'` that never closes or does not decode `ansi-c-unterminated` /
+// `ansi-c-undecodable`. The manifest entry carries onFailure: "block" and launches through
 // dhx-node-run.sh, so a timeout or a node that cannot start denies too (HP-088).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
 // custom IdentityFile name is protected only on a path that also shows `.ssh` (the
-// prefilter). Containers: a
+// prefilter), and the prefilter reads raw text, so a `$'…'` that encodes every letter of
+// `id_` / `.ssh` / `.aws` is not scanned. Dollar-quoting: GSD's stated #5255 gaps hold here
+// (a `$'…'` inside `${…}` text, a name joined to an expansion, some arithmetic; GSD #5945 /
+// #6132). Containers: a
 // named subdirectory holding a dotenv, compose.yaml `env_file:` / `volumes:`, image-defined
 // commands, `docker inspect` / `exec … env`, and a flag-shaped word in a container's own
 // argv (denied — scan-everything's price) are not distinguished by text; a -e / --env value
@@ -102,7 +112,9 @@ function crash(onCrash) {
 }
 
 // Inlined from GSD hooks/lib/filename-classification.js. Win32 strips trailing dots and
-// spaces per path component, so `id_rsa.` resolves to `id_rsa` — normalize first.
+// spaces per path component, so `id_rsa.` resolves to `id_rsa` — normalize first. lastSegment
+// always splits on `\` as well as `/` (GSD's optional `backslashSeparates` is not taken, see
+// namesKeyOperand).
 function normalizeWindowsBasename(name) {
   if (typeof name !== 'string' || name === '') return '';
   let end = name.length;
@@ -124,6 +136,31 @@ const MAX_COMMAND_LENGTH = 1024 * 1024;
 
 // Recursion budget for `$( )` / backtick / `<( )` / nested-shell rescans.
 const MAX_NESTING_DEPTH = 3;
+
+// Work budget for one Bash command, in characters tokenized, across every
+// pass the scan makes over it (#5255): scanBashCommand sets it once, and every
+// reading, nested rescan, second look and heredoc pass spends from it. A
+// command holding a reading trigger (`$'`, `$"`, `$${`, `$$(`, or a quote with
+// `((` or `$[`; readsEachWay) is scanned under four readings and then, when
+// they find nothing, four more times by readAsBefore, so its text costs 8 times
+// its length; a nested body that holds one (`$( )`, backticks, `<( )`,
+// `eval`, `bash -c`, a heredoc or here-string fed to a shell) costs 8 times its
+// own length on top, at each level; and a command holding `<<` is scanned
+// again under #5513's other heredoc readings (findKeyReadUnderOtherReadings),
+// up to three passes, or five when a heredoc tag holds a brace. A heredoc file
+// write holding a trigger therefore costs about 24 times its length. The
+// separators every tokenize finds are bounded separately (MAX_SCAN_SEPARATORS),
+// the debugger-spawn check's included. The most any of 1,384,856 distinct real
+// agent commands needed was 3,040,992 (a 126,708-character heredoc write). The
+// costliest shape measured is 1 MiB of redirections in one segment (`b<>`
+// repeated) after a `$'a'`, which the spawned hook scans to the end in at most
+// 2.2 s wall, 2.5 s CPU, at load 42 on 32 cores; at the same load `next`'s own
+// costliest, 1 MiB of `a;b&`, took up to 2.6 s wall. That keeps the hook well
+// inside the 8 s after which the Kilo and OpenCode adapters allow a command.
+// A command that needs more is denied as
+// `command-too-complex` rather than scanned on. Characters here, and in
+// MAX_COMMAND_LENGTH, are UTF-16 code units (`String.length`).
+const MAX_SCAN_CHARACTERS = 8 * MAX_COMMAND_LENGTH;
 
 // Brace-alternative budget for a Grep glob before it is denied as too complex.
 const MAX_GLOB_ALTERNATIVES = 64;
@@ -158,8 +195,11 @@ const KEY_USE_COMMANDS = new Set(['ssh-add', 'ssh-keygen']);
 // stdbuf(1), setsid(1) and bash's `command`/`exec`. A wrong entry fails open
 // (the option's value becomes the command word), so keep it to the man pages.
 const WRAPPERS = new Map([
-  ['sudo', { short: 'CDghpRrTtUu', long: ['--close-from', '--chdir', '--group', '--host', '--prompt', '--chroot', '--role', '--command-timeout', '--type', '--other-user', '--user'] }],
-  ['doas', { short: 'Cu' }],
+  ['sudo', { short: 'aCcDghpRrTtUu', long: ['--auth-type', '--close-from', '--login-class', '--chdir', '--group', '--host', '--prompt', '--chroot', '--role', '--command-timeout', '--type', '--other-user', '--user'],
+    // No-value long options, so an exact one never prefix-matches a longer
+    // valued one (`--login` vs `--login-class`).
+    flags: ['--askpass', '--background', '--bell', '--edit', '--help', '--list', '--login', '--non-interactive', '--preserve-env', '--preserve-groups', '--remove-timestamp', '--reset-timestamp', '--set-home', '--shell', '--stdin', '--validate', '--version'] }],
+  ['doas', { short: 'aCu' }],
   ['env', { short: 'uCSaP', long: ['--unset', '--chdir', '--split-string', '--argv0'], assigns: true }],
   ['nice', { short: 'n', long: ['--adjustment'] }],
   ['nohup', {}],
@@ -371,6 +411,13 @@ function namesKey(tok) {
     if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }
   }
   return false;
+}
+
+// GSD #5883 reads a `\` in a regex-shaped Bash word (one holding `|`, `*` or `?`) as an escape, not a
+// path separator. The key class keeps `\` a separator in every word, and namesKey splits a word with
+// whitespace into fragments itself, so an operand here is checked at least as strictly as GSD checks it.
+function namesKeyOperand(tok) {
+  return namesKey(tok);
 }
 
 // ---------------------------------------------------------------------------
@@ -972,6 +1019,17 @@ function globAltSelectsKey(alt, full) {
   return keyProbes().some((probe) => res.some((re) => re.test(probe)));
 }
 
+// classifyGrepGlob, with a glob of so many brace groups that expanding them
+// overflows the stack denied as `glob-too-complex`.
+function grepGlobVerdict(glob) {
+  try {
+    return classifyGrepGlob(glob);
+  } catch (e) {
+    if (e instanceof RangeError) return 'glob-too-complex';
+    throw e;
+  }
+}
+
 // Returns null (allowed), 'key-read', or 'glob-too-complex'.
 function classifyGrepGlob(glob) {
   // Segment via the SAME `lastSegment` helper Read/Bash use (namesKey),
@@ -989,7 +1047,7 @@ function classifyGrepGlob(glob) {
 }
 
 // ---------------------------------------------------------------------------
-// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)
+// Bash command scan — dollar-quoting and pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)
 // ---------------------------------------------------------------------------
 
 // Node compile cache for the ./lib modules below (the deny re-evaluator is most of the
@@ -1003,7 +1061,12 @@ try {
   while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);
   if (!/^\/proc(?:\/|$)/.test(fs.realpathSync(anc))) require('module').enableCompileCache(ccDir);
 } catch { /* an older node, or an unwritable cache: compile as before */ }
-const { tokenize, setHeredocReading } = require('./lib/shell-tokenize.js');
+// The tokenizer's internal entry points: each reading is passed explicitly, and the reader
+// budget is the one this scan sets per command.
+const {
+  tokenizeReading, READINGS, setHeredocReading, braceTagSeen, clearBraceTagRead, setAsBefore,
+  setReaderBudget, readerBudget, SCAN_BUDGET_SPENT,
+} = require('./lib/shell-tokenize.js');
 // The deny re-evaluator (see header) runs on the same tokenizer.
 const denyRules = require('./lib/deny-rules.js');
 // Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).
@@ -1032,14 +1095,14 @@ function operandNamesSecret(text) {
   if (v.startsWith('--')) {
     const eq = v.indexOf('=');
     if (eq !== -1) v = v.slice(eq + 1);
-    return namesKey(v);
+    return namesKeyOperand(v);
   }
-  if (!/^-[^-]./.test(v)) return namesKey(v);
-  if (namesKey(v.slice(2))) return true;
+  if (!/^-[^-]./.test(v)) return namesKeyOperand(v);
+  if (namesKeyOperand(v.slice(2))) return true;
   let end = 1;
   while (end < v.length && CLUSTER_FLAG_CHAR_RE.test(v[end])) end++;
-  if (end > 2 && namesKey(v.slice(end))) return true;
-  return v[end] === '=' && namesKey(v.slice(end + 1));
+  if (end > 2 && namesKeyOperand(v.slice(end))) return true;
+  return v[end] === '=' && namesKeyOperand(v.slice(end + 1));
 }
 
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -1054,7 +1117,9 @@ const GROUPING_SEPS = new Set(['(', ')', '{', '}']);
 function wrapperOptionWidth(word, spec) {
   if (word.startsWith('--')) {
     if (word.includes('=')) return 1;
-    // getopt_long accepts any unambiguous prefix (`--adj 5`).
+    // getopt_long takes an exact match over any longer option it prefixes
+    // (`sudo --login` is not `--login-class`), else any unambiguous prefix (`--adj 5`).
+    if ((spec.flags || []).includes(word)) return 1;
     return word.length > 2 && (spec.long || []).some((l) => l.startsWith(word)) ? 2 : 1;
   }
   const valued = spec.short || '';
@@ -1134,6 +1199,22 @@ function nameOnlyOperandIndices(base, operands) {
   if (base === 'git') return gitPathspecIndices(operands);
   if (base === 'cp' || base === 'mv') return copyDestinationIndices(operands);
   return new Set();
+}
+
+// `xargs <sub-command words>`: the word index of the sub-command, or -1.
+// `argFile` is true when `-a`/`--arg-file` replaces stdin.
+function xargsSubCommand(operands) {
+  let argFile = false;
+  for (let m = 0; m < operands.length; m++) {
+    const t = operands[m].text;
+    if (t === '-a' || t === '--arg-file') { argFile = true; m++; continue; }
+    if (t.startsWith('--arg-file=')) { argFile = true; continue; }
+    if (XARGS_VALUE_FLAGS.has(t)) { m++; continue; }
+    if (t.startsWith('--') && t.includes('=')) continue;
+    if (t.startsWith('-')) continue; // no-value flag (-0 -r -t -p) or long flag
+    return { subIdx: m, argFile };
+  }
+  return { subIdx: -1, argFile };
 }
 
 // True when `text` is a listed long option, or a short cluster (`-co`) whose
@@ -1221,8 +1302,8 @@ function reconstructedScript(words) {
 }
 
 // Same rule applied to a `<( … )` / `>( … )` inner script's first segment.
-function reconstructedProcsub(inner) {
-  const { tokens } = tokenize(inner);
+function reconstructedProcsub(inner, reading) {
+  const { tokens } = tokenizeCharged(inner, reading);
   const words = [];
   for (const t of tokens) {
     if (t.kind === 'sep') break;
@@ -1246,36 +1327,313 @@ function precedingOp(s, bySeg, sepAfter) {
   return { op, prevSeg: p };
 }
 
+// Set while findKeyReadUnderOtherReadings runs a pass, so findKeyRead keeps braceTagRead.
+let inHeredocPass = false;
+
 // #5513: the same scan under the other readings of a heredoc: bash 3.2.57's `$( )` span
 // (bodies not skipped) and the earlier tag reading (tag ends at any whitespace). Only a
 // command that opens a heredoc can read differently, so the extra passes are skipped for
-// every other command.
+// every other command. One that met a brace tag gets both span readings with the brace
+// read the earlier way as well: that test is the flag, not the text, because a body can
+// spell its `<<` so that only the nested scan sees it (`eval ': <''<} …'`).
 function findKeyReadUnderOtherReadings(command) {
-  if (!command.includes('<<')) return null;
-  for (const [bodiesSkipped, tagsAsWords] of [[false, true], [true, false]]) {
-    setHeredocReading(bodiesSkipped, tagsAsWords);
+  const scanUnder = (bodiesSkipped, tagsAsWords, braceTags) => {
+    setHeredocReading(bodiesSkipped, tagsAsWords, braceTags);
+    inHeredocPass = true;
     try {
-      const hit = findKeyRead(command, 0);
-      if (hit) return hit;
+      return findKeyRead(command, 0);
     } finally {
-      setHeredocReading(true, true);
+      setHeredocReading(true, true, true);
+      inHeredocPass = false;
     }
+  };
+  const hit = command.includes('<<') ? scanUnder(false, true, true) || scanUnder(true, false, true) : null;
+  if (hit || !braceTagSeen()) return hit;
+  return scanUnder(true, true, false) || scanUnder(false, true, false);
+}
+
+// Returns the block as `{ code, text }` — a secret read (secretRead), or a
+// `$'…'` word with no value to check (tokenize's `unreadable`) — or null. A command holding dollar-quoting,
+// or a run of `$` before `{` or `(` (where bash and zsh read the run
+// differently, tokenize), is scanned under every reading (see the
+// dollar-quoting section): bash's, zsh's and dash's readings first, then the
+// plain one, which is the scan as it was before #5255. A command holding neither
+// gets the plain scan alone, so for it the guard is the pre-#5255 guard by
+// construction, and for a brace in a heredoc tag by the extra passes
+// (findKeyReadUnderOtherReadings). "Holding" is tested on the text with its `\<newline>`
+// continuations removed, because bash joins them before it reads a quote:
+// `$\<newline>'x'` is `$'x'`. A run of 2+ `$` before `{` or `(` always ends in
+// `$${` or `$$(`, so a substring test finds it in linear time.
+function findKeyRead(command, depth) {
+  if (depth > 0) return readEachWay(command, depth);
+  if (!inHeredocPass) clearBraceTagRead();
+  heldNested = null;
+  scanUnfinished = false;
+  readingsRan = false;
+  if (!budgetHeld) {
+    scanBudget = MAX_SCAN_CHARACTERS;
+    setReaderBudget(MAX_SCAN_CHARACTERS);
+    budgetSize = MAX_SCAN_CHARACTERS;
+    separatorSteps = MAX_SCAN_SEPARATORS;
+    separatorSize = MAX_SCAN_SEPARATORS;
+    scanSpent = false;
   }
+  let hit = null;
+  let failure = null;
+  try {
+    hit = readEachWay(command, 0);
+  } catch (e) {
+    if (unfinishedBy(e)) scanUnfinished = true;
+    else failure = e;
+  }
+  // A parser error in the plain reading is the hook's crash (fail open, see
+  // header), but only after the scan with the `${…}` reader off has had its say, and
+  // a scan that could not finish is still denied.
+  const unfinished = scanUnfinished;
+  if (hit === null && readingsRan && (!unfinished || failure !== null)) hit = readAsBefore(command);
+  if (hit !== null) return hit;
+  if (heldNested !== null) return heldNested;
+  if (unfinished || scanUnfinished) return { code: 'command-too-complex', text: '' };
+  if (failure !== null) throw failure;
   return null;
+}
+
+// Set when readEachWay ran the readings on `command` or a body it rescans.
+let readingsRan = false;
+
+// Set while scanBashCommand runs, so findKeyRead leaves the budgets alone.
+let budgetHeld = false;
+
+// The size the budgets were last set to (workSpent).
+let budgetSize = MAX_SCAN_CHARACTERS;
+
+// The Bash scan of `command`: findKeyRead, then #5513's heredoc passes
+// (findKeyReadUnderOtherReadings), every one of them, with readAsBefore
+// inside each, on ONE pair of budgets set here (scanBudget, readerSteps).
+// A pass that finds the budgets spent stops at once, so the scan's total work
+// is bounded per command, not per pass: a command with no read found by then
+// is `command-too-complex`. The Kilo and OpenCode adapters run the hook under
+// an 8 s timeout and allow a command whose hook it kills, so the bound is on
+// the whole command. `budget` is for tests, which pin the boundary on a small
+// one; the hook passes none.
+function scanBashCommand(command, budget = MAX_SCAN_CHARACTERS, separatorBudget = MAX_SCAN_SEPARATORS) {
+  scanBudget = budget;
+  setReaderBudget(budget);
+  budgetSize = budget;
+  separatorSteps = separatorBudget;
+  separatorSize = separatorBudget;
+  scanSpent = false;
+  budgetHeld = true;
+  try {
+    return findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);
+  } finally {
+    budgetHeld = false;
+  }
+}
+
+// The work the last scan charged against the budgets it had: characters to
+// scanCommand's (`scan`) and the readers' (`reader`), separators to
+// separatorSteps (`separators`), and whether a charge found one spent
+// (`exhausted`). These are work done: a refused character charge charges
+// nothing, and a tokenize's separators are charged after it ran.
+function workSpent() {
+  const spent = (left) => budgetSize - left;
+  return {
+    scan: spent(scanBudget), reader: spent(readerBudget().left), separators: separatorSize - separatorSteps, exhausted: readerBudget().spent || scanSpent,
+  };
+}
+
+// The scan of `command` with the `${…}` reader off, at every depth, and its
+// verdict, whatever it is. The reader ends a `${…}` where the shell does far
+// more often, but where the shell's grammar outruns it (a `#` comment or a
+// `case` pattern's `)` in a `$( )` in a `${…}`) it can end one later than the
+// shell and miss a read the simple end found. So nothing that scan blocks is
+// allowed: findKeyRead runs it on a command the readings found nothing in,
+// and blocks on what it blocks. It spends the command's budget, and fails closed
+// (`command-too-complex`). A command the readings could not finish is denied
+// anyway, so it is not read again; nor is one no reading reached, which that
+// scan reads exactly as the plain one does.
+function readAsBefore(command) {
+  setAsBefore(true);
+  scanUnfinished = false;
+  let hit = null;
+  try {
+    hit = readEachWay(command, 0);
+  } catch (e) {
+    if (!unfinishedBy(e)) throw e;
+    scanUnfinished = true;
+  } finally {
+    setAsBefore(false);
+  }
+  return hit;
+}
+
+// Set when a reading could not finish: the stack overflowed somewhere in
+// it, or the command spent MAX_SCAN_CHARACTERS. Before, the plain reading's overflow reached the hook's fail-open
+// crash policy, and the other readings' overflows were dropped, so past the
+// overflow depth a command the scan had not finished was allowed — and the
+// readings overflow sooner than the scan before #5255 did, so some commands
+// that scan denied were allowed. A read found by any reading is still reported
+// as that read; only a command with no read found and an unfinished reading
+// is denied as `command-too-complex`. findKeyRead resets it per command.
+let scanUnfinished = false;
+
+// What is left of MAX_SCAN_CHARACTERS for the current command; scanCommand
+// throws SCAN_BUDGET_SPENT, charging nothing, when a scan would take more than
+// is left, and every later scan of the command throws at once, so an
+// over-budget command stops in one pass.
+let scanBudget = MAX_SCAN_CHARACTERS;
+
+// Set when a charge would take more than is left: readerSpent for readerSteps,
+// scanSpent for scanBudget and separatorSteps. Every later charge to the same
+// budget in the same command then throws too, so a pass that finds it spent
+// stops at once.
+// The readers' latch stops only the readings that charge them, so the plain
+// reading still runs, and can still name a read, after they have spent theirs.
+let scanSpent = false;
+
+// The separators (`;`, `|`, `&&`, a newline, `(` …) the tokenizes of one Bash
+// command may produce, across every pass (separatorSteps). A scan's work is
+// mostly per segment — grouping its tokens, resolving its command, checking
+// its operands — so a command cut into many short segments costs far more per
+// character than one long one, which the character budgets do not see: with
+// those alone, 1 MiB of `x;y|` after a `$'a'` took about 5.7 s of CPU, and
+// 1 MiB of `a ` 0.6 s. With this budget each such shape is denied in at most
+// 1.5 s wall at load 42, and the costliest shape left spends the character
+// budget (MAX_SCAN_CHARACTERS). Every pass re-tokenizes what it reads, and a
+// nested body is read again at each outer pass, so the charge on a script a
+// shell reads from a heredoc is a fixed multiple of its length, set by its
+// nesting. With a reading trigger in it, each character of a `bash <<'EOF'`
+// script is scanned about 120 times and charged up to about 33 separators,
+// and such scripts are denied from about 16,000-70,000 characters by shape;
+// inside `$( )` or a second heredoc each is scanned about 500 times and
+// charged up to about 130, and they are denied from about 4,000-17,000. The
+// most any of the 1,384,856 real agent commands above needs is 20,043 (a
+// 4,543-character heredoc commit message).
+const MAX_SCAN_SEPARATORS = 512 * 1024;
+
+// The separators left in the current command, set with scanBudget.
+let separatorSteps = MAX_SCAN_SEPARATORS;
+
+// The size separatorSteps was last set to (workSpent).
+let separatorSize = MAX_SCAN_SEPARATORS;
+
+// Charges `n` to scanBudget the same way.
+function chargeScan(n) {
+  if (scanSpent || n > scanBudget) {
+    scanSpent = true;
+    throw SCAN_BUDGET_SPENT;
+  }
+  scanBudget -= n;
+}
+
+// Charges the `n` separators a tokenize found to separatorSteps, after it has
+// run, so they are charged even when they take more than is left (workSpent
+// then reports more than the budget), and then throws SCAN_BUDGET_SPENT.
+function chargeSeparators(n) {
+  if (scanSpent) throw SCAN_BUDGET_SPENT;
+  separatorSteps -= n;
+  if (separatorSteps < 0) {
+    scanSpent = true;
+    throw SCAN_BUDGET_SPENT;
+  }
+}
+
+// tokenize, charged: its separators to separatorSteps, and, for a scan
+// (scanCommand), `str`'s characters to scanBudget before it runs. Every
+// tokenize the hook runs on a Bash command goes through here, so its work on
+// the command is bounded as a whole. The others — a process substitution's first
+// segment and the substitution a produced name comes from (producedKeyName) —
+// charge separators only: their cost is per segment, a tokenize alone is cheap
+// per character, and they read text the scan has already charged.
+function tokenizeCharged(str, reading, chargeCharacters = false) {
+  if (chargeCharacters) chargeScan(str.length);
+  const result = tokenizeReading(str, reading);
+  let separators = 0;
+  for (const t of result.tokens) if (t.kind === 'sep') separators++;
+  chargeSeparators(separators);
+  return result;
+}
+
+
+// Whether `e` means a reading could not finish, rather than a parser bug.
+function unfinishedBy(e) {
+  return e instanceof RangeError || e === SCAN_BUDGET_SPENT;
+}
+
+// The first error in a reading that was not a limit: a bug. The other scans run
+// on, and their denials stand; when none denies, the hook denies on it (dhx K7,
+// main), since what that reading alone would have denied is lost with it.
+let readingBug = null;
+
+// A word with no value to check found in a body the scan rescans, held so that
+// a read later in the same pass is the block reported. Nested bodies are
+// reached from several scanners, and each stops at the first hit, so it is
+// held here, the one way into them, and each gets null. It denies the command
+// either way, so what it costs is the name of a read only a later pass sees.
+let heldNested = null;
+
+// The readings of `command`, then the plain scan, as described above.
+function readEachWay(command, depth) {
+  const hit = scanEachWay(command, depth);
+  if (depth === 0 || hit === null || hit.code === 'key-read') return hit;
+  if (heldNested === null) heldNested = hit;
+  return null;
+}
+
+// A secret read outranks a word with no value to check, so which block a
+// command gets does not hang on which reading reported first.
+function scanEachWay(command, depth) {
+  if (!readsEachWay(command)) return scanCommand(command, depth, false);
+  readingsRan = true;
+  let unreadable = null;
+  for (const shell of READINGS) {
+    let hit = null;
+    try {
+      hit = scanCommand(command, depth, shell);
+    } catch (e) {
+      // These readings can reach code the plain one does not: an ANSI-C
+      // reading decodes text the plain reading takes literally — a `bash -c $'…'` body whose
+      // escaped quotes decode into thousands of nested `"$( )"` overflows the
+      // stack in findParenClose. An error here must not cost the plain
+      // reading's verdict, which is the one the guard gave before #5255; an
+      // overflow, or a spent budget, still leaves the command unfinished
+      // (findKeyRead).
+      if (unfinishedBy(e)) scanUnfinished = true;
+      else if (readingBug === null) readingBug = e;
+    }
+    if (hit !== null && hit.code === 'key-read') return hit;
+    if (unreadable === null) unreadable = hit;
+  }
+  return scanCommand(command, depth, false) || unreadable;
+}
+
+// Whether `command` holds a form the readings are for (findKeyRead).
+function readsEachWay(command) {
+  const joined = command.includes('\\\n') ? command.replace(/\\\n/g, '') : command;
+  return joined.includes("$'") || joined.includes('$"') || joined.includes('$${') || joined.includes('$$(')
+    // zsh's arithmetic holding a quote (zshMathEnd): `$[`, `$((` and `((`.
+    || ((joined.includes('"') || joined.includes("'")) && (joined.includes('((') || joined.includes('$[')));
+}
+
+// A Bash block for a read of the secret file `text` names.
+function secretRead(text) {
+  return { code: 'key-read', text };
 }
 
 // Names produced by a `$( )` / backtick substitution that feeds a READING command's operand
 // (`cat "$(ls ~/.ssh/id_*)"`). The producer (ls, find, echo, …) reads nothing, so the nested
 // scan exempts it; here, in the reading command's own context, its operands are the file
 // names about to be read. A non-reading or key-using outer command (`chmod`, `ssh-add`)
-// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes.
+// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes. The
+// substitution is read under the reading that found it.
 const NAME_PRODUCERS = new Set(['ls', 'find', 'echo', 'printf', 'realpath', 'readlink', 'basename', 'dirname']);
-function producedKeyName(subs) {
+function producedKeyName(subs, reading) {
   if (!Array.isArray(subs)) return null;
   for (const sub of subs) {
     if (!KEY_PREFILTER_RE.test(sub)) continue;
     const words = [];
-    for (const t of tokenize(sub).tokens) {
+    for (const t of tokenizeCharged(sub, reading).tokens) {
       if (t.kind === 'sep') break;
       if (t.kind === 'word') words.push(t);
     }
@@ -1429,8 +1787,8 @@ function containerExecBody(operands) {
 function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // Returns the offending operand text (setting containerHitCode) or null. A throw here is
-// re-raised to the outer catch, which denies (K7, 2026-10-13; it used to skip the container
-// checks and go on to the ordinary key checks — a silent fail-open).
+// re-raised: under a shell reading it becomes readingBug, under the plain reading the hook's
+// crash, and both deny (K7).
 function scanContainerSegment(base, operands) {
   containerHitCode = null;
   try {
@@ -1471,9 +1829,11 @@ function scanContainerSegment(base, operands) {
   return null;
 }
 
-// Returns the offending token text, or null.
-function findKeyRead(command, depth) {
-  const { tokens, nested } = tokenize(command);
+// One reading of `command`: `reading` is false for the plain reading, or the
+// shell ('bash' | 'zsh' | 'dash') whose reading it is; an ANSI-C reading
+// (bash's, zsh's) uses that shell's `$'…'` values.
+function scanCommand(command, depth, reading) {
+  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);
 
   for (const sub of nested) {
     if (depth < MAX_NESTING_DEPTH) {
@@ -1518,7 +1878,7 @@ function findKeyRead(command, depth) {
           k++;
           if (t.text.endsWith('<<<')) hereStrings.push(target.text); // stdin data for a shell
           // Input redirects are reads regardless of the command's exemption.
-          else if (t.read && namesKey(target.text)) return target.text;
+          else if (t.read && namesKeyOperand(target.text)) return secretRead(target.text);
         }
         continue;
       }
@@ -1537,7 +1897,7 @@ function findKeyRead(command, depth) {
     let containerSkip = null;
     if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {
       const hit = scanContainerSegment(runtimeBase(base), operands);
-      if (hit !== null) return hit;
+      if (hit !== null) return secretRead(hit);
       containerSkip = containerMountIndexes(operands);
       const exec = containerExecBody(operands);
       if (exec !== null && depth < MAX_NESTING_DEPTH) {
@@ -1560,26 +1920,26 @@ function findKeyRead(command, depth) {
     if (base === 'source' || base === '.') {
       for (const w of operands) {
         if (w.procsub !== undefined && depth < MAX_NESTING_DEPTH) {
-          const src = reconstructedProcsub(w.procsub);
+          const src = reconstructedProcsub(w.procsub, reading);
           if (src !== null) {
             const hit = findKeyRead(src, depth + 1);
             if (hit) return hit;
           }
-        } else if (operandNamesSecret(w.text)) return w.text;
+        } else if (operandNamesSecret(w.text)) return secretRead(w.text);
       }
       continue;
     }
 
     // xargs turns stdin file names into a sub-command's operands.
     if (base === 'xargs' && depth < MAX_NESTING_DEPTH) {
-      const hit = scanXargsPipe(operands, s, bySeg, sepAfter, depth);
+      const hit = scanXargsPipe(operands, s, bySeg, sepAfter, depth, reading);
       if (hit) return hit;
       // `.env` given to xargs itself (`xargs -a .env cat`) is an ordinary
       // operand — fall through to the operand check below.
     }
 
     if (SHELL_INTERPRETERS.has(base) && depth < MAX_NESTING_DEPTH) {
-      const hit = scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfter, depth);
+      const hit = scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfter, depth, reading);
       if (hit) return hit;
       // `bash .env` (file mode) is caught by the operand check below.
     }
@@ -1596,7 +1956,7 @@ function findKeyRead(command, depth) {
         const t = operands[i].text;
         const v = (t === '-f' || t === '--files-from') ? (operands[i + 1] || {}).text
           : /^-f./.test(t) ? t.slice(2) : t.startsWith('--files-from=') ? t.slice(13) : null;
-        if (typeof v === 'string' && namesKey(normalizeOperand(v))) return v;
+        if (typeof v === 'string' && namesKey(normalizeOperand(v))) return secretRead(v);
       }
     }
 
@@ -1605,8 +1965,8 @@ function findKeyRead(command, depth) {
     if (KEY_USE_COMMANDS.has(base)) {
       for (const w of operands) {
         const t = w.text;
-        if (namesConfiguredSecret(normalizeOperand(t))) return t;
-        if (/^-[A-Za-z0-9]{2}/.test(t)) for (let k = 3; k < t.length; k++) if (namesConfiguredSecret(t.slice(k))) return t;
+        if (namesConfiguredSecret(normalizeOperand(t))) return secretRead(t);
+        if (/^-[A-Za-z0-9]{2}/.test(t)) for (let k = 3; k < t.length; k++) if (namesConfiguredSecret(t.slice(k))) return secretRead(t);
       }
       continue;
     }
@@ -1617,32 +1977,35 @@ function findKeyRead(command, depth) {
     const skip = roles.skip;
     // GSD #4856's name-only positions (git rm --cached / check-ignore / ls-files pathspecs, a
     // one-source cp/mv destination): names or writes, never reads. Its #4639 container branch
-    // is removed below, so an --env-file value is still checked.
+    // is removed below, so an --env-file value is still checked, and so are its #5884 grep / rg /
+    // jq / xargs branches: operandRoles reads grep-family and rg patterns with those tools' own
+    // grammars, and a jq program, an --exclude value or a negated rg glob stays checked.
     for (const i of nameOnlyOperandIndices(base, operands)) skip.add(i);
     if (containerSkip) for (const i of containerSkip) skip.add(i);
     for (let i = 0; i < operands.length; i++) {
       if (skip.has(i)) continue;
       if (roles.keyUse.has(i)) {
-        if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return operands[i].text;
+        if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return secretRead(operands[i].text);
         continue;
       }
       // A value attached after ANY letter of a short-option cluster (`grep -vf<file>`,
       // `tar -xzf<file>`): normalizeOperand strips only the first letter (2026-10-09).
       const ct = operands[i].text;
       if (/^-[A-Za-z0-9]{2}/.test(ct)) {
-        for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return ct;
+        for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return secretRead(ct);
       }
       const w = operands[i];
-      if (namesKey(normalizeOperand(w.text))) return w.text;
-      const produced = producedKeyName(w.subs);
-      if (produced) return produced;
+      if (namesKey(normalizeOperand(w.text))) return secretRead(w.text);
+      const produced = producedKeyName(w.subs, reading);
+      if (produced) return secretRead(produced);
     }
   }
-  return null;
+  // No secret read found; a `$'…'` word with no value to check still denies.
+  return unreadable;
 }
 
 // A shell interpreter's script comes from `-c`, a file operand, or stdin.
-function scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfter, depth) {
+function scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfter, depth, reading) {
   const cIdx = operands.findIndex((w) => DASH_C_RE.test(w.text));
   if (cIdx !== -1) {
     // Mode c: the next operand is the script; stdin is DATA (not scanned).
@@ -1658,7 +2021,7 @@ function scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfte
   if (fileTok) {
     // Mode file: `bash <(echo 'cat .env')`; a plain file is checked as an operand.
     if (fileTok.procsub !== undefined) {
-      const src = reconstructedProcsub(fileTok.procsub);
+      const src = reconstructedProcsub(fileTok.procsub, reading);
       if (src !== null) return findKeyRead(src, depth + 1);
     }
     return null;
@@ -1685,25 +2048,14 @@ function scanShellInterpreter(operands, heredocs, hereStrings, s, bySeg, sepAfte
 // redirected by `-a`/`--arg-file`. A sub-command that is itself a shell
 // (`xargs -I{} sh -c 'cat .env'`) carries a literal script and is scanned in
 // mode c whether or not a pipe feeds it.
-function scanXargsPipe(operands, s, bySeg, sepAfter, depth) {
-  let argFile = false;
-  let subIdx = -1;
-  for (let m = 0; m < operands.length; m++) {
-    const t = operands[m].text;
-    if (t === '-a' || t === '--arg-file') { argFile = true; m++; continue; }
-    if (t.startsWith('--arg-file=')) { argFile = true; continue; }
-    if (XARGS_VALUE_FLAGS.has(t)) { m++; continue; }
-    if (t.startsWith('--') && t.includes('=')) continue;
-    if (t.startsWith('-')) continue; // no-value flag (-0 -r -t -p) or long flag
-    subIdx = m;
-    break;
-  }
+function scanXargsPipe(operands, s, bySeg, sepAfter, depth, reading) {
+  const { subIdx, argFile } = xargsSubCommand(operands);
   if (subIdx === -1) return null; // no sub-command: xargs defaults to echo
 
   const subBase = lastSegment(operands[subIdx].text).toLowerCase();
   if (SHELL_INTERPRETERS.has(subBase)) {
     // Heredocs/here-strings belong to xargs, not the sub-shell; pass none.
-    const hit = scanShellInterpreter(operands.slice(subIdx + 1), [], [], s, bySeg, sepAfter, depth);
+    const hit = scanShellInterpreter(operands.slice(subIdx + 1), [], [], s, bySeg, sepAfter, depth, reading);
     if (hit) return hit;
   }
   if (argFile) return null; // stdin replaced by a file — no pipeline inference
@@ -1719,7 +2071,7 @@ function scanXargsPipe(operands, s, bySeg, sepAfter, depth) {
   const prevCmd = resolveCommand((bySeg.get(prevSeg) || []).filter((t) => t.kind === 'word'));
   if (!prevCmd) return null;
   for (const w of prevCmd.operands) {
-    if (operandNamesSecret(w.text)) return w.text;
+    if (operandNamesSecret(w.text)) return secretRead(w.text);
   }
   return null;
 }
@@ -1736,9 +2088,25 @@ function reasonFor(code, tool, target) {
     return `Key read guard: this Bash command is over ${MAX_COMMAND_LENGTH} characters and ` +
       'cannot be checked for key-file reads. Split it into smaller commands.';
   }
+  if (code === 'command-too-complex') {
+    return 'Key read guard: this Bash command is nested deep enough to overflow the parser, or needs ' +
+      'more work than the scan allows, so it cannot be checked for key-file reads. Split it into ' +
+      'smaller commands.';
+  }
   if (code === 'glob-too-complex') {
     return `Key read guard: the Grep glob '${target}' expands to more than ${MAX_GLOB_ALTERNATIVES} ` +
-      'alternatives and cannot be checked for key-file matches. Use a narrower glob.';
+      'alternatives, or holds too many brace groups to expand, and cannot be checked for key-file ' +
+      'matches. Use a narrower glob.';
+  }
+  if (code === 'ansi-c-unterminated') {
+    return `Key read guard: the $'…' quote at ${target} never closes, so the rest of this Bash ` +
+      'command cannot be checked for key-file reads. Close the quote, or use plain quotes.';
+  }
+  if (code === 'ansi-c-undecodable') {
+    return `Key read guard: the $'…' word at ${target} has no single value to check for a ` +
+      'key-file name: it holds a NUL, which shells cut differently, or a code point zsh ' +
+      'refuses. Spell the word with plain quotes, or let the command decode the bytes itself ' +
+      "(printf '\\xNN').";
   }
   if (code === 'container-read') {
     return `Key read guard: this container command hands '${target}' to a container (--env-file, ` +
@@ -1761,7 +2129,7 @@ function reasonFor(code, tool, target) {
       'Validate with `config --quiet`, inspect structure with `config --no-interpolate`, or list ' +
       'with --services / --images / --volumes / --profiles.';
   }
-  if (code === 'key-read') {
+  if (code === 'secret-read') {
     return `Key read guard: ${tool} would read '${target}', a configured secret file (a name or ` +
       'path listed under secret_dirs / secret_files in config/key-read-guard.json, e.g. a ' +
       'file-mounted Compose secret, or /run/secrets inside a container). Secret values must not ' +
@@ -1775,7 +2143,7 @@ function reasonFor(code, tool, target) {
 }
 
 function emitBlock(code, tool, target) {
-  deny(reasonFor(code === 'key-read' && secretHit ? 'key-read' : code, tool, target));
+  deny(reasonFor(code === 'key-read' && secretHit ? 'secret-read' : code, tool, target));
 }
 
 // Strips a `module:` prefix so Kimi's `kimi_cli.tools.file:Grep` (not in the
@@ -1867,67 +2235,83 @@ function normalizeKimiPayload(data) {
   return data;
 }
 
-let input = '';
-const stdinTimeout = setTimeout(() => deny('Key read guard: no tool input within 3 s'), 3000);
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', chunk => input += chunk);
-process.stdin.on('end', () => {
-  clearTimeout(stdinTimeout);
-  try {
-    const data = normalizeKimiPayload(JSON.parse(input));
+// The PreToolUse entry. Tests load the scanners in-process (module.exports
+// below); the hook body runs only when the file is executed as the hook.
+function main() {
+  let input = '';
+  const stdinTimeout = setTimeout(() => deny('Key read guard: no tool input within 3 s'), 3000);
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => input += chunk);
+  process.stdin.on('end', () => {
+    clearTimeout(stdinTimeout);
+    let tool = '';
+    try {
+      const data = normalizeKimiPayload(JSON.parse(input));
 
-    // A null/primitive payload has nothing to guard — exit deliberately
-    // rather than throwing into the fail-open catch below (#2595 class).
-    if (data === null || typeof data !== 'object') {
-      allow(undefined);
-    }
-
-    const tool = bareToolName(data.tool_name);
-    if (tool !== 'Read' && tool !== 'Grep' && tool !== 'Bash') {
-      allow(undefined);
-    }
-    if (!data.tool_input || typeof data.tool_input !== 'object') {
-      allow(undefined);
-    }
-
-    // Every payload field is read TYPED in a single statement (#2547 class):
-    // `[]`/`{}` are truthy and a non-string degrades to '' here.
-    if (tool === 'Read') {
-      const filePath = typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '';
-      if (namesKey(filePath)) emitBlock('key-read', tool, filePath);
-      allow(undefined);
-    }
-
-    if (tool === 'Grep') {
-      const grepPath = typeof data.tool_input.path === 'string' ? data.tool_input.path
-        : (typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '');
-      if (namesKey(grepPath)) emitBlock('key-read', tool, grepPath);
-      const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';
-      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
-      if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }
-      if (glob !== '' && /\.ssh|\.aws/i.test(grepPath + ' ' + glob)) {
-        const verdict = classifyGrepGlob(glob);
-        if (verdict) emitBlock(verdict, tool, glob);
+      // A null/primitive payload has nothing to guard — exit deliberately
+      // rather than throwing into the fail-open catch below (#2595 class).
+      if (data === null || typeof data !== 'object') {
+        allow(undefined);
       }
-      allow(undefined);
-    }
 
-    // Bash
-    const command = typeof data.tool_input.command === 'string' ? data.tool_input.command : '';
-    if (command !== '') {
-      const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
-      const verdict = denyRules.evaluate(command, process.env, cwd);
-      if (verdict) deny(verdict.reason);
+      tool = bareToolName(data.tool_name);
+      if (tool !== 'Read' && tool !== 'Grep' && tool !== 'Bash') {
+        allow(undefined);
+      }
+      if (!data.tool_input || typeof data.tool_input !== 'object') {
+        allow(undefined);
+      }
+
+      // Every payload field is read TYPED in a single statement (#2547 class):
+      // `[]`/`{}` are truthy and a non-string degrades to '' here.
+      if (tool === 'Read') {
+        const filePath = typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '';
+        if (namesKey(filePath)) emitBlock('key-read', tool, filePath);
+        allow(undefined);
+      }
+
+      if (tool === 'Grep') {
+        const grepPath = typeof data.tool_input.path === 'string' ? data.tool_input.path
+          : (typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '');
+        if (namesKey(grepPath)) emitBlock('key-read', tool, grepPath);
+        const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';
+        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+        if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }
+        if (glob !== '' && /\.ssh|\.aws/i.test(grepPath + ' ' + glob)) {
+          const verdict = grepGlobVerdict(glob);
+          if (verdict) emitBlock(verdict, tool, glob);
+        }
+        allow(undefined);
+      }
+
+      // Bash
+      const command = typeof data.tool_input.command === 'string' ? data.tool_input.command : '';
+      if (command !== '') {
+        const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+        const verdict = denyRules.evaluate(command, process.env, cwd);
+        if (verdict) deny(verdict.reason);
+      }
+      if (command === '' || !bashPrefilter(command)) allow(undefined);
+      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+      bashCommandText = command;
+      if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
+      const hit = scanBashCommand(command);
+      if (hit !== null) emitBlock(hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code, tool, hit.text);
+      if (readingBug !== null) deny('Key read guard: internal error (a shell reading of the command failed)');
+      allow(undefined);
+    } catch (e) {
+      // A stack overflow is a limit, not a bug: failing open on it allows a
+      // read the check had not reached. findKeyRead turns its own into
+      // `command-too-complex`, and one anywhere else in a Bash check is that too.
+      if (e instanceof RangeError && tool === 'Bash') emitBlock('command-too-complex', tool, '');
+      // Any other error fails closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).
+      crash(ON_CRASH, undefined);
     }
-    if (command === '' || !bashPrefilter(command)) allow(undefined);
-    hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
-    bashCommandText = command;
-    if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
-    const hit = findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);
-    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);
-    allow(undefined);
-  } catch {
-    // Fail closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).
-    crash(ON_CRASH, undefined);
-  }
-});
+  });
+}
+
+module.exports = {
+  findKeyRead, findKeyReadUnderOtherReadings, scanBashCommand, workSpent, MAX_SCAN_SEPARATORS, MAX_SCAN_CHARACTERS,
+};
+
+if (require.main === module) main();

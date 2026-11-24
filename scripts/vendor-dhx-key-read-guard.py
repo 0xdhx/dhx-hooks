@@ -11,17 +11,30 @@ TAG + EXPECT_SHA and re-run `python3 scripts/vendor-dhx-key-read-guard.py`; the 
 (tests/probes/probe-dhx-key-read-guard.js) must stay green. An anchor that no longer
 matches exactly once aborts the build rather than guessing. GSD carries a #4639 `--env-file`
 exemption from 1.15.0 on; it is exactly the door the container scan below closes, so the build cuts
-it (search `#4639`) and a re-sync must keep it cut.
+it (search `#4639`) and a re-sync must keep it cut. Also cut, and to stay cut: GSD's gsd-debugger
+launch scan (#5214 / #5441) and project exemption list (#4432), both GSD's own policy enforced by
+its guard beside this one, and its #5884 grep / rg / jq / xargs name-only operands (operand roles
+below read those tools' patterns more strictly).
+
+Since GSD 1.22.0 (#5255) a command holding dollar-quoting is scanned four ways — bash's, zsh's and
+dash's reading, then the plain one — on work budgets set once per command; the readers, decoders
+and pass-1 tokenizer move to dhx/lib/shell-tokenize.js (L), which every other consumer calls
+through compat entry points reading bash's way with a budget per call. A reading that errors, a
+spent budget, a `$'…'` with no value and a hook crash all deny (K7).
 
 Most replacements must match EXACTLY once (asserted), so the delta against the vendored
 source stays small and auditable; the section swaps (D, E, F, I) slice between two anchors.
+K2 reads `>&word` / `<&word` as one redirect op. K4 makes findParenClose case-aware under every reading.
 K5 adds per-word `expBare` / `expDouble` flags to the tokenizer (a mixed-quote word's expansions).
 K6 adds per-word `subPos` splice positions (`{ at, dq }`, parallel to `subs`) to the tokenizer.
 K7 makes a hook-internal error deny: ON_CRASH = DENY and the 3 s stdin timer denies.
 K8 adds opt-in word spans (`tokenize(str, { spans: true })`: per-word `start` / `end`).
 K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` unchanged).
 K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only when true).
+K10 swaps the glob translator for bash's bracket rules (dhx/lib/bash-bracket.js).
 K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only when a word has one).
+dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
+2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -34,9 +47,9 @@ presteer-evidence: reports/2026-11-22-presteer-key-guard-resync-evidence/prestee
 import argparse, hashlib, pathlib, subprocess
 
 FORK = pathlib.Path.home() / 'repos/gsd-core-fork'
-TAG = 'v1.19.0'
+TAG = 'v1.22.0'
 DST = pathlib.Path(__file__).resolve().parent.parent / 'dhx' / 'dhx-key-read-guard.js'
-EXPECT_SHA = '48bf0a185be5be4b'
+EXPECT_SHA = '667651de3c85d8f7'
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--src')
@@ -83,10 +96,15 @@ HEADER = f"""#!/usr/bin/env node
 // PROVENANCE — VENDORED, DETACHED. The Bash operand parser (tokenize, substitutions,
 // heredocs, eval / bash -c / xargs / source handling, Grep glob analysis) is copied from
 // GSD's hooks/gsd-secret-read-guard.js (gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…),
-// with lib/hook-exit.js and lib/filename-classification.js inlined. /gsd:update does NOT
+// with lib/hook-exit.js and lib/filename-classification.js inlined; its tokenizer and
+// dollar-quoting readers live in dhx/lib/shell-tokenize.js. A command holding dollar-quoting
+// (`$'…'`, `$"…"`, `$${{`, `$$(`, a quote with `((` / `$[`) is scanned under bash's, zsh's and
+// dash's reading and then the plain one, and denied on any (GSD #5255), within work budgets
+// set once per command. /gsd:update does NOT
 // touch this file: a GSD parser fix must be hand-synced here — rebuild with
 // `python3 scripts/vendor-dhx-key-read-guard.py` (it asserts the source sha). GSD's own guard keeps running beside
-// this one for .env / .secrets. Changed from GSD: the name predicate (key names,
+// this one for .env / .secrets, and alone enforces GSD's gsd-debugger launch rule (#5214) and its
+// project exemption list (#4432), neither carried here. Changed from GSD: the name predicate (key names,
 // IdentityFile targets, .aws/credentials, whole .ssh / .aws directories) and fragment
 // matching inside operands; exemptions for key USE (the -i / IdentityFile= value of
 // ssh / scp / sftp / ssh-copy-id; ssh-add and ssh-keygen entirely), for grep-family
@@ -105,8 +123,7 @@ HEADER = f"""#!/usr/bin/env node
 // is broad — `/`, home or an ancestor of it, the session cwd or an ancestor, a git repo root,
 // a Windows drive / Users dir, or unknowable (`$(pwd)`, a bare `$VAR`). Named subdirectories
 // pass. `compose config` is denied unless --quiet / --no-interpolate / a listing flag, because
-// it renders env_file VALUES into its output. The scan runs in its own try/catch: a throw
-// there skips the container checks only and never unwinds the key checks.
+// it renders env_file VALUES into its output. A throw in the scan denies (FAILS CLOSED below).
 //
 // CONFIGURED SECRET FILES (dhx addition, 2026-10-08 — hooks docs/decisions.md row of that
 // date). File-mounted Compose secrets (relater docker/secrets/*) carry names neither GSD's
@@ -125,15 +142,21 @@ HEADER = f"""#!/usr/bin/env node
 //
 // FAILS CLOSED (dhx, 2026-10-13 — hooks docs/decisions.md § dhx-key-read-guard fails closed).
 // A hook-internal error DENIES (exit 2, "Key read guard: internal error"), unlike the GSD
-// original: the crash policy, a throw in the container scan, and stdin still open after 3 s
-// (vendor transform K7). The manifest entry carries onFailure: "block" and launches through
+// original: the crash policy, a throw in the container scan, a shell reading that errors (GSD
+// logs `reading-failed` and allows), and stdin still open after 3 s (vendor transform K7). GSD's
+// own limits deny as GSD does: a scan past its work budget or the parser's stack is
+// `command-too-complex`, a `$'…'` that never closes or does not decode `ansi-c-unterminated` /
+// `ansi-c-undecodable`. The manifest entry carries onFailure: "block" and launches through
 // dhx-node-run.sh, so a timeout or a node that cannot start denies too (HP-088).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
 // custom IdentityFile name is protected only on a path that also shows `.ssh` (the
-// prefilter). Containers: a
+// prefilter), and the prefilter reads raw text, so a `$'…'` that encodes every letter of
+// `id_` / `.ssh` / `.aws` is not scanned. Dollar-quoting: GSD's stated #5255 gaps hold here
+// (a `$'…'` inside `${{…}}` text, a name joined to an expansion, some arithmetic; GSD #5945 /
+// #6132). Containers: a
 // named subdirectory holding a dotenv, compose.yaml `env_file:` / `volumes:`, image-defined
 // commands, `docker inspect` / `exec … env`, and a flag-shaped word in a container's own
 // argv (denied — scan-everything's price) are not distinguished by text; a -e / --env value
@@ -162,7 +185,9 @@ function crash(onCrash) {
 }
 
 // Inlined from GSD hooks/lib/filename-classification.js. Win32 strips trailing dots and
-// spaces per path component, so `id_rsa.` resolves to `id_rsa` — normalize first.
+// spaces per path component, so `id_rsa.` resolves to `id_rsa` — normalize first. lastSegment
+// always splits on `\\` as well as `/` (GSD's optional `backslashSeparates` is not taken, see
+// namesKeyOperand).
 function normalizeWindowsBasename(name) {
   if (typeof name !== 'string' || name === '') return '';
   let end = name.length;
@@ -295,6 +320,13 @@ function namesKey(tok) {
     if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }
   }
   return false;
+}
+
+// GSD #5883 reads a `\\` in a regex-shaped Bash word (one holding `|`, `*` or `?`) as an escape, not a
+// path separator. The key class keeps `\\` a separator in every word, and namesKey splits a word with
+// whitespace into fragments itself, so an operand here is checked at least as strictly as GSD checks it.
+function namesKeyOperand(tok) {
+  return namesKey(tok);
 }
 
 """
@@ -818,9 +850,25 @@ function reasonFor(code, tool, target) {
     return `Key read guard: this Bash command is over ${MAX_COMMAND_LENGTH} characters and ` +
       'cannot be checked for key-file reads. Split it into smaller commands.';
   }
+  if (code === 'command-too-complex') {
+    return 'Key read guard: this Bash command is nested deep enough to overflow the parser, or needs ' +
+      'more work than the scan allows, so it cannot be checked for key-file reads. Split it into ' +
+      'smaller commands.';
+  }
   if (code === 'glob-too-complex') {
     return `Key read guard: the Grep glob '${target}' expands to more than ${MAX_GLOB_ALTERNATIVES} ` +
-      'alternatives and cannot be checked for key-file matches. Use a narrower glob.';
+      'alternatives, or holds too many brace groups to expand, and cannot be checked for key-file ' +
+      'matches. Use a narrower glob.';
+  }
+  if (code === 'ansi-c-unterminated') {
+    return `Key read guard: the $'…' quote at ${target} never closes, so the rest of this Bash ` +
+      'command cannot be checked for key-file reads. Close the quote, or use plain quotes.';
+  }
+  if (code === 'ansi-c-undecodable') {
+    return `Key read guard: the $'…' word at ${target} has no single value to check for a ` +
+      'key-file name: it holds a NUL, which shells cut differently, or a code point zsh ' +
+      'refuses. Spell the word with plain quotes, or let the command decode the bytes itself ' +
+      "(printf '\\\\xNN').";
   }
   if (code === 'container-read') {
     return `Key read guard: this container command hands '${target}' to a container (--env-file, ` +
@@ -869,8 +917,15 @@ out = HEADER + out[head_end:]
 out = once(out, "const { HOOK_ON_CRASH, allow, deny, crash } = require('./lib/hook-exit.js');\n"
                 "const { finalExtension, normalizeWindowsBasename, lastSegment } = require('./lib/filename-classification.js');\n",
            HELPERS, 'requires')
+# GSD #4432's project exemptions (hooks.secret_read_exempt) are GSD's policy for ITS secret class, enforced
+# by GSD's own guard beside this one; the key class has no exemption list (re-sync F3): the section goes whole,
+# and main's exemption lines below.
+x0 = out.index("// #4432: project exemptions (`hooks.secret_read_exempt` in the ROOT project's\n")
+x1 = out.index("// `.env.<suffix>` names that are templates, not secrets (case-insensitive).\n", x0)
+assert 'function isExemptSecret(' in out[x0:x1] and 'function lineIsReadOnly(' in out[x0:x1], '#4432 slice'
+out = out[:x0] + out[x1:]
 # C: .env constants -> key constants
-out = once(out, "// `.env.<suffix>` names that are templates, not secrets (case-insensitive).\n"
+out = once(out,"// `.env.<suffix>` names that are templates, not secrets (case-insensitive).\n"
                 "const NON_SECRET_ENV_SUFFIXES = new Set(['example', 'sample', 'template', 'dist']);\n",
            KEY_CONSTS, 'env-consts')
 # cd / pushd / popd join the non-reading set
@@ -897,14 +952,14 @@ out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n"
                 "    const nameOnly = nameOnlyOperandIndices(base, operands);\n"
                 "    for (let k = 0; k < operands.length; k++) {\n"
                 "      if (nameOnly.has(k)) continue;\n"
-                "      if (operandNamesSecret(operands[k].text)) return operands[k].text;\n    }\n",
+                "      if (operandNamesSecret(operands[k].text)) return secretRead(operands[k].text);\n    }\n",
            "    // `file -f <list>` reads <list> and echoes each line as a file name.\n"
            "    if (base === 'file') {\n"
            "      for (let i = 0; i < operands.length; i++) {\n"
            "        const t = operands[i].text;\n"
            "        const v = (t === '-f' || t === '--files-from') ? (operands[i + 1] || {}).text\n"
            "          : /^-f./.test(t) ? t.slice(2) : t.startsWith('--files-from=') ? t.slice(13) : null;\n"
-           "        if (typeof v === 'string' && namesKey(normalizeOperand(v))) return v;\n"
+           "        if (typeof v === 'string' && namesKey(normalizeOperand(v))) return secretRead(v);\n"
            "      }\n"
            "    }\n\n"
            "    if (NON_READING_COMMANDS.has(base)) continue;\n"
@@ -912,8 +967,8 @@ out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n"
            "    if (KEY_USE_COMMANDS.has(base)) {\n"
            "      for (const w of operands) {\n"
            "        const t = w.text;\n"
-           "        if (namesConfiguredSecret(normalizeOperand(t))) return t;\n"
-           "        if (/^-[A-Za-z0-9]{2}/.test(t)) for (let k = 3; k < t.length; k++) if (namesConfiguredSecret(t.slice(k))) return t;\n"
+           "        if (namesConfiguredSecret(normalizeOperand(t))) return secretRead(t);\n"
+           "        if (/^-[A-Za-z0-9]{2}/.test(t)) for (let k = 3; k < t.length; k++) if (namesConfiguredSecret(t.slice(k))) return secretRead(t);\n"
            "      }\n"
            "      continue;\n"
            "    }\n\n"
@@ -923,67 +978,83 @@ out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n"
            "    const skip = roles.skip;\n"
            "    // GSD #4856's name-only positions (git rm --cached / check-ignore / ls-files pathspecs, a\n"
            "    // one-source cp/mv destination): names or writes, never reads. Its #4639 container branch\n"
-           "    // is removed below, so an --env-file value is still checked.\n"
+           "    // is removed below, so an --env-file value is still checked, and so are its #5884 grep / rg /\n"
+           "    // jq / xargs branches: operandRoles reads grep-family and rg patterns with those tools' own\n"
+           "    // grammars, and a jq program, an --exclude value or a negated rg glob stays checked.\n"
            "    for (const i of nameOnlyOperandIndices(base, operands)) skip.add(i);\n"
            "    if (containerSkip) for (const i of containerSkip) skip.add(i);\n"
            "    for (let i = 0; i < operands.length; i++) {\n"
            "      if (skip.has(i)) continue;\n"
            "      if (roles.keyUse.has(i)) {\n"
-           "        if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return operands[i].text;\n"
+           "        if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return secretRead(operands[i].text);\n"
            "        continue;\n"
            "      }\n"
            "      // A value attached after ANY letter of a short-option cluster (`grep -vf<file>`,\n"
            "      // `tar -xzf<file>`): normalizeOperand strips only the first letter (2026-10-09).\n"
            "      const ct = operands[i].text;\n"
            "      if (/^-[A-Za-z0-9]{2}/.test(ct)) {\n"
-           "        for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return ct;\n"
+           "        for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return secretRead(ct);\n"
            "      }\n"
            "      const w = operands[i];\n"
-           "      if (namesKey(normalizeOperand(w.text))) return w.text;\n    }\n", 'operand-loop')
+           "      if (namesKey(normalizeOperand(w.text))) return secretRead(w.text);\n    }\n", 'operand-loop')
 # I: emission
 e0 = out.index("const PATTERN_TEXT = ")
 e1 = out.index("  deny({ decision: 'block', code, tool, path: target, reason }, reason);\n}\n") + \
      len("  deny({ decision: 'block', code, tool, path: target, reason }, reason);\n}\n")
 out = out[:e0] + EMISSION + out[e1:]
 # K: Bash prefilter; Grep glob only when the search is aimed at .ssh / .aws
-out = once(out, "    if (command === '') allow(undefined);\n",
-           "    if (command === '' || !bashPrefilter(command)) allow(undefined);\n"
-           "    hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
-           "    bashCommandText = command;\n", 'bash-prefilter')
-out = once(out, "      if (glob !== '') {\n        const verdict = classifyGrepGlob(glob);",
+out = once(out, "      if (command === '') allow(undefined);\n",
+           "      if (command === '' || !bashPrefilter(command)) allow(undefined);\n"
            "      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
-           "      if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }\n"
-           "      if (glob !== '' && /\\.ssh|\\.aws/i.test(grepPath + ' ' + glob)) {\n        const verdict = classifyGrepGlob(glob);",
+           "      bashCommandText = command;\n", 'bash-prefilter')
+out = once(out, "        if (glob !== '') {\n          const verdict = grepGlobVerdict(glob);",
+           "        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
+           "        if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }\n"
+           "        if (glob !== '' && /\\.ssh|\\.aws/i.test(grepPath + ' ' + glob)) {\n          const verdict = grepGlobVerdict(glob);",
            'grep-glob-gate')
+# #4432's per-call exemption state (cut with its section above).
+out = once(out, """      // #4432: exemptions resolve against the payload cwd (as the context
+      // monitor does), else the process cwd. Bash honors absolute paths only: a
+      // relative word there is re-anchored by cd/find/xargs/git -C.
+      exemption.root = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+      exemption.allowRelative = tool === 'Read' || tool === 'Grep';
+
+""", "", 'exemption-main')
+out = once(out, "      exemption.bashLine = command;\n", "", 'exemption-bash')
 # Tokenizer: record each word's `$( )` / backtick substitutions (text is still pushed to
 # `nested` exactly as GSD does) so the reading command can check names a substitution
 # PRODUCES — `cat "$(ls ~/.ssh/id_*)"` — in its own context (producedKeyName).
 out = once(out, "  let buf = '';\n  let quoted = 'none';\n  let hasWord = false;\n",
            "  let buf = '';\n  let wordSubs = [];\n  let quoted = 'none';\n  let hasWord = false;\n", 'wordsubs-decl')
-out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg });\n    }\n    buf = '';\n",
-           "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs });\n    }\n    buf = '';\n    wordSubs = [];\n",
+# The word's text: zsh's reading cuts it at a NUL (GSD #5255); every reading but zsh's keeps it whole.
+WT = "text: nul === -1 ? buf : buf.slice(0, nul)"
+out = once(out, "      tokens.push({ kind: 'word', " + WT + ", quoted, seg });\n    }\n    buf = '';\n",
+           "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs });\n    }\n    buf = '';\n    wordSubs = [];\n",
            'wordsubs-flush')
-for frag, label in (("nested.push(str.slice(i + 2, e));", 'dollar-paren'), ("nested.push(str.slice(i + 1, e));", 'backtick')):
-    n = out.count(frag)
-    assert n == 2, f'{label}: expected 2 in-word substitution sites, got {n}'
-    out = out.replace(frag, "{ const sub = " + frag[len('nested.push('):-2] + "; nested.push(sub); wordSubs.push(sub); }")
+# The two unquoted in-word sites. Inside "…" a substitution reaches the word through dqElement (GSD
+# #5255), so the "…" record is kept by the dq-element transform below.
+for span, label in (("str.slice(i + 2, e)", 'dollar-paren'), ("str.slice(i + 1, e)", 'backtick')):
+    out = once(out, "      nested.push(" + span + ");\n      if (expectTag && heredocTagsAsWords)",
+               "      { const sub = " + span + "; nested.push(sub); wordSubs.push(sub); }\n      if (expectTag && heredocTagsAsWords)",
+               'wordsubs-' + label)
 out = once(out,
-           "      const w = operands[i];\n      if (namesKey(normalizeOperand(w.text))) return w.text;\n    }\n",
-           "      const w = operands[i];\n      if (namesKey(normalizeOperand(w.text))) return w.text;\n"
-           "      const produced = producedKeyName(w.subs);\n      if (produced) return produced;\n    }\n",
+           "      const w = operands[i];\n      if (namesKey(normalizeOperand(w.text))) return secretRead(w.text);\n    }\n",
+           "      const w = operands[i];\n      if (namesKey(normalizeOperand(w.text))) return secretRead(w.text);\n"
+           "      const produced = producedKeyName(w.subs, reading);\n      if (produced) return secretRead(produced);\n    }\n",
            'produced-check')
 PRODUCED = """// Names produced by a `$( )` / backtick substitution that feeds a READING command's operand
 // (`cat "$(ls ~/.ssh/id_*)"`). The producer (ls, find, echo, …) reads nothing, so the nested
 // scan exempts it; here, in the reading command's own context, its operands are the file
 // names about to be read. A non-reading or key-using outer command (`chmod`, `ssh-add`)
-// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes.
+// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes. The
+// substitution is read under the reading that found it.
 const NAME_PRODUCERS = new Set(['ls', 'find', 'echo', 'printf', 'realpath', 'readlink', 'basename', 'dirname']);
-function producedKeyName(subs) {
+function producedKeyName(subs, reading) {
   if (!Array.isArray(subs)) return null;
   for (const sub of subs) {
     if (!KEY_PREFILTER_RE.test(sub)) continue;
     const words = [];
-    for (const t of tokenize(sub).tokens) {
+    for (const t of tokenizeCharged(sub, reading).tokens) {
       if (t.kind === 'sep') break;
       if (t.kind === 'word') words.push(t);
     }
@@ -997,8 +1068,8 @@ function producedKeyName(subs) {
 }
 
 """
-out = once(out, "// Returns the offending token text, or null.\nfunction findSecretRead(",
-           PRODUCED + "// Returns the offending token text, or null.\nfunction findSecretRead(", 'produced-fn')
+SCAN_ANCHOR = "// One reading of `command`: `reading` is false for the plain reading, or the\n"
+out = once(out, SCAN_ANCHOR, PRODUCED + SCAN_ANCHOR, 'produced-fn')
 CONTAINER = r"""// ---------------------------------------------------------------------------
 // Container runtimes (dhx addition — see header)
 // ---------------------------------------------------------------------------
@@ -1140,8 +1211,8 @@ function containerExecBody(operands) {
 function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // Returns the offending operand text (setting containerHitCode) or null. A throw here is
-// re-raised to the outer catch, which denies (K7, 2026-10-13; it used to skip the container
-// checks and go on to the ordinary key checks — a silent fail-open).
+// re-raised: under a shell reading it becomes readingBug, under the plain reading the hook's
+// crash, and both deny (K7).
 function scanContainerSegment(base, operands) {
   containerHitCode = null;
   try {
@@ -1183,8 +1254,7 @@ function scanContainerSegment(base, operands) {
 }
 
 """
-out = once(out, "// Returns the offending token text, or null.\nfunction findSecretRead(",
-           CONTAINER + "// Returns the offending token text, or null.\nfunction findSecretRead(", 'container-fn')
+out = once(out, SCAN_ANCHOR, CONTAINER + SCAN_ANCHOR, 'container-fn')
 out = once(out, "    const { base, operands } = cmd;\n    const heredocs = heredocsBySeg.get(s) || [];\n",
            "    const { base, operands } = cmd;\n    const heredocs = heredocsBySeg.get(s) || [];\n\n"
            "    // Container runtimes: every operand, before the ordinary checks (see header). Mount\n"
@@ -1193,7 +1263,7 @@ out = once(out, "    const { base, operands } = cmd;\n    const heredocs = hered
            "    let containerSkip = null;\n"
            "    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {\n"
            "      const hit = scanContainerSegment(runtimeBase(base), operands);\n"
-           "      if (hit !== null) return hit;\n"
+           "      if (hit !== null) return secretRead(hit);\n"
            "      containerSkip = containerMountIndexes(operands);\n"
            "      const exec = containerExecBody(operands);\n"
            "      if (exec !== null && depth < MAX_NESTING_DEPTH) {\n"
@@ -1202,18 +1272,121 @@ out = once(out, "    const { base, operands } = cmd;\n    const heredocs = hered
            "        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);\n"
            "      }\n"
            "    }\n", 'container-hook')
-out = once(out, "    const hit = findSecretRead(command, 0) || findSecretReadUnderOtherReadings(command);\n"
-                "    if (hit !== null) emitBlock('secret-read', tool, hit);\n"
-                "    const spawn = findDebuggerCliSpawn(command, 0);\n"
-                "    if (spawn !== null) emitBlock('debugger-cli-spawn', tool, spawn);\n",
-           "    const hit = findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);\n"
-           "    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);\n",
-           'container-emit')
+# A key-class hit is emitted under the container code when the container scan made it; the scan's
+# other blocks (command-too-complex, ansi-c-*) keep their own code. GSD logs a reading's own error as
+# DIAGNOSTIC.READING_FAILED and allows; this guard denies (K7).
+out = once(out, """      const hit = scanBashCommand(command);
+      if (hit !== null) emitBlock(hit.code, tool, hit.text);
+      const spawn = scanDebuggerSpawn(command);
+      if (spawn !== null) emitBlock(spawn.code, tool, spawn.text);
+      if (readingBug !== null) {
+        process.stderr.write(`${JSON.stringify({ hook: 'gsd-secret-read-guard', code: DIAGNOSTIC.READING_FAILED, message: String(readingBug.message) })}\\n`);
+      }
+""", """      const hit = scanBashCommand(command);
+      if (hit !== null) emitBlock(hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code, tool, hit.text);
+      if (readingBug !== null) deny('Key read guard: internal error (a shell reading of the command failed)');
+""", 'container-emit')
 # GSD #5214's gsd-debugger CLI spawn scan is GSD's agent policy, enforced by GSD's own guard, which
 # runs beside this one (hooks docs/decisions.md 2026-11-22 re-sync row, F3): its section is cut whole.
 d0 = out.index("// ---------------------------------------------------------------------------\n// gsd-debugger CLI spawn scan (#5214)\n")
 d1 = out.index("// A shell interpreter's script comes from `-c`", d0)
 out = out[:d0] + out[d1:]
+e0 = out.index("// The debugger-spawn scan, under the earlier reading of a brace tag as well.\n")
+e1 = out.index("// Returns the block as `{ code, text }`", e0)
+assert 'function findDebuggerCliSpawnEitherWay(' in out[e0:e1], 'debugger either-way slice'
+out = out[:e0] + out[e1:]
+e0 = out.index("// The debugger-spawn check of `command` (findDebuggerCliSpawnEitherWay), on\n")
+e1 = out.index("// The work the last scan charged against the budgets it had:", e0)
+assert 'function scanDebuggerSpawn(' in out[e0:e1], 'debugger budget slice'
+out = out[:e0] + out[e1:]
+# A reading's own error denies here (K7), so GSD's stderr diagnostic code goes with its log line.
+out = once(out, """// The first error in a reading that was not a limit: a bug. The hook reports it
+// when it has found nothing to deny (main), as one JSON line on stderr whose
+// `code` is DIAGNOSTIC.READING_FAILED, so that a reading that stopped
+// working does not go unseen. The other scans run on, and their denials stand;
+// what that reading alone would have denied at that level is lost with it.
+let readingBug = null;
+
+// The codes of the hook's stderr diagnostics, which are not blocks: each is one
+// JSON line, `{ hook, code, message }`.
+const DIAGNOSTIC = Object.freeze({ READING_FAILED: 'reading-failed' });
+""", """// The first error in a reading that was not a limit: a bug. The other scans run
+// on, and their denials stand; when none denies, the hook denies on it (dhx K7,
+// main), since what that reading alone would have denied is lost with it.
+let readingBug = null;
+""", 'reading-bug')
+
+# The readers' work budget lives in the tokenizer module with the readers that charge it (transform L);
+# pass 2 sets and reads it through setReaderBudget / readerBudget, and readAsBefore's switch through setAsBefore.
+out = once(out, """    scanBudget = MAX_SCAN_CHARACTERS;
+    readerSteps = MAX_SCAN_CHARACTERS;
+    budgetSize = MAX_SCAN_CHARACTERS;
+    separatorSteps = MAX_SCAN_SEPARATORS;
+    separatorSize = MAX_SCAN_SEPARATORS;
+    readerSpent = false;
+    scanSpent = false;
+""", """    scanBudget = MAX_SCAN_CHARACTERS;
+    setReaderBudget(MAX_SCAN_CHARACTERS);
+    budgetSize = MAX_SCAN_CHARACTERS;
+    separatorSteps = MAX_SCAN_SEPARATORS;
+    separatorSize = MAX_SCAN_SEPARATORS;
+    scanSpent = false;
+""", 'reader-budget-command')
+out = once(out, """  scanBudget = budget;
+  readerSteps = budget;
+  budgetSize = budget;
+  separatorSteps = separatorBudget;
+  separatorSize = separatorBudget;
+  readerSpent = false;
+  scanSpent = false;
+""", """  scanBudget = budget;
+  setReaderBudget(budget);
+  budgetSize = budget;
+  separatorSteps = separatorBudget;
+  separatorSize = separatorBudget;
+  scanSpent = false;
+""", 'reader-budget-scan')
+out = once(out, "reader: spent(readerSteps), separators: separatorSize - separatorSteps, exhausted: readerSpent || scanSpent,",
+           "reader: spent(readerBudget().left), separators: separatorSize - separatorSteps, exhausted: readerBudget().spent || scanSpent,",
+           'reader-budget-spent')
+out = once(out, "  asBefore = true;\n  scanUnfinished = false;\n", "  setAsBefore(true);\n  scanUnfinished = false;\n", 'as-before-on')
+out = once(out, "  } finally {\n    asBefore = false;\n  }\n", "  } finally {\n    setAsBefore(false);\n  }\n", 'as-before-off')
+out = once(out, """// the command is bounded as a whole. The others — the debugger-spawn check, the
+// exemption's read-only check and a process substitution's first segment —
+// charge separators only: their cost is per segment, a tokenize alone is cheap
+// per character, and they read text the scan has already charged.
+function tokenizeCharged(str, reading, chargeCharacters = false) {
+  if (chargeCharacters) chargeScan(str.length);
+  const result = tokenize(str, reading);
+""", """// the command is bounded as a whole. The others — a process substitution's first
+// segment and the substitution a produced name comes from (producedKeyName) —
+// charge separators only: their cost is per segment, a tokenize alone is cheap
+// per character, and they read text the scan has already charged.
+function tokenizeCharged(str, reading, chargeCharacters = false) {
+  if (chargeCharacters) chargeScan(str.length);
+  const result = tokenizeReading(str, reading);
+""", 'tokenize-charged')
+# Cut the reader-budget declarations and helpers out of pass 2; transform L appends them to the module.
+def take(text, piece, label):
+    assert text.count(piece) == 1, f'{label}: expected 1 match, got {text.count(piece)}'
+    return text.replace(piece, ''), piece
+READER_PIECES = []
+for label, piece in (
+        ('as-before-decl', "// Set while readAsBefore runs: ansiCBraceClose, findParenClose, doubleQuoteEnd\n"
+                           "// and tokenize then end a `${…}` the simple way, and zshMathEnd reads nothing.\n"
+                           "let asBefore = false;\n\n"),
+        ('reader-steps-decl', out[out.index("// What is left of the characters the readings' readers (ansiCBraceClose,\n"):
+                                  out.index("let readerSteps = MAX_SCAN_CHARACTERS;\n\n") + len("let readerSteps = MAX_SCAN_CHARACTERS;\n\n")]),
+        ('charge-reader', out[out.index("// Charges `n` characters read to readerSteps, or throws SCAN_BUDGET_SPENT,\n"):
+                              out.index("// Charges `n` to scanBudget the same way.\n")]),
+        ('unclosed', out[out.index("// A reader's -1 for a `${` that does not close: the text from `read` to the\n"):
+                         out.index("const SCAN_BUDGET_SPENT = new Error('secret read guard: scan budget spent');\n") +
+                         len("const SCAN_BUDGET_SPENT = new Error('secret read guard: scan budget spent');\n")])):
+    out, piece = take(out, piece, label)
+    READER_PIECES.append(piece)
+out = once(out, "let readerSpent = false;\nlet scanSpent = false;\n", "let scanSpent = false;\n", 'reader-spent-decl')
+assert "const MAX_SCAN_CHARACTERS = 8 * MAX_COMMAND_LENGTH;\n" in out and "const MAX_COMMAND_LENGTH = 1024 * 1024;\n" in out, \
+    'the reader budget size below is the guard\'s MAX_SCAN_CHARACTERS'
 # GSD #4639 exempts the container --env-file value; the container scan above checks it, so the
 # exemption's constants and its nameOnlyOperandIndices branch go (dhx keeps CONTAINER_RUNTIMES).
 out = once(out, "const CONTAINER_RUNTIMES = new Set(['docker', 'docker-compose', 'podman', 'nerdctl']);\n"
@@ -1222,36 +1395,66 @@ out = once(out, "const CONTAINER_RUNTIMES = new Set(['docker', 'docker-compose',
            "// header) checks every runtime operand, the --env-file value included. CONTAINER_RUNTIMES is\n"
            "// declared by that scan.\n", 'env-file-consts')
 out = once(out, "  if (CONTAINER_RUNTIMES.has(base)) return envFileValueIndices(operands);\n", "", 'env-file-branch')
+# GSD #5884's grep / rg / jq / xargs name-only operands are not carried: operandRoles exempts grep-family
+# and rg patterns by those tools' checked grammars, and nothing else (a jq program, an --exclude value, a
+# negated rg glob) is exempt here, so a path checked before the re-sync stays checked (re-sync rule 7).
+out = once(out, "  if (SEARCH_TOOLS.has(base)) return searchOperandIndices(SEARCH_TOOLS.get(base), operands);\n"
+                "  if (base === 'xargs') return xargsSearchIndices(operands);\n", "", 'search-branch')
+s0 = out.index("// #5884: grep-family, ripgrep and jq command lines. Their pattern or program\n")
+s1 = out.index("// `xargs <sub-command words>`: the word index of the sub-command, or -1.\n", s0)
+assert 'function searchOperandIndices(' in out[s0:s1] and 'const SEARCH_TOOLS' in out[s0:s1], '#5884 slice'
+out = out[:s0] + out[s1:]
+s0 = out.index("// The carve-out for a search sub-command run by xargs, shifted to xargs's own\n")
+s1 = out.index("// #4639: the `--env-file` word, plus the next operand for the bare flag\n", s0)
+assert 'function xargsSearchIndices(' in out[s0:s1], '#5884 xargs slice'
+out = out[:s0] + out[s1:]
 v0 = out.index("// #4639: the `--env-file` word, plus the next operand for the bare flag\n")
 v1 = out.index("// True when `text` is a listed long option", v0)
 out = out[:v0] + out[v1:]
-# #5513's other heredoc readings toggle two tokenizer-module flags; the tokenizer lives in
-# dhx/lib/shell-tokenize.js (transform L), so the guard sets them through its exported setter.
+# #5513's other heredoc readings toggle tokenizer-module flags (with #5255's brace-tag reading, three);
+# the tokenizer lives in dhx/lib/shell-tokenize.js (transform L), so the guard sets them through its
+# exported setter and reads the brace-tag latch through braceTagSeen / clearBraceTagRead.
 out = once(out, """    heredocBodiesSkippedInSpans = bodiesSkipped;
     heredocTagsAsWords = tagsAsWords;
+    heredocBraceTags = braceTags;
+    inHeredocPass = true;
     try {
-      const hit = findSecretRead(command, 0);
-      if (hit) return hit;
+      return findSecretRead(command, 0);
     } finally {
       heredocBodiesSkippedInSpans = true;
       heredocTagsAsWords = true;
+      heredocBraceTags = true;
+      inHeredocPass = false;
     }
-""", """    setHeredocReading(bodiesSkipped, tagsAsWords);
+""", """    setHeredocReading(bodiesSkipped, tagsAsWords, braceTags);
+    inHeredocPass = true;
     try {
-      const hit = findSecretRead(command, 0);
-      if (hit) return hit;
+      return findSecretRead(command, 0);
     } finally {
-      setHeredocReading(true, true);
+      setHeredocReading(true, true, true);
+      inHeredocPass = false;
     }
 """, 'heredoc-reading-setter-call')
-out = once(out, "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\n",
-           "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\n"
-           "// dhx: the key-read guard's findKeyReadUnderOtherReadings switches readings through this; every\n"
-           "// other consumer keeps bash 5's (both true).\n"
-           "function setHeredocReading(bodiesSkipped, tagsAsWords) {\n"
+out = once(out, "  if (hit || !braceTagRead) return hit;\n", "  if (hit || !braceTagSeen()) return hit;\n", 'brace-tag-seen')
+out = once(out, "  if (!inHeredocPass) braceTagRead = false;\n", "  if (!inHeredocPass) clearBraceTagRead();\n", 'brace-tag-clear')
+# inHeredocPass is pass 2's own flag: declared there, not in the tokenizer module.
+out = once(out, "let braceTagRead = false;\nlet inHeredocPass = false;\n", "let braceTagRead = false;\n", 'in-heredoc-pass-decl')
+out = once(out, "// #5513: the same scan under the other readings of a heredoc:",
+           "// Set while findSecretReadUnderOtherReadings runs a pass, so findSecretRead keeps braceTagRead.\n"
+           "let inHeredocPass = false;\n\n"
+           "// #5513: the same scan under the other readings of a heredoc:", 'in-heredoc-pass-guard')
+out = once(out, "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\nlet heredocBraceTags = true;\nlet braceTagRead = false;\n",
+           "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\nlet heredocBraceTags = true;\nlet braceTagRead = false;\n"
+           "// dhx: the key-read guard's findKeyReadUnderOtherReadings switches readings through these; every\n"
+           "// other consumer keeps bash 5's (all three true; the compat entry points force them, see the end\n"
+           "// of this module).\n"
+           "function setHeredocReading(bodiesSkipped, tagsAsWords, braceTags = true) {\n"
            "  heredocBodiesSkippedInSpans = bodiesSkipped;\n"
            "  heredocTagsAsWords = tagsAsWords;\n"
-           "}\n", 'heredoc-reading-setter')
+           "  heredocBraceTags = braceTags;\n"
+           "}\n"
+           "function braceTagSeen() { return braceTagRead; }\n"
+           "function clearBraceTagRead() { braceTagRead = false; }\n", 'heredoc-reading-setter')
 # comments that name removed GSD symbols — rewrite to the key vocabulary
 out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so `.ENV*` and\n"
                 "  // `*.ENV` select the secret namespace on case-insensitive filesystems.\n"
@@ -1262,13 +1465,32 @@ out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so
            "  const segment = lastSegment(glob);\n", 'comment-probes')
 out = once(out, "  // exemption is bypassed for it, but the `.env.example|…` suffix exemption in\n  // isSecretBasename still holds.",
            "  // exemption is bypassed for it, but the `*.pub` exemption in isKeyBasename\n  // still holds.", 'comment-xargs')
+# The guard's exports: its own scan entry points (GSD's tests load the scanners in-process; dhx probes
+# may). The tokenizer's names live in dhx/lib/shell-tokenize.js.
+out = once(out, """module.exports = {
+  DIAGNOSTIC, decodeAnsiC, doubleQuoteEnd, findSecretRead, findSecretReadUnderOtherReadings, scanBashCommand, scanDebuggerSpawn, tokenize, workSpent, MAX_SCAN_SEPARATORS,
+  MAX_SCAN_CHARACTERS,
+};
+""", """module.exports = {
+  findSecretRead, findSecretReadUnderOtherReadings, scanBashCommand, workSpent, MAX_SCAN_SEPARATORS, MAX_SCAN_CHARACTERS,
+};
+""", 'exports')
+
 # J: renames
 out = out.replace('findSecretRead', 'findKeyRead').replace('namesSecret', 'namesKey').replace("'secret-read'", "'key-read'")
 out = out.replace("// Returns null (allowed), 'key-read', or 'glob-too-complex'.", "// Returns null (allowed), 'key-read', or 'glob-too-complex'.")
+# The rename above also reaches EMISSION's own 'secret-read' (the configured-secret reason), which made every key
+# read give the configured-secret reason; put that code back (found 2026-11-22: the reason text is not probed).
+out = once(out, "  if (code === 'key-read') {\n    return `Key read guard: ${tool} would read '${target}', a configured secret file",
+           "  if (code === 'secret-read') {\n    return `Key read guard: ${tool} would read '${target}', a configured secret file", 'secret-reason-code')
+out = once(out, "deny(reasonFor(code === 'key-read' && secretHit ? 'key-read' : code, tool, target));",
+           "deny(reasonFor(code === 'key-read' && secretHit ? 'secret-read' : code, tool, target));", 'secret-reason-emit')
 
 # leftovers that must not survive
 for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'finalExtension(', 'globAltSelectsSecret',
-            "require('./lib/"]:
+            "require('./lib/", 'isExemptSecret', 'lineIsReadOnly', 'READ_ONLY_COMMANDS', 'const exemption', 'exemption.root', 'findDebuggerCliSpawn',
+            'scanDebuggerSpawn', 'DEBUGGER_', 'DIAGNOSTIC', 'SEARCH_TOOLS', 'searchOperandIndices', 'envFileValueIndices',
+            'ENV_FILE_FLAG_RE', 'wordBackslashIsSeparator', 'namesKeyByName']:
     assert bad not in out, f'leftover: {bad}'
 
 # K10: bash bracket rules in the glob translator (2026-10-27; hooks docs/decisions.md row of that
@@ -1329,36 +1551,66 @@ r1 = out.index("  return new RegExp(out + '$');\n}\n", r0) + len("  return new R
 assert "const j = alt.indexOf(']', i + 1);" in out[r0:r1], 'K10: upstream globAltToRegex changed — re-derive the swap'
 out = out[:r0] + GLOB_RE_FN + out[r1:]
 
-# Tokenizer fix (dhx, 2026-10-07): GSD's `${` branch ends at the FIRST `}`, so a nested
+# Tokenizer fix (dhx, 2026-10-07): GSD's plain reading ends a `${` at the FIRST `}`, so a nested
 # parameter expansion — `${A[@]+"${A[@]}"}`, the prompt-closeout block's own idiom — closes
 # early and the stray `"` desyncs quoting for the rest of the command (measured over 60 days
-# of transcripts: every closeout run through `bash -c` / `bash <<` mis-split). Match the brace
-# with nesting, quotes and `$( )` honoured, and record `$( )` / backticks inside it as the
-# word's substitutions, since bash runs them (`${X:-$(cmd)}`).
+# of transcripts: every closeout run through `bash -c` / `bash <<` mis-split). Under the plain
+# reading, match the brace with nesting, quotes and `$( )` honoured (findBraceClose); under a
+# shell reading GSD's own ansiCBraceClose (#5255) does that. Either way the `$( )` / backtick (and,
+# under a reading, `<( )`) bodies inside are recorded as the word's substitutions, since bash runs
+# them (`${X:-$(cmd)}`).
 out = once(out, """    if (ch === '$' && str[i + 1] === '{') {
       hasWord = true;
-      const j = str.indexOf('}', i);
-      const e = j === -1 ? str.length - 1 : j;
+      // A heredoc tag is not expanded, so dash ends one at the next metacharacter
+      // whatever follows (`<<${;cat .env` runs the read, `<<${;cat .env #}` too).
+      if (expectTag && heredocTagsAsWords && heredocBraceTags && reading !== 'bash' && reading !== 'zsh') {
+        braceTagRead = true;
+        buf += '${';
+        i += 2;
+        continue;
+      }
+      const inner = [];
+      const j = reading ? ansiCBraceClose(str, i + 2, reading, inner, false) : str.indexOf('}', i);
+      if (j !== -1) for (const cmd of inner) nested.push(cmd);
+      const k = j === -1 && reading && !asBefore ? str.indexOf('}', i) : j;
+      const e = k === -1 ? str.length - 1 : k;
       buf += str.slice(i, e + 1);
       i = e + 1;
       continue;
     }
 """, """    if (ch === '$' && str[i + 1] === '{') {
       hasWord = true;
-      const e = findBraceClose(str, i + 2);
-      const inner = str.slice(i + 2, e);
+      // A heredoc tag is not expanded, so dash ends one at the next metacharacter
+      // whatever follows (`<<${;cat .env` runs the read, `<<${;cat .env #}` too).
+      if (expectTag && heredocTagsAsWords && heredocBraceTags && reading !== 'bash' && reading !== 'zsh') {
+        braceTagRead = true;
+        buf += '${';
+        i += 2;
+        continue;
+      }
       const innerSubs = [];
-      collectSubstitutions(inner, innerSubs);
+      let e;
+      if (reading) {
+        const j = ansiCBraceClose(str, i + 2, reading, innerSubs, false);
+        if (j === -1) innerSubs.length = 0;
+        const k = j === -1 && !asBefore ? str.indexOf('}', i) : j;
+        e = k === -1 ? str.length - 1 : k;
+      } else {
+        // dhx: the plain reading matches the brace with nesting (findBraceClose).
+        e = findBraceClose(str, i + 2);
+        collectSubstitutions(str.slice(i + 2, e), innerSubs, false);
+      }
       for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }
       buf += str.slice(i, e + 1);
       i = e + 1;
       continue;
     }
 """, 'brace-expansion')
-out = once(out, "// Reads the tag word after `<<` / `<<-` starting at `i`.\n",
-           """// Index of the `}` closing a `${` opened just before `i` (str.length - 1 when unterminated).
-// Nested `${ … }`, quoted spans, backslash escapes and `$( … )` are skipped, so
-// `${A[@]+"${A[@]}"}` closes at its own brace.
+out = once(out, "// Reads the tag word after `<<` / `<<-` starting at `i`. Under an ANSI-C\n",
+           """// dhx, the plain reading's `${` end: the index of the `}` closing a `${` opened just before `i`
+// (str.length - 1 when unterminated). Nested `${ … }`, quoted spans, backslash escapes and
+// `$( … )` are skipped, so `${A[@]+"${A[@]}"}` closes at its own brace. A shell reading ends a
+// `${` with ansiCBraceClose instead.
 function findBraceClose(str, i) {
   let depth = 1;
   while (i < str.length) {
@@ -1373,14 +1625,14 @@ function findBraceClose(str, i) {
       i++;
       while (i < str.length && str[i] !== '"') {
         if (str[i] === '\\\\') { i += 2; continue; }
-        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2, false) + 1; continue; }
         if (str[i] === '$' && str[i + 1] === '{') { i = findBraceClose(str, i + 2) + 1; continue; }
         i++;
       }
       i++;
       continue;
     }
-    if (ch === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+    if (ch === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2, false) + 1; continue; }
     if (ch === '$' && str[i + 1] === '{') { depth++; i += 2; continue; }
     if (ch === '}') {
       depth--;
@@ -1391,7 +1643,7 @@ function findBraceClose(str, i) {
   return str.length - 1;
 }
 
-// Reads the tag word after `<<` / `<<-` starting at `i`.
+// Reads the tag word after `<<` / `<<-` starting at `i`. Under an ANSI-C
 """, 'brace-close-fn')
 
 # K2: `>&word` / `<&word` with a non-digit word is a redirect op taking the word as its target
@@ -1418,134 +1670,9 @@ out = once(out, """        text += str.slice(j, k);
       }
 """, 'redirect-amp-word')
 
-# K3: ANSI-C quoting. Inside `$'…'` a backslash escapes the next character, so `$'it\'s'` is ONE
-# word. Upstream reads `$` as a literal and `'` as a plain single quote, which ends at the `\'`; the
-# real closing `'` then opens a quote that never ends, and every later command on the line became
-# data to the key-read guard, the deny re-evaluator and the git guard (found by the shell oracle,
-# hooks docs/decisions.md 2026-10-08). Every quote-skipping scanner gets the span: the main loop,
-# findParenClose, findBraceClose and readHeredocTag. `$$` is consumed whole first, because
-# `$$'x'` is the PID followed by a plain `'x'`, not ANSI-C. The word's text is bash's decoded
-# value (escapes, `\xHH`, `\uHHHH`, octal, `\cX`; `\0` ends the value), and `$"…"` drops its `$`.
-out = once(out, r"""// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
-""", r"""// Index of the `'` closing a `$'…'` ANSI-C span whose opening quote is at `i`, or
-// str.length when unterminated. A backslash escapes the next character, so `\'`
-// and `\\` never close the span.
-function ansiCEnd(str, i) {
-  i++;
-  while (i < str.length && str[i] !== "'") i += str[i] === '\\' ? 2 : 1;
-  return i < str.length ? i : str.length;
-}
-
-const ANSI_C_ESCAPES = Object.assign(Object.create(null), {
-  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
-  '\\': '\\', "'": "'", '"': '"', '?': '?',
-});
-
-// bash's value of an ANSI-C span (the text between `$'` and its closing quote):
-// C escapes, `\xHH` (1-2 hex digits), `\uHHHH` / `\UHHHHHHHH`, `\nnn` octal
-// (1-3 digits), `\cX`. An unknown escape keeps its backslash; a NUL ends the
-// value, while the span itself still runs to its closing quote.
-function ansiCDecode(s) {
-  let out = '';
-  let k = 0;
-  while (k < s.length) {
-    if (s[k] !== '\\' || k + 1 >= s.length) { out += s[k++]; continue; }
-    const c = s[k + 1];
-    k += 2;
-    let v = -1;
-    let m;
-    if (ANSI_C_ESCAPES[c] !== undefined) { out += ANSI_C_ESCAPES[c]; continue; }
-    if (c >= '0' && c <= '7') {
-      m = /^[0-7]{0,2}/.exec(s.slice(k))[0];
-      k += m.length;
-      v = parseInt(c + m, 8) & 0xff;
-    } else if (c === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(s.slice(k)))) {
-      k += m[0].length;
-      v = parseInt(m[0], 16);
-    } else if ((c === 'u' || c === 'U') && (m = (c === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(s.slice(k)))) {
-      k += m[0].length;
-      v = parseInt(m[0], 16);
-      if (v > 0x10ffff) v = 0x3f;
-    } else if (c === 'c' && k < s.length) {
-      const x = s[k++];
-      if (x === '\\' && s[k] === '\\') k++;
-      v = x === '?' ? 0x7f : x.charCodeAt(0) & 0x1f;
-    } else {
-      out += '\\' + c;
-      continue;
-    }
-    if (v === 0) return out;
-    out += String.fromCodePoint(v);
-  }
-  return out;
-}
-
-// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
-""", 'ansi-c-fns')
-out = once(out, r"""  let heredocTags = [];
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === '\\') { i += 2; continue; }
-""", r"""  let heredocTags = [];
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === '\\') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
-""", 'ansi-c-paren-close')
-out = once(out, r"""function findBraceClose(str, i) {
-  let depth = 1;
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === '\\') { i += 2; continue; }
-""", r"""function findBraceClose(str, i) {
-  let depth = 1;
-  while (i < str.length) {
-    const ch = str[i];
-    if (ch === '\\') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
-""", 'ansi-c-brace-close')
-out = once(out, r"""  if (str[i] === "'" || str[i] === '"') {
-    const q = str[i];
-""", r"""  if (str[i] === '$' && str[i + 1] === "'") {
-    const e = ansiCEnd(str, i + 1);
-    return { tag: ansiCDecode(str.slice(i + 2, e)), quoted: true, stripTabs, end: Math.min(e + 1, str.length) };
-  }
-  if (str[i] === "'" || str[i] === '"') {
-    const q = str[i];
-""", 'ansi-c-heredoc-tag')
-out = once(out, r"""  let i = 0;
-  while (i < str.length) {
-    const ch = str[i];
-
-    if (ch === "'") {
-      hasWord = true;
-""", r"""  let i = 0;
-  while (i < str.length) {
-    const ch = str[i];
-
-    if (ch === '$' && str[i + 1] === '$') {
-      hasWord = true;
-      buf += '$$';
-      i += 2;
-      continue;
-    }
-
-    if (ch === '$' && str[i + 1] === "'") {
-      hasWord = true;
-      if (quoted === 'none') quoted = 'single';
-      const e = ansiCEnd(str, i + 1);
-      buf += ansiCDecode(str.slice(i + 2, e));
-      i = e + 1;
-      continue;
-    }
-
-    if (ch === '$' && str[i + 1] === '"') { i++; continue; } // `$"…"` is "…" outside a translation locale
-
-    if (ch === "'") {
-      hasWord = true;
-""", 'ansi-c-tokenize')
+# K3 (dhx ANSI-C decoding, 2026-10-08) removed 2026-11-22: GSD #5255's bash reading decodes `$'…'` as
+# bash does on every seed and probe cell K3 was built for (hop-2 report), and consumers read bash's way by
+# default (transform L).
 
 # K4: case-aware findParenClose. A `case` pattern's `)` is pattern syntax, but upstream's scan
 # counts every unquoted `(` / `)`, so the first pattern terminator closed the `$( )` / `<( )`
@@ -1561,35 +1688,53 @@ out = once(out, r"""  let i = 0;
 # heredoc opened inside it is consumed where the depth counter consumed it. An array literal
 # `a=(…)` and a redirection leave command position, so `case` there is a word, as in bash.
 # Not modelled (known sibling): a `)` inside a `#` comment within `$( )` still closes it.
+# Re-anchored on GSD #5255's findParenClose(str, i, reading): the case model runs under every reading,
+# and each reading's own steps (a `$` run, a `$'…'` span, a `${…}` read by ansiCBraceClose, a "…"
+# read by doubleQuoteEnd, the reader budget's charge by distance) are taken as upstream takes them.
 out = once(out, r"""// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
 // str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
 // quoted string or a heredoc body never closes the span early.
-function findParenClose(str, i) {
+function findParenClose(str, i, reading) {
+  if (str[i] === '(' && str[i - 2] === '$') {
+    const math = zshMathEnd(str, i, reading);
+    if (math !== -1) return math;
+  }
   let depth = 1;
   let heredocTags = [];
+  let read = i;
   while (i < str.length) {
+    if (reading) {
+      chargeReader(i + 1 - read);
+      read = i + 1;
+    }
     const ch = str[i];
     if (ch === '\\') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
-    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
+    if (reading && ch === '$') {
+      const run = dollarRun(str, i);
+      if (run.atQuote) {
+        i = run.end; // a plain quote or `$"…"`: the branches below skip it
+        if (opensAnsiC(run, str, reading)) {
+          const end = ansiCQuoteEnd(str, i);
+          i = end === -1 ? str.length : end + 1;
+        }
+        continue;
+      }
+      // A `(` or `)` in a `${…}` is text: it ends where its reader ends it,
+      // after a run of `$` paired as the reading pairs one.
+      if (!asBefore && (run.dollars % 2 === 1 || reading === 'zsh') && str[run.end] === '{') {
+        const j = ansiCBraceClose(str, run.end + 1, reading, null, false);
+        if (j !== -1) { i = j + 1; continue; }
+      }
+      // Any other run: only its last `$` can open `$(`, read below as before.
+      if (run.last > i) { i = run.last; continue; }
+    }
     if (ch === "'") {
       const j = str.indexOf("'", i + 1);
       i = j === -1 ? str.length : j + 1;
       continue;
     }
     if (ch === '"') {
-      i++;
-      while (i < str.length && str[i] !== '"') {
-        if (str[i] === '\\') { i += 2; continue; }
-        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
-        if (str[i] === '`') {
-          const j = str.indexOf('`', i + 1);
-          i = j === -1 ? str.length : j + 1;
-          continue;
-        }
-        i++;
-      }
-      i++;
+      i = doubleQuoteEnd(str, i + 1, reading) + 1;
       continue;
     }
     if (ch === '`') {
@@ -1598,7 +1743,7 @@ function findParenClose(str, i) {
       continue;
     }
     if (heredocBodiesSkippedInSpans && ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
-      const tag = readHeredocTag(str, i + 2);
+      const tag = readHeredocTag(str, i + 2, reading);
       heredocTags.push(tag);
       i = tag.end;
       continue;
@@ -1608,13 +1753,15 @@ function findParenClose(str, i) {
       heredocTags = [];
       continue;
     }
-    if (ch === '(') depth++;
-    else if (ch === ')') {
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
       depth--;
       if (depth === 0) return i;
     }
     i++;
   }
+  if (reading) chargeReader(str.length - read);
   return str.length;
 }
 """, r"""// Reserved words after which the next word is still in command position.
@@ -1624,14 +1771,19 @@ const CMD_POSITION_KEEP = new Set(['if', 'then', 'else', 'elif', 'while', 'until
 // str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
 // quoted string or a heredoc body never closes the span early, and case-aware
 // the way bash's parse_comsub is: the `)` ending a `case` pattern never does.
-function findParenClose(str, i) {
-  return scanParenClose(str, i, []);
+function findParenClose(str, i, reading) {
+  if (str[i] === '(' && str[i - 2] === '$') {
+    const math = zshMathEnd(str, i, reading);
+    if (math !== -1) return math;
+  }
+  return scanParenClose(str, i, [], reading);
 }
 
 // findParenClose's scan. `heredocTags` is shared with the scan of an enclosing
 // unquoted `$( )`, so a heredoc opened in a nested one is consumed at the next
-// newline wherever it falls.
-function scanParenClose(str, i, heredocTags) {
+// newline wherever it falls. Under a shell reading each step past the last
+// charge is charged to the reader budget (by distance, as GSD's scan charges).
+function scanParenClose(str, i, heredocTags, reading) {
   let depth = 1;
   // One frame per open `case`: st 'subj' (its word), 'in' (expects `in`), 'pat'
   // (a pattern list; pd = extglob `(` depth, start = no token of the list yet)
@@ -1641,6 +1793,7 @@ function scanParenClose(str, i, heredocTags) {
   let braceOk = false;  // `{` is reserved off command position (`f() {`, `function f {`)
   let fnName = false;   // the next word names a function (`function f`)
   let word = null;      // the word being read: { raw, quoted, first }
+  let read = i;
   const active = () => {
     const f = frames[frames.length - 1];
     return f && f.depth === depth ? f : null;
@@ -1681,14 +1834,35 @@ function scanParenClose(str, i, heredocTags) {
     if (!CMD_POSITION_KEEP.has(kw)) cmdPos = false;
   };
   while (i < str.length) {
+    if (reading) {
+      chargeReader(i + 1 - read);
+      read = i + 1;
+    }
     const ch = str[i];
     if (ch === '\\') {
       if (str[i + 1] !== '\n') wordPart(true); // a backslash-newline is a line continuation
       i += 2;
       continue;
     }
-    if (ch === '$' && str[i + 1] === '$') { wordPart(false); word.raw += '$$'; i += 2; continue; }
-    if (ch === '$' && str[i + 1] === "'") { wordPart(true); i = ansiCEnd(str, i + 1) + 1; continue; }
+    if (reading && ch === '$') {
+      // GSD #5255's steps over a run of `$` under a reading; each is an expanded or quoted
+      // word part, never a keyword.
+      const run = dollarRun(str, i);
+      if (run.atQuote) {
+        wordPart(true);
+        i = run.end; // a plain quote or `$"…"`: the branches below skip it
+        if (opensAnsiC(run, str, reading)) {
+          const end = ansiCQuoteEnd(str, i);
+          i = end === -1 ? str.length : end + 1;
+        }
+        continue;
+      }
+      if (!asBefore && (run.dollars % 2 === 1 || reading === 'zsh') && str[run.end] === '{') {
+        const j = ansiCBraceClose(str, run.end + 1, reading, null, false);
+        if (j !== -1) { wordPart(true); i = j + 1; continue; }
+      }
+      if (run.last > i) { wordPart(true); i = run.last; continue; }
+    }
     if (ch === "'") {
       wordPart(true);
       const j = str.indexOf("'", i + 1);
@@ -1697,18 +1871,7 @@ function scanParenClose(str, i, heredocTags) {
     }
     if (ch === '"') {
       wordPart(true);
-      i++;
-      while (i < str.length && str[i] !== '"') {
-        if (str[i] === '\\') { i += 2; continue; }
-        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
-        if (str[i] === '`') {
-          const j = str.indexOf('`', i + 1);
-          i = j === -1 ? str.length : j + 1;
-          continue;
-        }
-        i++;
-      }
-      i++;
+      i = doubleQuoteEnd(str, i + 1, reading) + 1;
       continue;
     }
     if (ch === '`') {
@@ -1719,7 +1882,7 @@ function scanParenClose(str, i, heredocTags) {
     }
     if (ch === '$' && str[i + 1] === '(') {
       wordPart(true);
-      i = scanParenClose(str, i + 2, heredocTags) + 1;
+      i = scanParenClose(str, i + 2, heredocTags, reading) + 1;
       continue;
     }
     const blank = ch === ' ' || ch === '\t';
@@ -1760,7 +1923,7 @@ function scanParenClose(str, i, heredocTags) {
       }
     }
     if (heredocBodiesSkippedInSpans && ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
-      const tag = readHeredocTag(str, i + 2);
+      const tag = readHeredocTag(str, i + 2, reading);
       heredocTags.push(tag);
       i = tag.end;
       cmdPos = false;
@@ -1807,6 +1970,7 @@ function scanParenClose(str, i, heredocTags) {
     braceOk = true;
     i++;
   }
+  if (reading) chargeReader(str.length - read);
   return str.length;
 }
 """, 'case-aware-paren-close')
@@ -1823,20 +1987,16 @@ function scanParenClose(str, i, heredocTags) {
 out = once(out, "  let wordSubs = [];\n  let quoted = 'none';\n  let hasWord = false;\n",
            "  let wordSubs = [];\n  let expBare = false;\n  let expDouble = false;\n  let quoted = 'none';\n"
            "  let hasWord = false;\n", 'k5-decl')
-out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs });\n    }\n    buf = '';\n"
+out = once(out, "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs });\n    }\n    buf = '';\n"
                 "    wordSubs = [];\n",
-           "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
+           "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
            "    buf = '';\n    wordSubs = [];\n    expBare = false;\n    expDouble = false;\n", 'k5-flush')
-out = once(out, "    if (ch === '$' && str[i + 1] === '$') {\n      hasWord = true;\n      buf += '$$';\n",
-           "    if (ch === '$' && str[i + 1] === '$') {\n      hasWord = true;\n      expBare = true;\n      buf += '$$';\n",
-           'k5-dollar-dollar')
 out = once(out, "    if (ch === '$' && str[i + 1] === '{') {\n      hasWord = true;\n",
            "    if (ch === '$' && str[i + 1] === '{') {\n      hasWord = true;\n      expBare = true;\n", 'k5-brace')
 out = once(out, "    hasWord = true;\n    buf += ch;\n    i++;\n  }\n  flush();\n",
            "    hasWord = true;\n    if (ch === '$') expBare = true;\n    buf += ch;\n    i++;\n  }\n  flush();\n", 'k5-default')
-out = once(out, "        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
-           "        if (c === '$') expDouble = true;\n        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
-           'k5-double')
+# A `$` run read under a shell reading (GSD #5255) and an element of "…" (dqElement) set these flags in
+# the dollar-run and dq-element transforms after K12.
 
 # K6: per-word substitution splice positions (subPos) (2026-10-10; hooks docs/decisions.md, the
 # "A cd to a rev-parse substitution is resolved" section). `subs` records each substitution's
@@ -1850,13 +2010,12 @@ out = once(out, "        buf += c;\n        i++;\n      }\n      i++;\n      con
 # must treat a missing or short `subPos` as "position unknown".
 out = once(out, "  let wordSubs = [];\n  let expBare = false;\n",
            "  let wordSubs = [];\n  let wordSubPos = [];\n  let expBare = false;\n", 'k6-decl')
-out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
+out = once(out, "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
                 "    buf = '';\n    wordSubs = [];\n",
-           "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n"
+           "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n"
            "    }\n    buf = '';\n    wordSubs = [];\n    wordSubPos = [];\n", 'k6-flush')
+# The "…" sites (dq: true) are the dq-element transform's.
 for frag, dq, label in (
-        ("\n          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }\n", 'true', 'k6-double-dollar-paren'),
-        ("\n          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }\n", 'true', 'k6-double-backtick'),
         ("\n      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }\n", 'false', 'k6-bare-dollar-paren'),
         ("\n      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }\n", 'false', 'k6-bare-backtick')):
     out = once(out, frag, frag.replace("wordSubs.push(sub); }", "wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: " + dq + " }); }"),
@@ -1868,17 +2027,19 @@ out = once(out, "      for (const sub of innerSubs) { nested.push(sub); wordSubs
 # K8: opt-in word spans (2026-10-13, commit 1b8c9c47, the worktree Bash guard's text-rule
 # allowlist). That commit edited dhx/lib/shell-tokenize.js by hand; this transform records it so a
 # rebuild reproduces the committed bytes. `tokenize(str, { spans: true })` gives each word token
-# `start` / `end`; without the option the tokens are unchanged.
+# `start` / `end`; without the option the tokens are unchanged. GSD #5255 made the second argument the
+# reading, so the module's own entry is tokenize(str, reading, opts) and the dhx signature is the compat
+# entry's (transform L).
 out = once(out, "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n",
            "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n"
            "// opts.spans (2026-10-13, the worktree Bash guard's text-rule allowlist): each word token also\n"
            "// carries `start` / `end`, the indexes of its first character and of the character after its\n"
            "// last in `str`, quotes included. Only that guard's top-level tokenization asks for it.\n", 'k8-doc')
-out = once(out, "function tokenize(str) {\n",
-           "function tokenize(str, opts = {}) {\n  const spans = Boolean(opts.spans);\n  let wstart = 0;\n  let wend = 0;\n",
+out = once(out, "function tokenize(str, reading) {\n",
+           "function tokenize(str, reading, opts = {}) {\n  const spans = Boolean(opts.spans);\n  let wstart = 0;\n  let wend = 0;\n",
            'k8-decl')
-out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n",
-           "      const tok = { kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };\n"
+out = once(out, "      tokens.push({ kind: 'word', " + WT + ", quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n",
+           "      const tok = { kind: 'word', " + WT + ", quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };\n"
            "      if (spans) { tok.start = wstart; tok.end = wend; }\n"
            "      tokens.push(tok);\n", 'k8-flush')
 out = once(out, "  let i = 0;\n  while (i < str.length) {\n    const ch = str[i];\n",
@@ -1886,8 +2047,8 @@ out = once(out, "  let i = 0;\n  while (i < str.length) {\n    const ch = str[i]
            "    // A word opens on the first iteration that sets hasWord and closes on the first that sees it\n"
            "    // set and ends it (a separator can advance i before flushing, so the end is taken here).\n"
            "    if (hasWord) wend = i; else wstart = i;\n", 'k8-loop')
-out = once(out, "  flush();\n  return { tokens, nested };\n",
-           "  if (hasWord) wend = str.length;\n  flush();\n  return { tokens, nested };\n", 'k8-end')
+out = once(out, "  flush();\n  return { tokens, nested, unreadable };\n",
+           "  if (hasWord) wend = str.length;\n  flush();\n  return { tokens, nested, unreadable };\n", 'k8-end')
 
 # K9: a heredoc tag escaped by a backslash (2026-10-14; hooks docs/decisions.md, the runtime-writes
 # section). Bash quotes a body whose tag word holds a backslash anywhere (`<<\EOF`, `<<E\OF`), but
@@ -1931,9 +2092,6 @@ out = once(out, "      if (spans) { tok.start = wstart; tok.end = wend; }\n",
 out = once(out, "    expBare = false;\n    expDouble = false;\n    quoted = 'none';\n",
            "    expBare = false;\n    expDouble = false;\n    braceBare = false;\n    braceQuoted = false;\n"
            "    braceEsc = false;\n    dollarLen = -1;\n    quoted = 'none';\n", 'k11-reset')
-out = once(out, "      buf += ansiCDecode(str.slice(i + 2, e));\n",
-           "      { const v = ansiCDecode(str.slice(i + 2, e)); if (/[{},]/.test(v)) braceQuoted = true; buf += v; if (v.endsWith('$')) dollarLen = buf.length; }\n",
-           'k11-ansi-c')
 out = once(out, "      buf += str.slice(i + 1, end);\n",
            "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n      buf += str.slice(i + 1, end);\n"
            "      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n",
@@ -1941,13 +2099,6 @@ out = once(out, "      buf += str.slice(i + 1, end);\n",
 out = once(out, "      if (quoted === 'none') quoted = 'double';\n      i++;\n      while (i < str.length && str[i] !== '\"') {\n",
            "      if (quoted === 'none') quoted = 'double';\n      i++;\n      let dqParam = 0;\n"
            "      while (i < str.length && str[i] !== '\"') {\n", 'k11-double-open')
-out = once(out, "        if (c === '$') expDouble = true;\n        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
-           "        if (c === '$') expDouble = true;\n"
-           "        if (c === '{' && (dqParam > 0 || str[i - 1] === '$')) dqParam++;\n"
-           "        else if (c === '}' && dqParam > 0) dqParam--;\n"
-           "        else if (c === '{' || c === '}' || (c === ',' && dqParam === 0)) braceQuoted = true;\n"
-           "        buf += c;\n        if (c === '$') dollarLen = buf.length;\n        i++;\n      }\n      if (dqParam > 0) braceQuoted = true;\n      i++;\n      continue;\n",
-           'k11-double')
 out = once(out, "      if (expectTag) expectTag.escaped = true;\n      if (i + 1 < str.length) buf += str[i + 1];\n",
            "      if (expectTag) expectTag.escaped = true;\n"
            "      braceEsc = true;\n"
@@ -1959,11 +2110,6 @@ out = once(out, "    hasWord = true;\n    if (ch === '$') expBare = true;\n    b
            "    if (ch === '$') dollarLen = buf.length;\n",
            'k11-default')
 
-out = once(out, "      buf += '$$';\n      i += 2;\n",
-           "      buf += '$$';\n      dollarLen = buf.length;\n      i += 2;\n", 'k11-dollar2')
-out = once(out, "          if (str[i + 1] !== '\\n') buf += str[i + 1];\n",
-           "          if (str[i + 1] !== '\\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
-           'k11-dq-escape')
 
 # K12: per-word quoted fragments (2026-11-05; hooks docs/decisions.md, the per-reference provenance
 # section of that date). K5 and K11 say a word held a quoted part, never which: `\$S $X` and `$S $X` both
@@ -1990,31 +2136,199 @@ out = once(out, "      if (braceBare) { tok.braceBare = true;",
            "      if (braceBare) { tok.braceBare = true;", 'k12-flush')
 out = once(out, "    dollarLen = -1;\n    quoted = 'none';\n    hasWord = false;\n",
            "    dollarLen = -1;\n    frags = null;\n    quoted = 'none';\n    hasWord = false;\n", 'k12-reset')
-out = once(out, "{ const v = ansiCDecode(str.slice(i + 2, e)); if (/[{},]/.test(v)) braceQuoted = true; buf += v; if (v.endsWith('$')) dollarLen = buf.length; }",
-           "{ const v = ansiCDecode(str.slice(i + 2, e)); const from = buf.length; if (/[{},]/.test(v)) braceQuoted = true; buf += v; frag(from, 'S'); if (v.endsWith('$')) dollarLen = buf.length; }",
-           'k12-ansi-c')
 out = once(out, "      buf += str.slice(i + 1, end);\n      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n",
            "      { const from = buf.length; buf += str.slice(i + 1, end); frag(from, end === i + 1 && j !== -1 ? 'E' : 'S'); }\n"
            "      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n", 'k12-single')
 out = once(out, "      i++;\n      let dqParam = 0;\n",
            "      i++;\n      const dqFrom = buf.length;\n      const dqAt = i;\n      let dqParam = 0;\n", 'k12-double-open')
-out = once(out, "      if (dqParam > 0) braceQuoted = true;\n      i++;\n      continue;\n",
-           "      if (dqParam > 0) braceQuoted = true;\n      frag(dqFrom, i === dqAt && str[i] === '\"' ? 'E' : 'D');\n      i++;\n      continue;\n",
-           'k12-double-close')
-out = once(out, "if (str[i + 1] !== '\\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
-           "if (str[i + 1] !== '\\n') { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }\n",
-           'k12-dq-escape')
 out = once(out, "      if (i + 1 < str.length) { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
            "      if (i + 1 < str.length) { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }\n",
            'k12-escape')
 out = once(out, "        fd = buf;\n        buf = '';\n        hasWord = false;\n",
            "        fd = buf;\n        buf = '';\n        frags = null;\n        hasWord = false;\n", 'k12-fd')
 
-# L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
-# re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
-# transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
+# The per-word records (subs, K5, K6, K11, K12) for the two places GSD #5255 reads a word through code of
+# its own: a run of `$` under a shell reading, and an element of "…" (dqElement, which tokenize and
+# doubleQuoteEnd share so they cannot end a "…" in different places).
+# dollar-run: the literal `$`s of a run (a PID `$$`, or a `$` dash keeps before a quote) are an unquoted
+# expansion (expBare) that cannot open a `${` (dollarLen); a `$'…'` value is a single-quoted fragment ('S')
+# whose `{` `}` `,` are quoted (braceQuoted); zsh's `$[ … ]` is an expansion whose substitutions are the
+# word's, spliced nowhere (at -1).
+out = once(out, "        if (literal) { hasWord = true; buf += literal; }\n",
+           "        if (literal) { hasWord = true; expBare = true; buf += literal; dollarLen = buf.length; }\n", 'dollar-run-literal')
+out = once(out, """          if (decoded === null) {
+            noValue('ansi-c-undecodable');
+          } else {
+            buf += decoded;
+          }
+""", """          if (decoded === null) {
+            noValue('ansi-c-undecodable');
+          } else {
+            const from = buf.length;
+            if (/[{},]/.test(decoded)) braceQuoted = true;
+            buf += decoded;
+            frag(from, 'S');
+            if (decoded.endsWith('$')) dollarLen = buf.length;
+          }
+""", 'dollar-run-ansi-c')
+out = once(out, """        hasWord = true;
+        buf += str.slice(i, math + 1);
+        collectSubstitutions(str.slice(run.end + 1, math), nested, reading); // zsh expands them
+""", """        hasWord = true;
+        expBare = true;
+        buf += str.slice(i, math + 1);
+        const mathSubs = [];
+        collectSubstitutions(str.slice(run.end + 1, math), mathSubs, reading); // zsh expands them
+        for (const sub of mathSubs) { nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }
+""", 'dollar-run-math')
+out = once(out, "        buf += '$'.repeat(odd ? run.dollars - 1 : run.dollars);\n",
+           "        expBare = true;\n        buf += '$'.repeat(odd ? run.dollars - 1 : run.dollars);\n        dollarLen = buf.length;\n",
+           'dollar-run-pids')
+# dq-element: dqElement says what each element was (`kind`, the PIDs `pid` it began with, a
+# substitution's `sub`, the `subs` of a `${…}` or `$[ … ]`), and tokenize keeps the records by kind:
+# an escape is an 'S' fragment; a PID or a `$` sets expDouble and dollarLen; a `$( )` / backtick is a
+# substitution spliced here (dq: true); a `${…}` or `$[ … ]` is an expansion whose substitutions are
+# spliced nowhere (at -1); a `{` / `}` / `,` outside the "…"'s own `${…}` is quoted (braceQuoted).
+# doubleQuoteEnd reads only `next`.
+out = once(out, """function dqElement(str, i, reading, inTag, nested, keepOnClose) {
+  const c = str[i];
+  if (c === '\\\\' && i + 1 < str.length && '"\\\\$`\\n'.includes(str[i + 1])) {
+    return { next: i + 2, text: str[i + 1] === '\\n' ? '' : str[i + 1] };
+  }
+  let text = '';
+  if (reading && c === '$') {
+    const run = quotedRun(str, i);
+    if (run) {
+      text = run.text;
+      i = run.next;
+      if (str[i] !== '$') return { next: i, text };
+    }
+  }
+  if (str[i] === '$' && str[i + 1] === '[') {
+    const math = zshMathEnd(str, i + 1, reading);
+    if (math !== -1) {
+      if (nested) collectSubstitutions(str.slice(i + 2, math), nested, reading);
+      return { next: math + 1, text: text + str.slice(i, math + 1) };
+    }
+  }
+  const brace = reading && !asBefore && !inTag && str[i] === '$' ? quotedBraceOpen(str, i, reading) : -1;
+  if (brace !== -1) {
+    const inner = keepOnClose ? [] : nested;
+    const j = ansiCBraceClose(str, brace + 1, reading, inner, true);
+    if (j !== -1) {
+      if (keepOnClose && nested) for (const cmd of inner) nested.push(cmd);
+      return { next: j + 1, text: text + str.slice(i, j + 1) };
+    }
+  }
+  if (str[i] === '$' && str[i + 1] === '(') {
+    const e = findParenClose(str, i + 2, reading);
+    if (nested) nested.push(str.slice(i + 2, e));
+    return { next: e + 1, text };
+  }
+  if (str[i] === '`') {
+    const j = str.indexOf('`', i + 1);
+    const e = j === -1 ? str.length : j;
+    if (nested) nested.push(str.slice(i + 1, e));
+    return { next: e + 1, text };
+  }
+  return { next: i + 1, text: text + str[i] };
+}
+""", """function dqElement(str, i, reading, inTag, nested, keepOnClose) {
+  const c = str[i];
+  if (c === '\\\\' && i + 1 < str.length && '"\\\\$`\\n'.includes(str[i + 1])) {
+    return { next: i + 2, text: str[i + 1] === '\\n' ? '' : str[i + 1], kind: 'esc', pid: '' };
+  }
+  let text = '';
+  if (reading && c === '$') {
+    const run = quotedRun(str, i);
+    if (run) {
+      text = run.text;
+      i = run.next;
+      if (str[i] !== '$') return { next: i, text, kind: 'pid', pid: text };
+    }
+  }
+  const pid = text;
+  if (str[i] === '$' && str[i + 1] === '[') {
+    const math = zshMathEnd(str, i + 1, reading);
+    if (math !== -1) {
+      const subs = nested ? [] : null;
+      if (subs) {
+        collectSubstitutions(str.slice(i + 2, math), subs, reading);
+        for (const sub of subs) nested.push(sub);
+      }
+      return { next: math + 1, text: text + str.slice(i, math + 1), kind: 'math', pid, subs };
+    }
+  }
+  const brace = reading && !asBefore && !inTag && str[i] === '$' ? quotedBraceOpen(str, i, reading) : -1;
+  if (brace !== -1) {
+    const inner = keepOnClose ? [] : nested;
+    const j = ansiCBraceClose(str, brace + 1, reading, inner, true);
+    if (j !== -1) {
+      if (keepOnClose && nested) for (const cmd of inner) nested.push(cmd);
+      return { next: j + 1, text: text + str.slice(i, j + 1), kind: 'brace', pid, subs: keepOnClose ? inner : null };
+    }
+  }
+  if (str[i] === '$' && str[i + 1] === '(') {
+    const e = findParenClose(str, i + 2, reading);
+    const sub = str.slice(i + 2, e);
+    if (nested) nested.push(sub);
+    return { next: e + 1, text, kind: 'sub', pid, sub };
+  }
+  if (str[i] === '`') {
+    const j = str.indexOf('`', i + 1);
+    const e = j === -1 ? str.length : j;
+    const sub = str.slice(i + 1, e);
+    if (nested) nested.push(sub);
+    return { next: e + 1, text, kind: 'sub', pid, sub };
+  }
+  return { next: i + 1, text: text + str[i], kind: 'char', pid };
+}
+""", 'dq-element-kinds')
+out = once(out, """        const el = dqElement(str, i, reading, expectTag !== null, nested, true);
+        buf += el.text;
+        i = el.next;
+      }
+      i++;
+      continue;
+""", """        const el = dqElement(str, i, reading, expectTag !== null, nested, true);
+        if (el.kind === 'esc') {
+          if (el.text !== '') { const from = buf.length; buf += el.text; frag(from, 'S'); if (el.text === '$') dollarLen = buf.length; }
+          i = el.next;
+          continue;
+        }
+        if (el.pid !== '') { expDouble = true; buf += el.pid; dollarLen = buf.length; }
+        const rest = el.text.slice(el.pid.length);
+        if (el.kind === 'sub') {
+          wordSubs.push(el.sub);
+          wordSubPos.push({ at: buf.length, dq: true });
+        } else if (el.kind === 'math' || el.kind === 'brace') {
+          expDouble = true;
+          buf += rest;
+          if (el.subs) for (const sub of el.subs) { wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }
+        } else if (el.kind === 'char') {
+          const at = el.next - 1;
+          if (rest === '$') expDouble = true;
+          if (rest === '{' && (dqParam > 0 || str[at - 1] === '$')) dqParam++;
+          else if (rest === '}' && dqParam > 0) dqParam--;
+          else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;
+          buf += rest;
+          if (rest === '$') dollarLen = buf.length;
+        }
+        i = el.next;
+      }
+      if (dqParam > 0) braceQuoted = true;
+      frag(dqFrom, i === dqAt && str[i] === '"' ? 'E' : 'D');
+      i++;
+      continue;
+""", 'dq-element')
+
+# L: the tokenizer moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny re-evaluator and the
+# git destructive guard (dhx/lib/shell-commands.js): GSD #5255's dollar-quoting section (its readers and
+# decoders, which pass 1 calls) and pass 1, plus the readers' work budget cut out of pass 2 above. Sliced
+# AFTER every transform above, so the module is the tokenizer this guard runs.
 RULE = '// ' + '-' * 75 + '\n'
-t0 = out.index(RULE + '// Bash command scan — pass 1: tokenizer\n')
+t0 = out.index(RULE + '// Bash command scan — dollar-quoting (`$\'…\'`, `$"…"`)\n')
+assert out.index(RULE + '// Bash command scan — pass 1: tokenizer\n') > t0, 'dollar-quoting precedes pass 1'
 t1 = out.index(RULE + '// Bash command scan — pass 2: per-segment evaluation\n')
 tok_body = out[t0:t1]
 assert out.count('function tokenize(') == 1 and 'function tokenize(' in tok_body, 'tokenizer slice'
@@ -2022,20 +2336,101 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record,
+// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…: its dollar-quoting readers and pass-1
+// tokenizer, which read a command four ways — false (the plain reading, as before GSD #5255),
+// 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
-// `braceBare` / `braceQuoted` / `braceEsc` brace flags, its `frags` quoted fragments, opt-in word spans and
-// the heredoc token's `tagEscaped`).
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, its `frags` quoted fragments, opt-in word
+// spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end and the nested `${{…}}` end of
+// the plain reading).
 // A parser fix goes into that script and both files are rebuilt together.
 //
-// Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
-// re-evaluator in that same process, and the CLI dhx/dhx-git-destructive-guard.sh calls).
+// Consumers: dhx/dhx-key-read-guard.js (key-read scan, through the internal entry points at the
+// end, every reading passed explicitly), dhx/lib/shell-commands.js (the deny re-evaluator in that
+// same process, and the CLI dhx/dhx-git-destructive-guard.sh calls) and
+// dhx/lib/worktree-write-targets.js, through `tokenize(text, options)` and
+// `collectSubstitutions(body, nested)`, which read bash's way.
 
 'use strict';
 
 """
-TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize, setHeredocReading };\n'
-TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
+READER = (RULE + '// Reader work budget (dhx: GSD declares it in pass 2; the readers above charge it)\n' + RULE + '\n' +
+          "// Its size: the key-read guard's MAX_SCAN_CHARACTERS (8 × the 1 MiB command cap, in UTF-16\n"
+          "// units). The guard sets it per checked command (setReaderBudget); each compat call starts\n"
+          "// with this much of its own.\n"
+          "const MAX_SCAN_CHARACTERS = 8 * 1024 * 1024;\n\n" +
+          READER_PIECES[0] + READER_PIECES[1] +
+          "// Set when a charge would take more than readerSteps holds: every later charge in the same\n"
+          "// command then throws too, so a reading that finds it spent stops at once.\n"
+          "let readerSpent = false;\n\n" +
+          READER_PIECES[2] + READER_PIECES[3])
+TOK_FOOTER = r"""
+// ---------------------------------------------------------------------------
+// Entry points (dhx)
+// ---------------------------------------------------------------------------
+
+// The key-read guard's scan state: it passes each reading explicitly, sets the budget once per
+// checked command, and switches readAsBefore's `${…}` reader through these.
+function setAsBefore(on) { asBefore = on; }
+function setReaderBudget(n) { readerSteps = n; readerSpent = false; }
+function readerBudget() { return { left: readerSteps, spent: readerSpent }; }
+
+// Every other consumer: bash's reading by default, bash 5's heredoc readings, and a reader budget of
+// its own for the length of the call, so no call can spend, or find spent, another call's budget (a
+// raw GSD import exhausts its module-wide budget on call 8,129 of a repeated ordinary 1,043-character
+// command). The guard's scan state is put back afterwards. A call that spends its own budget throws
+// SCAN_BUDGET_SPENT, as a stack overflow throws RangeError.
+function compatCall(fn) {
+  const held = [readerSteps, readerSpent, asBefore, braceTagRead, heredocBodiesSkippedInSpans, heredocTagsAsWords, heredocBraceTags];
+  readerSteps = MAX_SCAN_CHARACTERS;
+  readerSpent = false;
+  asBefore = false;
+  heredocBodiesSkippedInSpans = true;
+  heredocTagsAsWords = true;
+  heredocBraceTags = true;
+  try {
+    return fn();
+  } finally {
+    [readerSteps, readerSpent, asBefore, braceTagRead, heredocBodiesSkippedInSpans, heredocTagsAsWords, heredocBraceTags] = held;
+  }
+}
+
+// `options`: undefined or an object — `spans: true` (see tokenize), and `reading` (false for the
+// plain reading, or 'bash' / 'zsh' / 'dash'; 'bash' when absent).
+function compatTokenize(text, options) {
+  if (options !== undefined && (options === null || typeof options !== 'object')) {
+    throw new TypeError('shell-tokenize: tokenize(text, options) takes an options object');
+  }
+  const o = options || {};
+  const reading = Object.prototype.hasOwnProperty.call(o, 'reading') ? o.reading : 'bash';
+  return compatCall(() => tokenize(text, reading, o));
+}
+
+function compatCollectSubstitutions(body, nested, reading = 'bash') {
+  return compatCall(() => collectSubstitutions(body, nested, reading));
+}
+
+module.exports = {
+  tokenize: compatTokenize,
+  collectSubstitutions: compatCollectSubstitutions,
+  findParenClose: (str, i, reading = 'bash') => compatCall(() => findParenClose(str, i, reading)),
+  readHeredocTag: (str, i, reading = 'bash') => compatCall(() => readHeredocTag(str, i, reading)),
+  // The plain reading's `${…}` end, and the heredoc body reader, which no reading changes.
+  findBraceClose,
+  consumeHeredocBodies,
+  setHeredocReading,
+  // The key-read guard's internal entry points.
+  tokenizeReading: tokenize,
+  READINGS,
+  braceTagSeen,
+  clearBraceTagRead,
+  setAsBefore,
+  setReaderBudget,
+  readerBudget,
+  SCAN_BUDGET_SPENT,
+};
+"""
+TOK_REQUIRE = (RULE + '// Bash command scan — dollar-quoting and pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
                '\n// Node compile cache for the ./lib modules below (the deny re-evaluator is most of the\n' +
                '// per-call compile work): best effort, never fatal. hooks docs/decisions.md 2026-10-07.\n' +
                '// Never under procfs: node 24\'s recursive mkdir loops forever there (measured — every Bash\n' +
@@ -2047,20 +2442,25 @@ TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/l
                '  while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);\n' +
                '  if (!/^\\/proc(?:\\/|$)/.test(fs.realpathSync(anc))) require(\'module\').enableCompileCache(ccDir);\n' +
                '} catch { /* an older node, or an unwritable cache: compile as before */ }\n' +
-               'const { tokenize, setHeredocReading } = require(\'./lib/shell-tokenize.js\');\n' +
+               '// The tokenizer\'s internal entry points: each reading is passed explicitly, and the reader\n' +
+               '// budget is the one this scan sets per command.\n' +
+               'const {\n' +
+               '  tokenizeReading, READINGS, setHeredocReading, braceTagSeen, clearBraceTagRead, setAsBefore,\n' +
+               '  setReaderBudget, readerBudget, SCAN_BUDGET_SPENT,\n' +
+               '} = require(\'./lib/shell-tokenize.js\');\n' +
                '// The deny re-evaluator (see header) runs on the same tokenizer.\n' +
                'const denyRules = require(\'./lib/deny-rules.js\');\n' +
                '// Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).\n' +
                'const { parseBracket, foldCase } = require(\'./lib/bash-bracket.js\');\n\n')
 out = out[:t0] + TOK_REQUIRE + out[t1:]
 # M: the deny re-evaluation runs on every Bash payload, BEFORE the key-read prefilter's allow.
-out = once(out, "    if (command === '' || !bashPrefilter(command)) allow(undefined);\n",
-           "    if (command !== '') {\n"
-           "      const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
-           "      const verdict = denyRules.evaluate(command, process.env, cwd);\n"
-           "      if (verdict) deny(verdict.reason);\n"
-           "    }\n"
-           "    if (command === '' || !bashPrefilter(command)) allow(undefined);\n", 'deny-reeval-call')
+out = once(out, "      if (command === '' || !bashPrefilter(command)) allow(undefined);\n",
+           "      if (command !== '') {\n"
+           "        const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
+           "        const verdict = denyRules.evaluate(command, process.env, cwd);\n"
+           "        if (verdict) deny(verdict.reason);\n"
+           "      }\n"
+           "      if (command === '' || !bashPrefilter(command)) allow(undefined);\n", 'deny-reeval-call')
 # K7: fail CLOSED on a hook-internal error (2026-10-13; hooks docs/decisions.md § dhx-key-read-guard
 # fails closed). Upstream exits 0 on any throw (ON_CRASH = ALLOW) and on stdin still open after 3 s;
 # CC's onFailure:"block" cannot see either, because both are a clean exit 0 (HP-088). Replay of 7,811
@@ -2073,12 +2473,23 @@ out = once(out, "// Fail open on a hook-internal error (see header). Declared ON
            "const ON_CRASH = HOOK_ON_CRASH.DENY;\n", 'K7-on-crash')
 out = once(out, "const stdinTimeout = setTimeout(() => allow(undefined), 3000);\n",
            "const stdinTimeout = setTimeout(() => deny('Key read guard: no tool input within 3 s'), 3000);\n", 'K7-stdin')
-out = once(out, "    // Fail open — never block valid tool calls due to hook errors.\n"
-                "    // ON_CRASH is declared ALLOW at module top (#3911).\n",
-           "    // Fail closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).\n", 'K7-catch')
+out = once(out, """      // A stack overflow is a limit, not a bug: failing open on it allows a
+      // read the check had not reached. findKeyRead turns its own into
+      // `command-too-complex`; the debugger-spawn scan unwraps `timeout`,
+      // which the secret scan does not, so its tokenizer can overflow on a
+      // body the secret scan never read. Any other error fails open — never
+      // block valid tool calls due to hook errors.
+      if (e instanceof RangeError && tool === 'Bash') emitBlock('command-too-complex', tool, '');
+      // ON_CRASH is declared ALLOW at module top (#3911).
+""", """      // A stack overflow is a limit, not a bug: failing open on it allows a
+      // read the check had not reached. findKeyRead turns its own into
+      // `command-too-complex`, and one anywhere else in a Bash check is that too.
+      if (e instanceof RangeError && tool === 'Bash') emitBlock('command-too-complex', tool, '');
+      // Any other error fails closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).
+""", 'K7-catch')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)
-TOK_DST.write_text(TOK_HEADER + tok_body + TOK_FOOTER)
+TOK_DST.write_text(TOK_HEADER + tok_body + READER + TOK_FOOTER)
 DST.write_text(out)
 print(f'wrote {DST} ({len(out.splitlines())} lines) + {TOK_DST} from {src_name} sha {sha[:16]}')

@@ -469,6 +469,28 @@ else {
   });
 }
 
+// GSD #5255 (re-sync to v1.22.0, 2026-11-22): a command holding dollar-quoting is scanned under bash's, zsh's
+// and dash's readings and the plain one, and denied on any. Each reading hides a command another runs.
+console.log('--- dollar-quoting: every shell\'s reading (GSD #5255) ---');
+const KR = /protected credential/;
+expect("dollar-quoting: bash/zsh run the cat after an escaped quote", bash("echo $'x\\'y'; cat ~/.ssh/id_rsa"), 'block', KR);
+expect("dollar-quoting: a hex escape spells the .ssh dir", bash("cat $'\\x2essh/id_rsa'"), 'block', KR);
+expect("dollar-quoting: dash runs the cat bash reads as quoted (RED at the v1.19.0 build)", bash("echo $'x\\'; cat ~/.ssh/id_rsa; echo '\\'"), 'block', KR);
+expect("dollar-quoting: dash pairs $$ before ${ (RED at the v1.19.0 build)", bash("echo $${$'\\''}'; cat ~/.ssh/id_rsa"), 'block', KR);
+expect("dollar-quoting: zsh cuts the word at a \\0 escape (RED at the v1.19.0 build)", bash("cat $'/home/u/.ssh/id_rsa\\0'x"), 'block', KR);
+expect("dollar-quoting: a $'…' that never closes has no value to check (RED at the v1.19.0 build)", bash("cat ~/.ssh/config $'unclosed"), 'block', /never closes/);
+// The deny re-evaluation runs first in this hook and refuses a spent chain itself (its step budget, probe-shell-commands
+// TK12), so either refusal is the right one; what must never happen is an allow.
+{
+  const label = 'dollar-quoting: an unclosed ${$( chain past the scan budget is refused';
+  const r = run(bash("cat ~/.ssh/config; echo $'a' " + '${$('.repeat(40)));
+  const why = /Key read guard:.*needs more work than the scan allows|Deny-rule guard:.*takes more steps to read than the extractor/s;
+  if (r.status === 2 && why.test(r.stderr)) { pass++; console.log(`OK   ${label} → block`); }
+  else { fail++; console.log(`FAIL ${label} → status ${r.status} stderr=${(r.stderr || '').slice(0, 160)}`); }
+}
+expect('dollar-quoting control: an escaped quote, then cat ssh config', bash("echo $'x\\'y'; cat ~/.ssh/config"), 'allow');
+expect('dollar-quoting control: known_hosts beside a decoded word', bash("cat ~/.ssh/known_hosts $'\\x41'"), 'allow');
+
 console.log('--- stated RESIDUAL (text matching cannot see it; pinned so a change is noticed) ---');
 expect('secret files: recursive read of a PARENT of the secret dir', sbash('grep -r x docker/'), 'allow');
 expect("shell -c bodies are flat-checked too (host bash -c 'ls ~/.ssh' denies the same way)", sbash("docker exec docker-web-1 sh -lc 'ls -la /run/secrets/'"), 'block');
@@ -509,10 +531,13 @@ function expectMutant(label, file, payload, want, re) {
   if (got === want && (!re || re.test(r.stderr))) { pass++; console.log(`OK   ${label} → ${got}`); }
   else { fail++; console.log(`FAIL ${label} → ${got} (want ${want}) stderr=${(r.stderr || '').slice(0, 160)}`); }
 }
-// The main scan line (GSD 1.19.0 #5513 appended the other heredoc readings to it). The bare
-// `findKeyRead(command, 0);` text also occurs inside findKeyReadUnderOtherReadings, which runs only
-// for heredoc commands, so anchoring on it alone would plant the throw where this payload never goes.
-const THROW_SCAN = ['    const hit = findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);', '    const hit = (() => { throw new Error("planted"); })();'];
+// The main scan line: since GSD v1.22.0 main calls scanBashCommand, which runs findKeyRead and the
+// other heredoc readings on one budget. The bare `findKeyRead(command, 0)` text also occurs inside
+// findKeyReadUnderOtherReadings, so anchoring on it would plant the throw where this payload never goes.
+const THROW_SCAN = ['      const hit = scanBashCommand(command);', '      const hit = (() => { throw new Error("planted"); })();'];
+// A throw inside one shell reading (GSD #5255): GSD logs it as reading-failed and allows; this guard denies.
+const THROW_READING = ['function scanCommand(command, depth, reading) {\n', 'function scanCommand(command, depth, reading) {\n  if (reading === \'bash\') throw new Error("planted");\n'];
+const OLD_READING_LOG = ["      if (readingBug !== null) deny('Key read guard: internal error (a shell reading of the command failed)');\n", ''];
 const THROW_CONTAINER = ['    const texts = operands.map((w) => w.text);', '    throw new Error("planted");'];
 const OLD_CRASH = ['const ON_CRASH = HOOK_ON_CRASH.DENY;', 'const ON_CRASH = HOOK_ON_CRASH.ALLOW;'];
 const OLD_CONTAINER_CATCH = ['  } catch (e) {\n    containerHitCode = null;\n    throw e;\n  }', '  } catch {\n    containerHitCode = null;\n  }'];
@@ -520,6 +545,8 @@ expectMutant('a throw in the key scan denies', mutant('scan', [THROW_SCAN]), bas
 expectMutant('a throw in the container scan denies', mutant('container', [THROW_CONTAINER]), cbash('docker run alpine true'), 'block', /internal error/);
 expectMutant('negative control: the same scan throw under the old ALLOW policy passes', mutant('scan-old', [THROW_SCAN, OLD_CRASH]), bash('cat ~/.ssh/known_hosts'), 'allow');
 expectMutant('negative control: the old swallowing container catch passes', mutant('container-old', [THROW_CONTAINER, OLD_CONTAINER_CATCH]), cbash('docker run alpine true'), 'allow');
+expectMutant('a throw in one shell reading denies (GSD logs it and allows)', mutant('reading', [THROW_READING]), bash("echo $'a'; cat ~/.ssh/known_hosts"), 'block', /internal error/);
+expectMutant('negative control: the same reading throw with GSD\'s log-and-allow passes', mutant('reading-old', [THROW_READING, OLD_READING_LOG]), bash("echo $'a'; cat ~/.ssh/known_hosts"), 'allow');
 // Bracket globs (2026-10-27): the translator no longer throws on a bash-defined form, but both
 // callers' catch still answers "selects" for anything it cannot build.
 const THROW_KEY_GLOB = ['    res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))];', '    res = (() => { throw new Error("planted"); })();'];

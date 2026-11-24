@@ -474,7 +474,17 @@ function tokenize(text, options) {
     meter.chars += text.length;
     if (meter.chars - meter.base > BUDGET_REREAD && overBudget()) return { tokens: [] };
   }
-  const r = shellTokenize.tokenize(text, options);
+  let r;
+  try {
+    r = shellTokenize.tokenize(text, options);
+  } catch (e) {
+    // The tokenizer's own reader budget (GSD #5255's, per compat call) ran out: the same outcome as
+    // this step budget's, so it fails closed the same way (meter.out → an opaque STEP_BUDGET entry),
+    // never a throw, which evaluate() would read as allow. Off the meter, the throw stands.
+    if (e !== shellTokenize.SCAN_BUDGET_SPENT || meter === null) throw e;
+    overBudget();
+    return { tokens: [] };
+  }
   // QUOTE-ENDED NAMES (at quoteEndedNames): a name ends at a quote, as bash ends it.
   for (let k = 0; k < r.tokens.length; k++) {
     const t = r.tokens[k];

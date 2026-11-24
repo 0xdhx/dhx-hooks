@@ -2315,5 +2315,72 @@ console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
     JSON.stringify({ small: qnS, large: qnL }));
 }
 
+// The tokenizer's compat entry points (vendor re-sync to GSD v1.22.0, 2026-11-22). GSD #5255 reads a command four
+// ways and charges a module-wide reader budget; every consumer here calls tokenize(text, options) /
+// collectSubstitutions(body, nested), which read bash's way by default and give each call a budget of its own.
+{
+  const tk = require(path.join(LIB, 'shell-tokenize.js'));
+  const wordsOf = (r) => r.tokens.filter((t) => t.kind === 'word').map((t) => t.text);
+  const view = (r) => JSON.stringify({ t: r.tokens.map((t) => [t.kind, t.text, t.quoted, t.seg]), n: r.nested });
+  // K3 removal: bash's own values, read from the shell oracle (argv mode, 2026-11-22).
+  const ESC = "echo $'x\\'y'; git push -f";
+  ok('TK1 PIN the default reading is bash\'s: an escaped quote in $\'…\' closes nothing', JSON.stringify(wordsOf(tk.tokenize(ESC))) === JSON.stringify(['echo', "x'y", 'git', 'push', '-f']), JSON.stringify(wordsOf(tk.tokenize(ESC))));
+  ok('TK2 PIN an explicit bash reading is the default', view(tk.tokenize(ESC, { reading: 'bash' })) === view(tk.tokenize(ESC)) && view(tk.tokenize(ESC, {})) === view(tk.tokenize(ESC)));
+  ok('TK3 PIN an explicit false reading is the plain reading (GSD before #5255: `$` then a plain quote)',
+    JSON.stringify(wordsOf(tk.tokenize(ESC, { reading: false }))) === JSON.stringify(['echo', '$x\\y; git push -f']), JSON.stringify(wordsOf(tk.tokenize(ESC, { reading: false }))));
+  const VALS = "printf '<%s>' $'\\x2e\\x65nv' $'\\101\\102' $'\\u00e9' $'a\\cAb' $'q\\0r's $'\\e[0m' $'\\z'";
+  const BASH_VALS = ['printf', '<%s>', '.env', 'AB', 'é', 'a\u0001b', 'qs', '\u001b[0m', '\\z'];
+  ok('TK4 PIN $\'…\' values are bash\'s: hex, octal, \\u, \\c, a NUL ending the value, \\e, an unknown escape', JSON.stringify(wordsOf(tk.tokenize(VALS))) === JSON.stringify(BASH_VALS), JSON.stringify(wordsOf(tk.tokenize(VALS))));
+  // Two shapes bash runs that the removed K3 decoder misread (RED at the GSD v1.19.0 build): a line continuation
+  // between `$` and its quote, and bash's `\x{…}` escape.
+  cell('TK5 FIX a $ joined to its quote by a line continuation is $\'…\'', "echo $\\\n'x\\'y'; git push -f", { only: ["echo x'y", 'git push -f'] });
+  cell('TK6 FIX bash\'s \\x{…} escape spells the command', "$'\\x{67}it' push -f", { only: ['git push -f'] });
+  const sp = tk.tokenize('a "b c" d', { spans: true }).tokens.map((t) => [t.text, t.start, t.end]);
+  const spf = tk.tokenize("a $'b' d", { spans: true, reading: false }).tokens.map((t) => [t.text, t.start, t.end]);
+  ok('TK7 PIN spans are still given, under any reading', JSON.stringify(sp) === '[["a",0,1],["b c",2,7],["d",8,9]]' && JSON.stringify(spf) === '[["a",0,1],["$b",2,6],["d",7,8]]', JSON.stringify([sp, spf]));
+  let threw = null;
+  try { tk.tokenize('a', false); } catch (e) { threw = e; }
+  ok('TK8 PIN options are an object: GSD\'s positional reading is refused, not read as no options', threw instanceof TypeError, String(threw));
+  // A commit message through a heredoc, 1,059 characters: under bash's reading each read charges ~1,032 reader
+  // steps, so a budget shared across calls runs out on call 8,129 (measured on a raw GSD v1.22.0 import).
+  const C = 'git commit -m "$(cat <<\'EOF\'\n' + 'Fix the thing in the parser.\n'.repeat(35) + 'EOF\n)" -- a.txt';
+  const want = view(tk.tokenize(C));
+  tk.setReaderBudget(1 << 30);
+  tk.tokenizeReading(C, 'bash');
+  const charge = (1 << 30) - tk.readerBudget().left;
+  const calls = Math.ceil((8 * 1024 * 1024) / Math.max(charge, 1)) + 50;
+  let same = 0;
+  for (let k = 0; k < calls; k++) if (view(tk.tokenize(C)) === want) same++;
+  ok(`TK9 FIX repeated compat calls are independent: ${calls} reads of one ordinary command, past where a shared budget runs out, all alike`, charge > 0 && same === calls, JSON.stringify({ charge, calls, same }));
+  // A call that spends its own budget (unclosed `${$(` chains read again by every enclosing reader) throws the
+  // budget error, and the next call starts with a full budget.
+  let spent = null;
+  try { tk.tokenize('echo a; ' + '${$('.repeat(40)); } catch (e) { spent = e; }
+  ok('TK10 FIX a compat call that spends its budget throws the budget error, and the next call is whole', spent === tk.SCAN_BUDGET_SPENT && view(tk.tokenize(C)) === want, String(spent));
+  // The key-read guard's scan state (its per-command budget, spent or not) is neither read nor changed by a compat call.
+  tk.setReaderBudget(7);
+  let inner = null;
+  try { tk.tokenizeReading('echo "$(true)$(true)"', 'bash'); } catch (e) { inner = e; }
+  const held = JSON.stringify(tk.readerBudget());
+  const mid = view(tk.tokenize(C));
+  const after = JSON.stringify(tk.readerBudget());
+  const cs = [];
+  tk.collectSubstitutions('a $(b) `c`', cs);
+  tk.setReaderBudget(8 * 1024 * 1024);
+  ok('TK11 FIX a compat call neither reads nor resets a spent scan budget', inner === tk.SCAN_BUDGET_SPENT && held === after && JSON.parse(after).spent === true &&
+    mid === want && JSON.stringify(cs) === '["b","c"]', JSON.stringify({ held, after, cs }));
+  // The extractor turns that budget error into its own step-budget outcome (an opaque STEP_BUDGET entry), never a
+  // throw: evaluate() reads a throw as allow, which let a spent chain before `git push --force` through (RED before
+  // the shell-commands.js catch, 2026-11-22). Unwrapped and inside `bash -c` alike.
+  const SPEND = 'echo ' + '${$('.repeat(40) + '; git push --force';
+  let op = [];
+  let dv = [];
+  try {
+    op = (sc.extractCommands(SPEND).opaque || []).map((o) => o.reason);
+    dv = dr ? [SPEND, `bash -c '${SPEND}'`].map((c) => dr.evaluate(c, process.env, '/tmp')) : [];
+  } catch (e) { op = [`threw: ${e.message}`]; }
+  ok('TK12 FIX a spent tokenizer budget is the extractor\'s step budget: opaque, and the deny re-evaluator refuses', op.includes('step budget') && dv.length === 2 && dv.every((v) => v && /more steps/.test(v.reason)), JSON.stringify({ op, dv: dv.map((v) => v && v.reason.slice(0, 40)) }));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
