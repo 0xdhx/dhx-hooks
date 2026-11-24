@@ -6,9 +6,9 @@
 // tokenizer, which read a command four ways — false (the plain reading, as before GSD #5255),
 // 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
-// `braceBare` / `braceQuoted` / `braceEsc` brace flags, its `frags` quoted fragments, opt-in word
-// spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end and the nested `${…}` end of
-// the plain reading).
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` glob flag, its `frags`
+// quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end
+// and the nested `${…}` end of the plain reading).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan, through the internal entry points at the
@@ -1036,6 +1036,8 @@ function tokenize(str, reading, opts = {}) {
   let braceQuoted = false;
   let braceEsc = false;
   let dollarLen = -1;
+  let globBare = false;
+  let liveDollar = -1;
   let frags = null;
   const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };
   let quoted = 'none';
@@ -1060,6 +1062,7 @@ function tokenize(str, reading, opts = {}) {
       if (spans) { tok.start = wstart; tok.end = wend; }
       if (frags) Object.defineProperty(tok, 'frags', { value: { of: buf, list: frags, raw: str.slice(wstart, wend) } });
       if (braceBare) { tok.braceBare = true; if (braceQuoted) tok.braceQuoted = true; if (braceEsc) tok.braceEsc = true; }
+      if (globBare) tok.globBare = true;
       tokens.push(tok);
     }
     buf = '';
@@ -1071,6 +1074,8 @@ function tokenize(str, reading, opts = {}) {
     braceQuoted = false;
     braceEsc = false;
     dollarLen = -1;
+    globBare = false;
+    liveDollar = -1;
     frags = null;
     quoted = 'none';
     hasWord = false;
@@ -1427,8 +1432,9 @@ function tokenize(str, reading, opts = {}) {
     hasWord = true;
     if (ch === '$') expBare = true;
     if (ch === '{') { braceBare = true; if (buf.length === dollarLen) braceQuoted = true; }
+    if ((ch === '*' || ch === '?') ? buf.length !== liveDollar : ch === '[') globBare = true;
     buf += ch;
-    if (ch === '$') dollarLen = buf.length;
+    if (ch === '$') { dollarLen = buf.length; liveDollar = buf.length; }
     i++;
   }
   if (hasWord) wend = str.length;
