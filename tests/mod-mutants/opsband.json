@@ -415,6 +415,78 @@
       "file": "hooks/register.tsx",
       "old": "      { key: 'cnt-owed', label: `${owed.length} owed`, n: owed.length },\n      { key: 'cnt-due', label: `${v.due.length} due`, n: v.due.length },",
       "new": "      { key: 'cnt-due', label: `${v.due.length} due`, n: v.due.length },\n      { key: 'cnt-owed', label: `${owed.length} owed`, n: owed.length },"
+    },
+    {
+      "name": "revise rows do not dedupe action rows",
+      "file": "hooks/register.tsx",
+      "old": " && !revise.some((r) => sameItem(w, r)))",
+      "new": ")"
+    },
+    {
+      "name": "an unknown board reads as 0 revise",
+      "file": "hooks/register.tsx",
+      "old": ": { key: 'cnt-revise', label: '? revise', n: 1 },",
+      "new": ": { key: 'cnt-revise', label: '0 revise', n: 0 },"
+    },
+    {
+      "name": "a stale board's count drops its marker",
+      "file": "hooks/register.tsx",
+      "old": "label: `${revise.length} revise${boardStale(board) ? ' (stale)' : ''}`",
+      "new": "label: `${revise.length} revise`"
+    },
+    {
+      "name": "a failed banner read keeps the board fresh",
+      "file": "hooks/register.tsx",
+      "old": "{ ...base.board, status: 'stale' as const }",
+      "new": "{ ...base.board }"
+    },
+    {
+      "name": "an unwatched revise row offers snooze",
+      "file": "hooks/register.tsx",
+      "old": "{r.watchId\n            ? <Button key={`rvs-${r.url}`}",
+      "new": "{true\n            ? <Button key={`rvs-${r.url}`}"
+    },
+    {
+      "name": "the revise fold starts open",
+      "file": "hooks/register.tsx",
+      "old": "...(isOpen('revise') ? revise.map(reviseRow) : [])",
+      "new": "...revise.map(reviseRow)"
+    },
+    {
+      "name": "the picker forgets a revise target",
+      "file": "hooks/register.tsx",
+      "old": " || (v.board?.revise ?? []).some((r) => r.watchId === pk.ids[0])",
+      "new": ""
+    },
+    {
+      "name": "a lock refusal logs as a plain failure",
+      "file": "hooks/register.tsx",
+      "old": "rc === 75 ? 'lock' : 'failed'",
+      "new": "'failed'"
+    },
+    {
+      "name": "a snooze timeout is not caught",
+      "file": "hooks/register.tsx",
+      "old": "} catch { timedOut = true }",
+      "new": "} finally { timedOut = false }"
+    },
+    {
+      "name": "an unknown board key reads ok",
+      "file": "hooks/parse.ts",
+      "old": "  if (!status) return unknown\n",
+      "new": "  if (!status) return { ...unknown, status: 'ok' }\n"
+    },
+    {
+      "name": "an unwatched activity row offers open",
+      "file": "hooks/register.tsx",
+      "old": "{r.watchId\n            ? <Button key={`avo-${r.url}`}",
+      "new": "{true\n            ? <Button key={`avo-${r.url}`}"
+    },
+    {
+      "name": "board rows do not make the band draw",
+      "file": "hooks/register.tsx",
+      "old": " + revise.length + activity.length",
+      "new": ""
     }
   ]
 }

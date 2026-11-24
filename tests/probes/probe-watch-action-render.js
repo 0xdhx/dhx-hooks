@@ -905,6 +905,74 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
     r.status === 0 && !r.stdout.includes('history') && r.stdout.startsWith('⚠ Action required (1):'), `out=${j(r.stdout)}`);
 }
 
+// ── (21) THE BOARD KEY (2026-11-24): the published board snapshot's revise set and activity rows ──
+// `--json` carries `board: {status, generated_at, revise[], activity[]}` derived from the cross-repo
+// board snapshot (status-board.json). Revise = our own PRs at ranks 0-2; activity = rank-3 ball-ours rows
+// with an actionable event, ours or watched, not already an action row or a revise row; both drop rows
+// the watchlist has snoozed or closed (joined on the board's watch_id). Text mode never renders it.
+{
+  const NOW = Date.now();
+  const snap = (rows, over) => j(Object.assign({ schema_version: 1, scope: 'mine', generated_at: ISO(NOW - 60000), rows,
+    bounds: { authored_truncated: false }, snapshot: { schema: 'dhx-watch-board-snapshot/1', published_at: ISO(NOW - 30000), stale_after_s: 7200 } }, over || {}));
+  const prRow = (n, rank, over) => Object.assign({ kind: 'pr', url: `https://github.com/o/r/pull/${n}`, ref: `⇅ o/r#${n}`, title: `pr ${n}`,
+    authored: true, court: rank === 1 ? 'ball_ours' : 'ball_theirs', urgency_rank: rank, verdict: `v${rank}`, next_action: `n${rank}`,
+    actionable_event: null, watch_id: `o-r-${n}` }, over || {});
+  const isRow = (n, over) => Object.assign({ kind: 'issue', url: `https://github.com/o/r/issues/${n}`, ref: `⇅ o/r#${n}`, title: `issue ${n}`,
+    authored: true, court: 'ball_ours', urgency_rank: 3, verdict: 'comment · ball ours', next_action: 'read the comment',
+    actionable_event: 'new_comment', watch_id: `o-r-${n}` }, over || {});
+  const quietItem = (id, over) => item(Object.assign({ id, url: `https://github.com/o/r/issues/${id}`, action_state: 'none' }, over || {}));
+  const bj = (items, board, opts) => {
+    const r = runBanner(items, undefined, {}, Object.assign({ args: ['--json'], files: board === null ? {} : { 'status-board.json': board } }, opts || {}));
+    let d = null; try { d = JSON.parse(r.stdout); } catch (_) { d = null; }
+    return { r, d, b: d && d.board };
+  };
+  const urls = (xs) => (xs || []).map((x) => x.url.split('/').pop());
+
+  const rows = [prRow(1, 0), prRow(2, 1), prRow(3, 2), prRow(4, 4), prRow(5, 1, { authored: false, watch_id: null }),
+    prRow(6, 2, { watch_id: 'snoozed-6' }), isRow(10), isRow(11, { actionable_event: null }), isRow(12, { authored: false, watch_id: null }),
+    isRow(13, { authored: false, watch_id: 'o-r-13' }), isRow(14, { watch_id: 'act-14' }), isRow(15, { watch_id: 'closed-15' }),
+    { kind: 'error', urgency_rank: -1, ref: 'x' }];
+  const items = [quietItem('o-r-13'), quietItem('snoozed-6', { snooze_until: 'perma' }), quietItem('closed-15', { status: 'closed' }),
+    item({ id: 'act-14', url: 'https://github.com/o/r/issues/14' })];
+  const H = bj(items, snap(rows));
+  check('(21a) ok board: status ok, generated_at in seconds, revise = own PRs ranked 0-2 less the snoozed one, in board order',
+    !!H.b && H.b.status === 'ok' && /Z$/.test(H.b.generated_at) && j(urls(H.b.revise)) === j(['1', '2', '3']), `board=${j(H.b)}`);
+  check('(21b) a revise row carries url, ref, title, watch_id, rank, verdict, next_action',
+    !!H.b && j(Object.keys(H.b.revise[0])) === j(['url', 'ref', 'title', 'watch_id', 'rank', 'verdict', 'next_action']) && H.b.revise[1].rank === 1, `rv0=${j(H.b && H.b.revise[0])}`);
+  check('(21c) [DISCRIMINATING] activity = rank-3 ball-ours rows with an event, ours or watched; not the event-less, unwatched foreign, action-row or closed ones',
+    !!H.b && j(urls(H.b.activity)) === j(['10', '13']) && H.b.activity[0].event === 'new_comment', `activity=${j(H.b && H.b.activity)}`);
+  check('(21d) the rows block is untouched by the board: one action row (act-14), no board row in it',
+    !!H.d && j(H.d.rows.map((r) => r.id)) === j(['act-14']), `rows=${j(H.d && H.d.rows)}`);
+  const T = runBanner(items, undefined, {}, { files: { 'status-board.json': snap(rows) } });
+  const T0 = runBanner(items, undefined, {}, {});
+  check('(21e) text mode is byte-identical with and without a board snapshot', T.status === 0 && T.stdout === T0.stdout && T.stdout.length > 0, `with=${j(T.stdout)} without=${j(T0.stdout)}`);
+
+  const states = [
+    ['missing', null, 'missing'],
+    ['unparseable', '{not json', 'unparseable'],
+    ['wrong schema', snap(rows, { snapshot: { schema: 'dhx-watch-board-snapshot/2' } }), 'invalid'],
+    ['no rows array', snap(rows, { rows: null }), 'invalid'],
+    ['no generated_at', snap(rows, { generated_at: 'never' }), 'invalid'],
+    ['older than stale_after_s', snap(rows, { generated_at: ISO(NOW - 3 * 3600 * 1000) }), 'stale'],
+    ['partial fetch', snap(rows, { partial: true }), 'partial'],
+    ['truncated authored search', snap(rows, { bounds: { authored_truncated: true } }), 'partial'],
+  ];
+  for (const [name, board, want] of states) {
+    const S = bj(items, board);
+    const keepsRows = want === 'stale' || want === 'partial';
+    check(`(21f) ${name} → board.status ${want}; ${keepsRows ? 'rows kept for a stale marker' : 'no rows'}; the action rows unchanged`,
+      S.r.status === 0 && !!S.b && S.b.status === want && (keepsRows ? S.b.revise.length === 3 : (S.b.revise.length === 0 && S.b.activity.length === 0 && S.b.generated_at === null))
+        && j(S.d.rows.map((r) => r.id)) === j(['act-14']), `board=${j(S.b)} rc=${S.r.status}`);
+  }
+  const W = runBanner([], '{not json', {}, { args: ['--json'], files: { 'status-board.json': snap(rows) } });
+  let wd = null; try { wd = JSON.parse(W.stdout); } catch (_) { wd = null; }
+  check('(21h) an unreadable watchlist → board.status unjoined and no rows: a snoozed row could not be dropped',
+    W.status === 0 && !!wd && wd.board.status === 'unjoined' && wd.board.revise.length === 0 && wd.board.activity.length === 0, `board=${j(wd && wd.board)}`);
+  // A row whose own fields are junk is dropped, never a thrown derivation: the rest of the board stands.
+  const J = bj(items, snap([prRow(1, 0), prRow(2, 1, { url: 7 }), 'junk', null, isRow(10, { urgency_rank: '3' })]));
+  check('(21g) junk board rows are skipped one by one; the well-formed one stands', !!J.b && J.b.status === 'ok' && j(urls(J.b.revise)) === j(['1']) && J.b.activity.length === 0, `board=${j(J.b)}`);
+}
+
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail);
