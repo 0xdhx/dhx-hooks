@@ -2505,6 +2505,14 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
     const r = sc.extractCommands("bash -c 'x67it%.*sreset --hard'");
     return !r.opaque.length && r.commands.some((c) => c.words[0] === 'x67it%.*sreset' && !(c.unknown || []).includes(0));
   })(), JSON.stringify(sc.extractCommands("bash -c 'x67it%.*sreset --hard'")));
+  // A pattern's references are still filled in (the key-read guard reads `d=<dir>; cat $d/*` by them), and a loop over
+  // a pattern gives the variable the pattern plus an unknown form (check 4 of 2026-11-24 found the loop shape).
+  ok('PG17 FIX a pattern word keeps its filled text beside its unknown index', (() => { const c = sc.extractCommands('d=/s; cat $d/*', SC).commands[0]; return c.words[1] === '/s/*' && (c.unknown || []).includes(1); })(), JSON.stringify(sc.extractCommands('d=/s; cat $d/*', SC).commands));
+  ok('PG18 FIX a loop over a pattern: the variable is the pattern and also unknown', (() => {
+    const r = sc.extractCommands('for f in /s/*; do cat "$f"; done; for x in --har?; do git reset $x; done', SC).commands;
+    return r.some((c) => c.words.join(' ') === 'cat /s/*') && r.some((c) => c.words[0] === 'cat' && (c.unknown || []).includes(1)) &&
+      r.filter((c) => c.words[0] === 'git').every((c) => (c.unknown || []).includes(2));
+  })(), JSON.stringify(sc.extractCommands('for f in /s/*; do cat "$f"; done; for x in --har?; do git reset $x; done', SC).commands));
   ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
 }
 

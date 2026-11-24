@@ -369,6 +369,14 @@ expect('redirect: cat 0< $x', sbash(`x=${FK}; cat 0< $x`), 'block', KEYTXT);
 expect('redirect: cat < ${x:-<secret>}', sbash(`cat < \${x:-${FP}}`), 'block', S);
 expect('redirect with no command: echo "$(< $x)"', sbash(`x=${FK}; echo "$(< $x)"`), 'block', KEYTXT);
 expect('redirect feeding a loop: done < $x', sbash(`x=${FK}; while read -r l; do echo "$l"; done < $x`), 'block', KEYTXT);
+// PATHNAME EXPANSION (2026-11-24, brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled): the
+// extractor reads a word bash may glob as unknown, and still fills its references, so a pattern under the secret dir
+// is judged as the guard judged it before; a loop over one gives the loop variable the pattern too. Control: the first
+// two cells exit 0 on d3ae7881's lib (the 60-day corpus replay, check 4, found the loop shape there); all three block
+// on b9a924d5's.
+expect('a filled pattern under the secret dir: d=<dir>; cat $d/*', sbash('d=docker/secrets; cat $d/*'), 'block', S);
+expect('a loop over a filled pattern: for f in $d/*; do cat "$f"; done', sbash('d=docker/secrets; for f in $d/*; do cat "$f"; done'), 'block', S);
+expect('a loop over a written pattern: for f in docker/secrets/*_key', sbash('for f in docker/secrets/*_key; do head -c 9 "$f"; done'), 'block', S);
 
 console.log('--- filled values: must ALLOW ---');
 expect('a default naming an ordinary file', sbash('cat ${x:-README.md}'), 'allow');

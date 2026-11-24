@@ -2295,6 +2295,14 @@ class Extractor {
         this.recordFlow(words[i + 1].text, v);
         if (this.opts.pathHints) this.hintSet(words[i + 1].text, HINT_BAD);
         for (const a of this.expandWord(v)) {
+          // PATHNAME EXPANSION: a list word bash may glob gives each file it matches. The loop variable holds the
+          // pattern (the key-read guard judges `for f in $S/*; do cat "$f"` by it, as before) and is marked written at
+          // run time, so every use also reads as unknown (argForms' extra form): `for x in --har?; do git reset $x`.
+          if (a.glob) {
+            for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
+            this.poisonAdd(words[i + 1].text);
+            continue;
+          }
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
           else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
         }
@@ -2565,8 +2573,10 @@ class Extractor {
   expandWord(x) {
     // BRACE EXPANSION: a word whose braces bash may or may not expand is not knowable here. Where only whether
     // expansion is on is in doubt, the expanded words are its other reading.
-    // PATHNAME EXPANSION: so is a word bash may glob.
-    if (expUnknown(x)) {
+    // PATHNAME EXPANSION: a word bash may glob is unknown too, but its references are still filled in (below): bash
+    // globs the filled text, and a consumer reading filled words (the key-read guard's FILLED VALUES pass) must still
+    // see `S=<dir>; cat $S/*` as a read in <dir>.
+    if (x.braceUnknown) {
       const lit = { parts: [x.text], unknown: true, changed: false };
       return x.braceAlt ? [lit, { parts: x.braceAlt, unknown: false, changed: true }] : [lit];
     }
@@ -2575,7 +2585,7 @@ class Extractor {
     const sub = (x.subs || []).length > 0;
     const mixed = mixedExpansion(x);
     if (mixed && x.quoted === 'single') return [{ parts: [x.text], unknown: true, changed: false }];
-    if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub, changed: false }];
+    if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub || !!x.globUnknown, changed: false, glob: !sub && !!x.globUnknown }];
     if ((x.quoted === 'none' || x.expBare) && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
     const re = new RegExp((this.opts.altValues ? REF_ALT_RE : REF_RE).source, 'g');
     let alts = [{ t: '', unknown: false }];
@@ -2614,8 +2624,8 @@ class Extractor {
       const next = [];
       for (const a of alts) {
         if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
-        // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`).
-        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
+        // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
+        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
       }
       if (next.length > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
@@ -2627,8 +2637,10 @@ class Extractor {
       let parts = text.split(ARG_SEP);
       if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
-      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
-      return { parts, unknown, changed };
+      const other = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
+      // `glob`: unknown only because bash may glob the filled text (PATHNAME EXPANSION): `parts` is that pattern.
+      const glob = !other && (!!x.globUnknown || !!a.globbed);
+      return { parts, unknown: other || !!x.globUnknown || !!a.globbed, changed, glob };
     });
   }
 
