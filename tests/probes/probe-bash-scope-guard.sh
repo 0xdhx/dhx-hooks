@@ -933,8 +933,16 @@ _expect deny  "WO-S36 PIN command -- cd from outside into the repo (moved before
 _expect deny  "WO-S37 PIN plain twin of WO-S36" "$T" "command cd $R; rm -rf src"
 _expect deny  "WO-S38 PIN a cd behind builtin -- into the repo's src stays refused" "$R" 'builtin -- cd src; rm -rf x'
 _expect deny  "WO-S39 PIN plain twin of WO-S38" "$R" 'builtin cd src; rm -rf x'
-_expect deny  "WO-S40 PIN env -- cd still takes no step (outside the ruled class; the filed program-wrapper residual)" "$R" 'env -- cd /tmp; rm -rf src'
+_expect deny  "WO-S40 PIN env -- cd takes no step (env's cd is a program's)" "$R" 'env -- cd /tmp; rm -rf src'
 _expect deny  "WO-S41 PIN a cd behind command -- env takes no step (env's cd is a program's, as bash)" "$R" 'command -- env cd /tmp; rm -rf src'
+# A cd behind env or nohup, bare or chained, takes no step (ruled departure, docs/decisions.md 2026-11-24 "A cd behind env or nohup takes no step").
+_expect deny  "WO-S42 FIX a bare env cd takes no step: bash runs the rm in the repo (allowed before)" "$R" 'env cd /tmp; rm -rf src'
+_expect deny  "WO-S43 FIX a bare nohup cd takes no step (allowed before)" "$R" 'nohup cd /tmp; rm -rf src'
+_expect deny  "WO-S44 FIX command env cd takes no step, as WO-S41's command -- env (allowed before)" "$R" 'command env cd /tmp; rm -rf src'
+_expect deny  "WO-S45 PIN env NAME=v pushd && rm takes no step (as before: a NAME=v operand was a skipped word)" "$R" 'env X=1 pushd /tmp && rm -rf src'
+_expect allow "WO-S46 FIX env cd into the repo from outside moves nothing, as bash (refused before; ruled departure)" "$T" "env cd $R; rm -rf src"
+_expect allow "WO-S47 FIX nohup cd - after leaving the repo moves nothing (refused before; ruled departure)" "$R" 'cd /tmp; nohup cd -; rm -rf src'
+_expect allow "WO-S48 FIX command env cd back into the repo after leaving it moves nothing (refused before; ruled departure)" "$R" "cd /tmp; command env cd $R; rm -rf src"
 
 echo
 echo "$PASSED passed, $FAILED failed"

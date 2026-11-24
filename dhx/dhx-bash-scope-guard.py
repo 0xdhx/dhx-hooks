@@ -57,9 +57,11 @@ WRAPPER OPTIONS (2026-11-24, brief 2026-11-07-extractor-keeps-evals-double-dash-
 wrappers, `command`, `builtin`, `nohup`, `exec` and `env`, and with each its own option words as bash and
 coreutils read them: `command -p`, `exec -c` / `-l` / `-a NAME`, `env -i` / `-u NAME` / `--unset=NAME` and
 env's `NAME=v` operands, then one `--` (`command -- rm -rf src` is judged as `rm -rf src`). Any other option
-word ends the strip and the command is judged from it (`command -v`, `env -C`: as before). A cd verb reached
-only past such a word ran no cd in the pre-change walk, so: behind `env` or `nohup` (a program, whose cd
-cannot move this shell) it takes no step; behind `command`, `builtin` and `exec` it takes the step its form
+word ends the strip and the command is judged from it (`command -v`, `env -C`: as before). A cd verb behind
+`env` or `nohup` anywhere in the chain, with or without option words (`env cd`, `command -- env cd`, `nohup cd`),
+is a program's cd, which cannot move this shell: it takes no step (a ruled departure from never-less-strict for the
+shapes where bash runs the rest where the shell was before that cd, docs/decisions.md 2026-11-24, "A cd behind env
+or nohup takes no step"). A cd verb reached past `command`, `builtin` or `exec` option words takes the step its form
 without the option words takes (`builtin -- cd /tmp` moves as `builtin cd /tmp` does, Dirs.old included; past a
 top-level `exec` bash runs nothing more unless `execfail` is set): a ruled departure from never-less-strict, so the
 plain form's residuals (a cd in a pipe or in the background, a cd that fails, `execfail`) hold for these forms too
@@ -1427,7 +1429,7 @@ ENV_OPERAND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 def strip_wrappers(ws):
     """Leading wrappers and their own option words (WRAPPER OPTIONS in the header) → (words, skipped, external):
-    `skipped` when any option word or `--` was passed over, `external` when env or nohup was stripped."""
+    `skipped` when any option word or `--` was passed over, `external` when env or nohup was stripped (its cd is a program's)."""
     skipped = external = False
     while ws and ws[0] in WRAPPERS:
         w, ws, i = ws[0], ws[1:], 0
@@ -1501,7 +1503,7 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
             ws = [w for w in ws[1:] if not w.startswith("-")][1:]
         if not ws:
             continue
-        if ws[0] in DIR_VERBS and skipped and external:
+        if ws[0] in DIR_VERBS and external:
             continue  # a program's cd moves no directory of this shell (WRAPPER OPTIONS in the header)
         if ws[0] in DIR_VERBS:
             homes = lambda: homes_of(env, facts)  # noqa: E731
