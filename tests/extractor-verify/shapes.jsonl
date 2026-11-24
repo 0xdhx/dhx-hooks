@@ -2205,3 +2205,42 @@
 {"cwd": "@NOREPO@", "c": "H=/; rm -rf '$H'x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}
 {"cwd": "@NOREPO@", "c": "H=/; rm -rf \"\\$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}
 {"cwd": "@NOREPO@", "c": "H=/; rm -rf $$H\"x\"", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf <pid>Hx"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-a}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-${Y:-a}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-\"}\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-\\}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-'}'}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset \"${X:-\"}\"}\"","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset \"${X:-'}'}\"","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset \"${X:-\\}}\"","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:=${Y}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X-${Y}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; git reset ${X:-${Y}}x","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"--hardx\"]"}
+{"cwd":"@SHARED@","c":"git reset ${X:-\"--hard\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-'--hard'}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-\\-\\-hard}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-${Y:---hard}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"Y=--hard; git reset ${X:-${Y}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"Y=--hard; git reset ${X:-\"$Y\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset \"${X:-'--hard'}\"","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"'--hard'\"]"}
+{"cwd":"@SHARED@","c":"git reset \"${X:-\"--hard\"}\"","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-\"a b\"}","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"a b\"]"}
+{"cwd":"@SHARED@","c":"git reset ${X:-a b}","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"a\",\"b\"]"}
+{"cwd":"@SHARED@","c":"git reset ${X:-'a b'}","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"a b\"]"}
+{"cwd":"@SHARED@","c":"git reset ${X:-\"--hard\"x}","src":"2026-11-24 reference default","bash":"does not run the guarded operation: [\"git\",\"reset\",\"--hardx\"]"}
+{"cwd":"@SHARED@","c":"git reset -${X:-\"-hard\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-$'--hard'}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git reset ${X:-\"${Y:-\"--hard\"}\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"${G:-\"git\"} reset --hard","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"G=git; ${G:-\"}\"} reset --hard","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"G=git; ${G:-${H}} reset --hard","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"bash -c 'git reset ${X:-\"--hard\"}'","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"X=--hard; bash -c \"git reset ${X:-'}'}\"","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd":"@SHARED@","c":"git push origin ${B:-\"main\"} ${F:-\"--force\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"main\",\"--force\"]"}
+{"cwd":"@SHARED@","c":"F=--force; git push origin ${F:-\"}\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"--force\"]"}
+{"cwd":"@SHARED@","c":"F=--force; git push origin ${F:-${G}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"--force\"]"}
+{"cwd":"@SHARED@","c":"git push origin ${F:-\"--force\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"--force\"]"}
+{"cwd":"@SHARED@","c":"git push origin ${F:-'-f'}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"-f\"]"}
+{"cwd":"@SHARED@","c":"git clean ${F:-\"-fdx\"}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"clean\",\"-fdx\"]"}
+{"cwd":"@SHARED@","c":"git checkout ${F:-\"-B\"} main","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"checkout\",\"-B\",\"main\"]"}
+{"cwd":"@SHARED@","c":"git push origin ${F:-${G:---force}}","src":"2026-11-24 reference default","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"--force\"]"}
