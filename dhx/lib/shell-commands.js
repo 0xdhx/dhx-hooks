@@ -1818,11 +1818,12 @@ class Extractor {
   }
 
   // `lit`: the assignment word held no expanding `$` (`G='x $Y'`), so a `$` in the value is text.
-  assign(name, text, subs, lit) {
+  // `glob`: the value is a pattern bash replaced by the names it matches (PATHNAME EXPANSION: a loop over one).
+  assign(name, text, subs, lit, glob = false) {
     if (this.journal && !this.journal.has(name)) this.journal.set(name, this.vars.has(name) ? this.vars.get(name).length : -1);
     this.rjNote('vars', name, this.vars);
     if (!this.vars.has(name)) this.vars.set(name, []);
-    this.vars.get(name).push({ text, subs: subs || [], lit: !!lit, seq: this.seq++ });
+    this.vars.get(name).push(glob ? { text, subs: subs || [], lit: !!lit, seq: this.seq++, glob: true } : { text, subs: subs || [], lit: !!lit, seq: this.seq++ });
   }
 
   // Roll bash's heredoc chain back out of the table (heredocBody): each journalled name is cut back
@@ -2296,11 +2297,10 @@ class Extractor {
         if (this.opts.pathHints) this.hintSet(words[i + 1].text, HINT_BAD);
         for (const a of this.expandWord(v)) {
           // PATHNAME EXPANSION: a list word bash may glob gives each file it matches. The loop variable holds the
-          // pattern (the key-read guard judges `for f in $S/*; do cat "$f"` by it, as before) and is marked written at
-          // run time, so every use also reads as unknown (argForms' extra form): `for x in --har?; do git reset $x`.
+          // pattern (the key-read guard judges `for f in $S/*; do cat "$f"` by it, as before) marked `glob`, so every
+          // use of it, quoted or not, is unknown with that pattern as its text: `for x in --har?; do git reset "$x"`.
           if (a.glob) {
-            for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
-            this.poisonAdd(words[i + 1].text);
+            for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble, true);
             continue;
           }
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
@@ -2622,10 +2622,12 @@ class Extractor {
       }
       const lit = x.text.slice(last, m.index);
       const next = [];
+      const rn = m[1] || m[4];
+      const gv = vals !== null && !/^[0-9@*]$/.test(rn) && (this.vars.get(rn) || []).some((v) => v.glob);
       for (const a of alts) {
         if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
-        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
+        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
       }
       if (next.length > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
@@ -2659,7 +2661,7 @@ class Extractor {
     // once at the end: copying every form's words per word made a body command of n words cost n^2
     // (pass 12b: a 32,768-word `bash -c` body took 1.4 s, and pasted readings reach that size).
     const NONE = [];
-    let forms = [{ link: { prev: null, parts: [w[0].text], subst: hSub ? [0] : NONE, unk: hUnk ? [0] : NONE, rp: NONE, hints: NONE }, len: 1, at: undefined }];
+    let forms = [{ link: { prev: null, parts: [w[0].text], subst: hSub ? [0] : NONE, unk: hUnk ? [0] : NONE, rp: NONE, hints: NONE, gl: NONE }, len: 1, at: undefined }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
@@ -2680,6 +2682,7 @@ class Extractor {
               unk: a.unknown ? (idx.length ? idx : [at]) : NONE,
               rp: rpd && a.parts.length === 1 ? [{ i: at, ...rpd }] : NONE,
               hints: hint && a.unknown && a.parts.length === 1 ? [{ i: at, ...hint }] : NONE,
+              gl: a.glob ? idx : NONE,
             },
             len: at + a.parts.length, at: f.at === undefined && a.unknown ? at : f.at, start: at,
           });
@@ -2697,7 +2700,7 @@ class Extractor {
     forms = forms.map((f) => {
       const links = [];
       for (let l = f.link; l; l = l.prev) links.push(l);
-      const words = [], subst = [], unk = [], rp = [], hints = [];
+      const words = [], subst = [], unk = [], rp = [], hints = [], gl = [];
       for (let k = links.length - 1; k >= 0; k--) {
         const l = links[k];
         for (const x of l.parts) words.push(x);
@@ -2705,8 +2708,9 @@ class Extractor {
         for (const x of l.unk) unk.push(x);
         for (const x of l.rp) rp.push(x);
         for (const x of l.hints) hints.push(x);
+        for (const x of l.gl || NONE) gl.push(x);
       }
-      return { words, at: f.at, subst, unk, rp, hints };
+      return { words, at: f.at, subst, unk, rp, hints, gl };
     });
     // A word reading a name an unmodelled write may reach: one more form, after every literal one
     // (so the cap never cuts a literal form), with each such word left as written and unknown. Not
@@ -2732,7 +2736,7 @@ class Extractor {
       forms.push(f);
       changed = true;
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [], hints: f.hints || [] }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [], hints: f.hints || [], gl: f.gl || [] }));
   }
 
   // judgeHead, top level and bodies alike: a head that is `$NAME` / `${NAME}`, optionally with a
@@ -4586,6 +4590,10 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
         if (f.wr.length) entry.written = f.wr;
         if (f.rp.length) entry.revParse = f.rp;
         if (f.hints.length) entry.hints = f.hints;
+        // PATHNAME EXPANSION: the unknown words whose only unknown part is a pattern bash may glob (`globs`, the
+        // `--scoped` stream's `,g<i>`): the goodnight scope guard reads them as written and globs them itself.
+        const globs = f.gl.filter((i) => unknown.includes(i) && !f.subst.includes(i));
+        if (globs.length) entry.globs = globs;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -5205,7 +5213,11 @@ function heredocText(h) {
 //     every position bash globs (braceWords: not the leading assignment and reserved words, nothing inside
 //     `[[ … ]]`), and so is a word an UNQUOTED expansion fills with such a character (`X=--har?; git reset $X`,
 //     expandWord), or a head value (`G=/usr/bin/g[i]t; $G …`, headTokens). Operator ruling 2026-11-24 (B):
-//     unknown, never matched against a consumer's directory.
+//     unknown, never matched against a consumer's directory. Its references are still filled in (the filled
+//     pattern is the word's text), a loop over one gives its variable the pattern marked `glob` (each use unknown),
+//     and a record lists the words unknown only by a pattern in `globs` (`--scoped`: `,g<i>`), which the goodnight
+//     scope guard reads as written and globs itself, as it did before (operator answer 2026-11-24, G2). Residual: a
+//     copy of such a loop variable (`X=$f`) is not marked.
 //   - a command NAME holding one is also read as each name in GLOB_NAMES its last component matches (globHead):
 //     the commands the extractor unwraps and the ones a consumer judges, each walked as a reading of its own (via
 //     `glob`), the head as written kept beside them and known: whatever else it matches is a program no consumer
@@ -6561,6 +6573,8 @@ function encodeScoped(commands, overflow = [], budget = false, joins = [], cdpat
     if (c.unknown && c.unknown.length) {
       field += `@${c.unknown.join(',')}`;
       if (c.written && c.written.length) field += c.written.map((i) => `,~${i}`).join('');
+      // PATHNAME EXPANSION: `,g<i>` — unknown only because bash may glob it (the goodnight scope guard's own reading).
+      if (c.globs && c.globs.length) field += c.globs.map((i) => `,g${i}`).join('');
       if (c.hints && c.hints.length) field += `,%${Buffer.from(JSON.stringify(c.hints), 'utf8').toString('base64')}`;
       if (c.revParse && c.revParse.length) field += `,#${Buffer.from(JSON.stringify(c.revParse), 'utf8').toString('base64')}`;
     }

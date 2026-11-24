@@ -2513,6 +2513,16 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
     return r.some((c) => c.words.join(' ') === 'cat /s/*') && r.some((c) => c.words[0] === 'cat' && (c.unknown || []).includes(1)) &&
       r.filter((c) => c.words[0] === 'git').every((c) => (c.unknown || []).includes(2));
   })(), JSON.stringify(sc.extractCommands('for f in /s/*; do cat "$f"; done; for x in --har?; do git reset $x; done', SC).commands));
+  // G2 (operator answer 2026-11-24): `--scoped` marks a word unknown ONLY because bash may glob it as `,g<i>`, for the
+  // goodnight scope guard's own glob reading; a substitution beside the pattern is not marked.
+  const gm = (s) => (sc.cliScoped(s).match(/,g\d+/g) || []).join('');
+  ok('PG19 FIX ,g<i> marks a pattern word, a filled pattern and a loop variable over one; never a substitution beside it',
+    gm('rm -rf src/*') === ',g2' && gm('d=/s; rm $d/*') === ',g1' && gm('for f in /s/*; do rm "$f"; done') === ',g1' && gm('rm $(x)/*') === '' && gm('rm "$d"') === '',
+    JSON.stringify(['rm -rf src/*', 'd=/s; rm $d/*', 'for f in /s/*; do rm "$f"; done', 'rm $(x)/*'].map((s) => sc.cliScoped(s).replace(/\0/g, '|'))));
+  ok('PG20 FIX a quoted use of a loop variable over a pattern is unknown (bash passes a file it matches)', (() => {
+    const c = sc.extractCommands('for x in --har?; do git reset "$x"; done', SC).commands.find((y) => y.words[0] === 'git');
+    return !!c && (c.unknown || []).includes(2);
+  })());
   ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
 }
 

@@ -432,6 +432,23 @@ expect_deny "a graphql body read from a file" "graphql"
 mkdir -p "$R/lit/[ab]" || perr "mkdir literal [ab]"
 hook "$TP" "$WT" "$LED" "rm -rf $R/lit/[ab]"
 expect_deny "a glob word with no match is passed literally" "$R/lit/[ab]"
+# PATHNAME EXPANSION (2026-11-24, docs/decisions.md row of that date): the extractor lists a word bash may glob as
+# unknown and marks it `,g<i>`; this guard reads such a word as written and globs it itself, as before that landing.
+# Control: GW1-GW5 fail on fb2b6e48's extractor, which had no `,g` marker (each denied as "filled in at run time"),
+# and on this extractor with the guard before the `,g` read; GW5 and GW6 also hold on b9a924d5.
+mkdir -p "$WT/gw-build" "$R/gw-out" && : > "$WT/gw-build/a.o" && : > "$R/gw-out/a.o" || perr "mkdir gw"
+hook "$TP" "$WT" "$LED" "rm -f $WT/gw-build/*.o"
+expect_allow "GW1 a glob inside the grant's worktree is globbed here, not read as filled in at run time"
+hook "$TP" "$WT" "$LED" "$A repos/open-gsd/gsd-core/actions/runs?event=pull_request"
+expect_allow "GW2 an api GET whose endpoint holds an unquoted ? is the literal endpoint"
+hook "$TP" "$WT" "$LED" "d=$WT/gw-build; rm -f \$d/*.o"
+expect_allow "GW3 a filled glob inside the worktree"
+hook "$TP" "$WT" "$LED" "for f in $WT/gw-build/*.o; do rm -f \"\$f\"; done"
+expect_allow "GW4 a loop over a glob inside the worktree"
+hook "$TP" "$WT" "$LED" "rm -f $R/gw-out/*.o"
+expect_deny "GW5 a glob matching a path outside the worktree is judged by what it matches (as at b9a924d5)" "$R/gw-out/a.o"
+hook "$TP" "$WT" "$LED" "rm -f \$(echo $WT)/*.o"
+expect_deny "GW6 PIN a substitution beside a glob is still filled in at run time" "run time"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

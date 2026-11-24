@@ -167,10 +167,12 @@ def parse_field(field):
         return "overflow", None
     head, _, rest = field.partition("@")
     scope = head.rstrip("+")
-    unknown, hints = set(), {}
+    unknown, hints, globs = set(), {}, set()
     for part in rest.split(",") if rest else []:
         if part.isdigit():
             unknown.add(int(part))
+        elif part.startswith("g") and part[1:].isdigit():
+            globs.add(int(part[1:]))
         elif part.startswith("%"):
             try:
                 import base64
@@ -178,7 +180,10 @@ def parse_field(field):
                     hints[h.get("i")] = h
             except (ValueError, TypeError):
                 pass
-    return "cmd", (scope, unknown, hints)
+    # PATHNAME EXPANSION (2026-11-24): a word the extractor lists unknown only because bash may glob it
+    # (`,g<i>`) is this guard's to read as written, as before that landing: rm operands are globbed here
+    # (judge_delete), an endpoint or ref is the literal word bash passes when nothing matches.
+    return "cmd", (scope, unknown - globs, hints)
 
 
 def git_out(d, *args):
