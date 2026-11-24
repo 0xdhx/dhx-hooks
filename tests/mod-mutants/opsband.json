@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, and the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, and the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
   "mutants": [
     {
       "name": "band starts open",
@@ -35,8 +35,8 @@
     {
       "name": "due row ignores repo_root",
       "file": "hooks/register.tsx",
-      "old": "const code = ownerOf(d.root ?? `${p.home}",
-      "new": "const code = ownerOf(null ?? `${p.home}"
+      "old": "const itemPath = (d: typeof v.due[number]) => d.root ?? `${p.home}",
+      "new": "const itemPath = (d: typeof v.due[number]) => null ?? `${p.home}"
     },
     {
       "name": "lane aliases ignored",
@@ -63,16 +63,16 @@
       "new": ""
     },
     {
-      "name": "no outside count on the header",
+      "name": "no here count on the header",
       "file": "hooks/parse.ts",
-      "old": "  const outPart = outside > 0 ? `${root ? ' ' : ' · '}⚑ ${outside}` : ''",
-      "new": "  const outPart = ''"
+      "old": "  const countPart = root && here > 0 ? ` ${here}` : ''",
+      "new": "  const countPart = ''"
     },
     {
       "name": "no PR-ready heading row",
       "file": "hooks/register.tsx",
-      "old": "        {readyText || heldLabel || batch.length\n          ? <Box key=\"pr-hdr\">",
-      "new": "        {false\n          ? <Box key=\"pr-hdr\">"
+      "old": "        {prParts.length || heldLabel\n          ? <Box key=\"pr-hdr\" flexWrap=\"wrap\">",
+      "new": "        {false\n          ? <Box key=\"pr-hdr\" flexWrap=\"wrap\">"
     },
     {
       "name": "the age always shows",
@@ -101,8 +101,8 @@
     {
       "name": "held rows drawn",
       "file": "hooks/register.tsx",
-      "old": "{[...ready, ...acts, ...faults].map(watchRow)}",
-      "new": "{[...ready, ...held, ...acts, ...faults].map(watchRow)}"
+      "old": "{isOpen('pr') ? [...ready, ...acts, ...faults].map((w) => watchRow(w, '  ')) : null}",
+      "new": "{isOpen('pr') ? [...ready, ...held, ...acts, ...faults].map((w) => watchRow(w, '  ')) : null}"
     },
     {
       "name": "due work drawn twice",
@@ -331,6 +331,84 @@
       "file": "hooks/register.tsx",
       "old": "    await update($, freshAtom, (n) => (n ?? 0) + due.length)\n",
       "new": ""
+    },
+    {
+      "name": "every fold starts open",
+      "file": "hooks/register.tsx",
+      "old": "const isOpen = (k: string) => folds[k] ?? k === 'here'",
+      "new": "const isOpen = (k: string) => folds[k] ?? true"
+    },
+    {
+      "name": "this repo's group starts closed",
+      "file": "hooks/register.tsx",
+      "old": "const isOpen = (k: string) => folds[k] ?? k === 'here'",
+      "new": "const isOpen = (k: string) => folds[k] ?? false"
+    },
+    {
+      "name": "groups keyed by display code",
+      "file": "hooks/register.tsx",
+      "old": "      return codeEntry(real, codes)?.path ?? (canonDir(real) ?? real)",
+      "new": "      return codeFor(real, codes)"
+    },
+    {
+      "name": "human items join their repo group",
+      "file": "hooks/parse.ts",
+      "old": "    if (d.audience === 'human') { human.push(d); continue }",
+      "new": "    if (false) { human.push(d); continue }"
+    },
+    {
+      "name": "here count counts every due item",
+      "file": "hooks/register.tsx",
+      "old": "const hereN = v.due.filter((d) => d.audience === 'own').length",
+      "new": "const hereN = v.due.length"
+    },
+    {
+      "name": "state-only items get rows",
+      "file": "hooks/parse.ts",
+      "old": "    if (g.every((d) => d.flag === 'S')) { stateOnly += 1; continue }",
+      "new": "    if (false) { stateOnly += 1; continue }"
+    },
+    {
+      "name": "events never kept for the group",
+      "file": "hooks/register.tsx",
+      "old": "    await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), events }))\n",
+      "new": "\n"
+    },
+    {
+      "name": "events never age out",
+      "file": "hooks/register.tsx",
+      "old": "const evs = (v?.events ?? []).filter((d) => d.at >= now - RECENT_MS)",
+      "new": "const evs = (v?.events ?? [])"
+    },
+    {
+      "name": "event row opens the whole board",
+      "file": "hooks/register.tsx",
+      "old": "const cmd = it.row ? `/dhx:watch status ${it.row}` : '/dhx:watch status'",
+      "new": "const cmd = '/dhx:watch status'"
+    },
+    {
+      "name": "event row id unchecked",
+      "file": "hooks/parse.ts",
+      "old": "row: row && /^[A-Za-z0-9._-]{1,120}$/.test(row) ? row : null",
+      "new": "row: row"
+    },
+    {
+      "name": "urgent count never on a repo line",
+      "file": "hooks/parse.ts",
+      "old": "  const full = urgent > 0 ? ` ${urgent} urgent${top ? ` ·${top}` : ''}` : top",
+      "new": "  const full = top"
+    },
+    {
+      "name": "snooze all on a closed PR fold",
+      "file": "hooks/register.tsx",
+      "old": "              {batch.length && isOpen('pr')\n",
+      "new": "              {batch.length\n"
+    },
+    {
+      "name": "owed rows drawn flat",
+      "file": "hooks/register.tsx",
+      "old": "...(isOpen('owed') ? owed.map(owedRow) : [])",
+      "new": "...owed.map(owedRow)"
     }
   ]
 }
