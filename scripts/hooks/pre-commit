@@ -42,6 +42,24 @@ CHECK_DIR="$(dirname "$SELF")/pre-commit.d"
 
 [ -d "$CHECK_DIR" ] || exit 0
 
+# HOOK_EVENT names the git hook this run is for. The installer links BOTH
+# .git/hooks/pre-commit and .git/hooks/pre-merge-commit to this one file, so a
+# leaf that must tell a commit from a merge (git runs pre-merge-commit for a
+# one-step `git merge` BEFORE it writes MERGE_HEAD) reads HOOK_EVENT. It is the
+# basename of $0, the link name git (or a fleet chain running
+# "<common-dir>/hooks/<event>") invoked; SELF above resolves BASH_SOURCE, never
+# $0. ASSIGNED outright, never ${HOOK_EVENT:-…}: a value inherited from the
+# caller's environment must not stand in for the real event (a forged
+# HOOK_EVENT=pre-merge-commit on an ordinary commit is overwritten here).
+# Limit: a caller that runs this file BY ITS OWN PATH rather than through an
+# event-named link (`bash <dir>/hooks/pre-commit`, as a snapshot loader does)
+# yields "pre-commit" for every event, merges included; such a caller must run
+# it through a link named for the event if its leaves read HOOK_EVENT. A leaf
+# should therefore act on an exact "pre-merge-commit" and treat anything else
+# as an ordinary commit.
+HOOK_EVENT="$(basename "$0")"
+export HOOK_EVENT
+
 for check in "$CHECK_DIR"/*; do
   [ -f "$check" ] && [ -x "$check" ] || continue
   "$check"
