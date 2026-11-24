@@ -6421,13 +6421,33 @@ function encodeScoped(commands, overflow = [], budget = false, joins = [], cdpat
   return out;
 }
 
-module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wordWitness, witnessed };
+// The CLI's two machine streams (2026-11-24), exported so scripts/extractor-candidate-verify.sh selects its replays by the
+// exact bytes each hook reads: `cliScoped` is `--scoped` (the git guard, the goodnight scope guard), `cliJson` is `--json`
+// (the scope guard, gh-issue-write). The CLI below calls them, so the battery and the hooks cannot read different streams.
+const SCOPED_OPTIONS = Object.freeze({ fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true });
+function cliScoped(input) {
+  const r = extractCommands(input, { ...SCOPED_OPTIONS });
+  return encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath);
+}
+// `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write); since
+// 2026-11-07 also one of a producer's output reading (STDIN PRODUCERS);
+// `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
+// `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
+// `cdpath` (2026-11-06): the CDPATH table, read by the scope guard's cd model.
+const jsonPick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
+function cliJson(input) {
+  const { commands, opaque, joins, cdpath } = extractCommands(input);
+  return JSON.stringify({ commands: commands.map(jsonPick), opaque, joins, cdpath });
+}
+
+module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wordWitness, witnessed, SCOPED_OPTIONS, cliScoped, cliJson };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
 // `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…][,#<b64>]]\0<word>\0…` (encodeScoped: `+` = an
 // alternative form of the previous command; `@i,j` = the command's `unknown` word indices,
 // 2026-10-09; `,#<b64>` = base64 of the JSON `revParse` descriptors, 2026-10-10, only inside an
-// `@` list). `--scoped` extracts with { fillTopLevel, homeKnown, revParse, judgeHead } (EXTRACTOR OPTIONS).
+// `@` list). `--scoped` extracts with SCOPED_OPTIONS, { fillTopLevel, homeKnown, revParse, judgeHead, pathHints,
+// provenance, flowJoins } (EXTRACTOR OPTIONS), and writes `cliScoped`; `--json` writes `cliJson`.
 // Everything rides the scope field so the field count never changes: a guard older than this CLI
 // sees one odd scope id and still matches every `,i,` exactly (the payload follows a comma, and
 // base64 holds no `,`, `@` or `#`; its `+` sits after the `@`, which every guard cuts off before
@@ -6445,21 +6465,14 @@ if (require.main === module) {
     try {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
-        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true });
-        process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath));
+        process.stdout.write(cliScoped(input));
         return;
       }
-      const { commands, opaque, joins, cdpath } = extractCommands(input);
       if (process.argv.includes('--json')) {
-        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write); since
-        // 2026-11-07 also one of a producer's output reading (STDIN PRODUCERS);
-        // `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
-        // `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
-        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
-        // `cdpath` (2026-11-06): the CDPATH table, read by the scope guard's cd model.
-        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque, joins, cdpath }));
+        process.stdout.write(cliJson(input));
         return;
       }
+      const { commands } = extractCommands(input);
       let out = '';
       for (const c of commands) {
         out += `${c.words.length}\0`;
