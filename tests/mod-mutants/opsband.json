@@ -409,6 +409,12 @@
       "file": "hooks/register.tsx",
       "old": "...(isOpen('owed') ? owed.map(owedRow) : [])",
       "new": "...owed.map(owedRow)"
+    },
+    {
+      "name": "due count before owed",
+      "file": "hooks/register.tsx",
+      "old": "      { key: 'cnt-owed', label: `${owed.length} owed`, n: owed.length },\n      { key: 'cnt-due', label: `${v.due.length} due`, n: v.due.length },",
+      "new": "      { key: 'cnt-due', label: `${v.due.length} due`, n: v.due.length },\n      { key: 'cnt-owed', label: `${owed.length} owed`, n: owed.length },"
     }
   ]
 }
