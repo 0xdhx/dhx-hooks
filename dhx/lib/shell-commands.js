@@ -4536,8 +4536,16 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     const head = baseName(headText).toLowerCase();
     const ops = w.slice(1);
 
+    // END OF OPTIONS (2026-11-24). bash's eval takes one `--` before its code and drops it (`eval --
+    // 'git reset --hard'` runs the reset, as `eval 'git reset --hard'` does): a `--` written as one word, any quoting,
+    // is not code. A second `--` is (`eval -- -- x` runs `--`), and so is one inside an operand (`eval '-- x'`).
+    // A `--` that only an expansion makes (`D=--; eval $D …`) is still read as code: a stated residual.
+    // The provenance reading (bodyProv) stays `eval X` alone: `eval -- "\$S $X"` keeps the refusal base gave it.
+    // trap takes `--` too and is not read past it yet: its action runs later, and reading it here would also read
+    // its cd as run in line (.planning/backlog/2026-11-24-extractor-does-not-read-a-trap-action-past-its-double-dash.md).
     if (head === 'eval') {
-      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(ops), w.length === 2 ? this.bodyProv(ops, false) : null);
+      const code = endOfOptions(ops[0]) ? ops.slice(1) : ops;
+      if (code.length) this.body(code.map((x) => x.text).join(' '), code.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(code), w.length === 2 ? this.bodyProv(code, false) : null);
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir, st.chdirRead); return; }
@@ -6041,6 +6049,11 @@ function kindTriggers(kind, v) {
   if (kind === 'dataU') return /[\n$`\\]/.test(v);
   if (kind === 'dataQ') return v.includes('\n');
   return false;
+}
+
+// eval's end-of-options word: `--` as one word, its quotes removed, no expansion in it (`'--'`, `\--`).
+function endOfOptions(x) {
+  return !!x && x.text === '--' && !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown;
 }
 
 // True when every word reached its shell unexpanded: a real token (not a synthetic body word)

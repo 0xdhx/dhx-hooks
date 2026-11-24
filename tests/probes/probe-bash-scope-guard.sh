@@ -882,6 +882,39 @@ mkdir -p "$SX/.claude" "$SX/src"
 printf '%s\n' '{"recursive_rm": {"scratch_dirs": [".", "..", "/tmp", "", "../x"]}}' > "$SX/.claude/bash-scope-guard.json"
 _expect deny  "SD a '.' / '..' / absolute entry is ignored" "$SX" 'rm -rf src' 'not a build artifact \(none configured\)\. Deleting' '!scratch dir'
 
+# END OF OPTIONS (2026-11-24): eval drops one `--` before its code
+# (.planning/backlog/shipped/2026-11-07-extractor-keeps-evals-double-dash-as-the-bodys-first-word.md).
+_expect deny  "ED-S1 FIX eval -- 'rm -rf src' in a rule-B repo (allowed before)" "$R" "eval -- 'rm -rf src'"
+_expect deny  "ED-S2 FIX eval -- with unquoted operands" "$R" 'eval -- rm -rf src'
+_expect deny  "ED-S4 PIN eval 'rm -rf src' (the form without --)" "$R" "eval 'rm -rf src'"
+_expect deny  "ED-S5 PIN sh -c -- 'rm -rf src'" "$R" "sh -c -- 'rm -rf src'"
+_expect deny  "ED-S6 PIN bash -c -- 'rm -rf src'" "$R" "bash -c -- 'rm -rf src'"
+_expect allow "ED-S7 PIN eval -- 'rm -rf build' (an artifact) stays allowed" "$R" "eval -- 'rm -rf build'"
+_expect allow "ED-S8 PIN eval -x 'rm -rf src' runs nothing" "$R" "eval -x 'rm -rf src'"
+# WRAPPER OPTIONS (2026-11-24): the top-level walk skips each stripped wrapper's own options and `--`.
+_expect deny  "WO-S1 FIX command -- rm -rf src (allowed before: the head was --)" "$R" 'command -- rm -rf src'
+_expect deny  "WO-S2 FIX exec -- rm -rf src" "$R" 'exec -- rm -rf src'
+_expect deny  "WO-S3 FIX nohup -- and env -- rm -rf src" "$R" 'nohup -- rm -rf src; env -- rm -rf src'
+_expect deny  "WO-S4 FIX command -p rm -rf src" "$R" 'command -p rm -rf src'
+_expect deny  "WO-S5 FIX exec -cl (combined -c and -l)" "$R" 'exec -cl rm -rf src'
+_expect deny  "WO-S6 FIX exec -a NAME -- rm -rf src" "$R" 'exec -a x -- rm -rf src'
+_expect deny  "WO-S7 FIX exec -afoo rm -rf src (the name attached)" "$R" 'exec -afoo rm -rf src'
+_expect deny  "WO-S8 FIX env -i rm -rf src" "$R" 'env -i rm -rf src'
+_expect deny  "WO-S9 FIX env -u NAME / --unset=NAME rm -rf src" "$R" 'env -u X --unset=Y rm -rf src'
+_expect deny  "WO-S10 FIX env NAME=v rm -rf src" "$R" 'env X=1 rm -rf src'
+_expect deny  "WO-S11 FIX wrappers chained: exec -- env -i X=1 rm -rf src" "$R" 'exec -- env -i X=1 rm -rf src'
+_expect deny  "WO-S12 FIX rule A behind command --" /tmp 'command -- rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WO-S13 FIX a cd behind builtin -- moves the model: from outside the repo into it" "$T" "builtin -- cd $R; rm -rf src"
+_expect deny  "WO-S14 PIN a cd behind builtin -- keeps the pre-change directory beside it" "$R" 'builtin -- cd /tmp; rm -rf src'
+_expect allow "WO-S15 PIN command -v / -V / -pv look rm up and run nothing" "$R" 'command -v rm -rf src; command -V rm -rf src; command -pv rm -rf src'
+_expect allow "WO-S16 PIN exec -x is an invalid option and runs nothing" "$R" 'exec -x rm -rf src'
+_expect allow "WO-S17 PIN env -C is not skipped (as before)" "$R" 'env -C /tmp rm -rf src'
+_expect allow "WO-S18 PIN env NAME=v -- runs a command named --" "$R" 'env X=1 -- rm -rf src'
+_expect allow "WO-S19 PIN an artifact behind command -- stays allowed" "$R" 'command -- rm -rf build; env -i rm -rf build'
+_expect deny  "WO-S20 PIN a cd behind env -i / nohup -- runs in a program and moves nothing (the models disagree after pushd; popd)" "$R" 'pushd /tmp; popd; env -i cd /tmp; nohup -- cd /tmp; rm -rf src'
+_expect deny  "WO-S21 PIN a cd behind builtin -- keeps the directories before it as candidates" "$R" 'pushd /tmp; popd; builtin -- cd /tmp; rm -rf src'
+_expect allow "WO-S22 PIN a cd behind env -i from outside the repo moves nothing, as bash" "$T" "env -i cd $R; rm -rf src"
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [[ "$FAILED" == 0 ]]

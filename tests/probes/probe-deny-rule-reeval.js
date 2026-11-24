@@ -1717,6 +1717,13 @@ for (const line of fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'extra
   const cell = JSON.parse(line);
   expect(cell.n, cell.c, cell.deny, /./);
 }
+
+// END OF OPTIONS (2026-11-24): eval drops one `--` before its code
+// (.planning/backlog/shipped/2026-11-07-extractor-keeps-evals-double-dash-as-the-bodys-first-word.md).
+expect("ED-D1 FIX eval -- 'git reset --hard' (allowed before)", "eval -- 'git reset --hard'", 'block', /git reset --hard\*/);
+expect('ED-D2 FIX eval -- with unquoted operands', 'eval -- git reset --hard', 'block', /git reset --hard\*/);
+expect("ED-D4 PIN command -- / exec -- / bash -c --", "command -- git reset --hard; exec -- git reset --hard; bash -c -- 'git reset --hard'", 'block', /git reset --hard\*/);
+expect("ED-D5 PIN eval -- 'git status' stays allowed", "eval -- 'git status'", 'allow');
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);

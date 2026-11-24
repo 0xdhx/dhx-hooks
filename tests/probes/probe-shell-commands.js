@@ -2432,5 +2432,43 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
   ok('readTargets off: no reads key', sc.extractCommands('x=a; cat < $x', { fillTopLevel: true }).reads === undefined);
 }
 
+// END OF OPTIONS (2026-11-24): bash's eval drops one `--` before its code
+// (.planning/backlog/shipped/2026-11-07-extractor-keeps-evals-double-dash-as-the-bodys-first-word.md). Each wrapper
+// that already dropped it is pinned beside them (that brief's AC-2).
+{
+  const FT = { fillTopLevel: true };
+  const OPTS = [{}, FT, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, provenance: true }];
+  const recs = (c, o = {}) => sc.extractCommands(c, o).commands.filter((x) => x.via.length).map((x) => JSON.stringify([x.words, x.via]));
+  const has = (c, words, via) => OPTS.every((o) => recs(c, o).includes(JSON.stringify([words, via])));
+  const noDash = (c) => OPTS.every((o) => !recs(c, o).some((r) => r.startsWith('[["--"')));
+  const R = ['git', 'reset', '--hard'];
+  ok("ED1 FIX eval -- 'git reset --hard': the body's first word is git, never --", has("eval -- 'git reset --hard'", R, ['eval']) && noDash("eval -- 'git reset --hard'"), JSON.stringify(recs("eval -- 'git reset --hard'")));
+  ok('ED2 FIX eval -- with unquoted operands', has('eval -- git reset --hard', R, ['eval']) && noDash('eval -- git reset --hard'), JSON.stringify(recs('eval -- git reset --hard')));
+  const q = ["eval '--' git reset --hard", 'eval "--" git reset --hard', 'eval \\-- git reset --hard', "builtin eval -- git reset --hard", "command eval -- 'git reset --hard'"];
+  // A top-level `$E` head is read under judgeHead alone (the git guard's --scoped), with or without the --.
+  const eh = "E=eval; $E -- 'git reset --hard'";
+  ok('ED3 FIX a quoted or escaped --, and eval behind builtin / command / a $NAME head', q.every((c) => has(c, R, ['eval'])) && recs(eh, OPTS[2]).includes(JSON.stringify([R, ['$E', 'eval']])),
+    JSON.stringify(q.map((c) => recs(c)).concat([recs(eh, OPTS[2])])));
+  ok('ED4 FIX a second -- is code: bash runs a command named -- (base kept both)', has('eval -- -- git reset --hard', ['--', ...R], ['eval']) && !has('eval -- -- git reset --hard', R, ['eval']), JSON.stringify(recs('eval -- -- git reset --hard')));
+  ok("ED5 PIN a -- inside one operand is code: eval '-- git reset --hard' runs --", has("eval '-- git reset --hard'", ['--', ...R], ['eval']) && !has("eval '-- git reset --hard'", R, ['eval']), JSON.stringify(recs("eval '-- git reset --hard'")));
+  ok('ED6 PIN (stated residual) a -- only an expansion makes is still read as code', has("D=--; eval $D 'git reset --hard'", ['--', ...R], ['eval', '$D']), JSON.stringify(recs("D=--; eval $D 'git reset --hard'")));
+  // Item 11 (the 16-value cap) re-runs ED7 with 17 values.
+  const s1 = `S='git reset --hard'; eval -- "$S"`, s0 = `S='git reset --hard'; eval "$S"`;
+  const body = (c, o) => JSON.stringify(recs(c, o).filter((r) => !r.startsWith('[["eval"')));
+  ok('ED7 FIX eval -- "$S" reads its value as eval "$S" does', OPTS.every((o) => body(s1, o) === body(s0, o)) && recs(s1, FT).some((r) => r.startsWith('[["git","reset","--hard"]')),
+    JSON.stringify([recs(s1, FT), recs(s0, FT)]));
+  ok('ED8 PIN (stated residual) trap is not read past its --: the action runs later, and reading it here would read its cd as run in line', !recs("trap -- 'git reset --hard' EXIT").length && has("trap 'git reset --hard' EXIT", R, ['trap']),
+    JSON.stringify(recs("trap -- 'git reset --hard' EXIT")));
+  const none = ['trap -- - EXIT', 'trap -- EXIT', 'trap -p EXIT', 'trap -l', "trap -x 'git reset --hard' EXIT", "eval -x 'git reset --hard'"];
+  ok('ED9 PIN trap -- - / trap -- SIG / trap -p / trap -l / trap -x read no action; eval -x reads -x as code, never git', none.slice(0, 5).every((c) => !recs(c).length) && !has(none[5], R, ['eval']), JSON.stringify(none.map((c) => recs(c))));
+  const pick = (c, o) => JSON.stringify(sc.extractCommands(c, o).commands.filter((x) => x.words[0] === 'git' || x.words[0] === 'cd').map((x) => [x.words, x.via]));
+  const pairs = [["bash -c -- 'git reset --hard'", "bash -c 'git reset --hard'"], ["sh -c -- 'git reset --hard'", "sh -c 'git reset --hard'"],
+    ['command -- git reset --hard', 'command git reset --hard'], ['exec -- git reset --hard', 'exec git reset --hard'],
+    ['builtin -- cd /x; git status', 'builtin cd /x; git status'], ["source -- /dev/stdin <<< 'git reset --hard'", "source /dev/stdin <<< 'git reset --hard'"],
+    [". -- /dev/stdin <<< 'git reset --hard'", ". /dev/stdin <<< 'git reset --hard'"]];
+  ok('ED10 PIN bash -c --, sh -c --, command --, exec --, builtin --, source -- and . -- read as without the --', pairs.every(([a, b]) => OPTS.every((o) => pick(a, o) === pick(b, o) && pick(b, o) !== '[]')),
+    JSON.stringify(pairs.map(([a, b]) => [pick(a, FT), pick(b, FT)])));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

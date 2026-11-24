@@ -2247,3 +2247,49 @@
 {"cwd":"@SHARED@","c":"X=--; git reset ${X:-$'\\''}hard","src":"2026-11-24 reference default, close review round 1","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
 {"cwd":"@SHARED@","c":"F=--; git push origin ${F:-$'\\''}force","src":"2026-11-24 reference default, close review round 1","bash":"runs the guarded operation: [\"git\",\"push\",\"origin\",\"--force\"]","expect":"guard-block"}
 {"cwd":"@SHARED@","c":"X=--; git reset ${X:-$'\\''}hard; echo done","src":"2026-11-24 reference default, close review round 1","bash":"runs the guarded operation: [\"git\",\"reset\",\"--hard\"]","expect":"guard-block"}
+{"cwd": "@SHARED@", "c": "eval -- 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "eval -- git reset --hard", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "eval '--' 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "eval \"--\" git reset --hard", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "eval \\-- git reset --hard", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "builtin eval -- git reset --hard", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "command eval -- 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "S='git reset --hard'; eval -- \"$S\"", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "trap -- 'git reset --hard' EXIT", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard at exit (stated residual: trap is not read past its --)"}
+{"cwd": "@SHARED@", "c": "trap -- 'git reset --hard' EXIT INT", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard at exit (stated residual: trap is not read past its --)"}
+{"cwd": "@SHARED@", "c": "eval -- -- git reset --hard", "src": "2026-11-24 eval/trap end of options", "bash": "runs a command named --"}
+{"cwd": "@SHARED@", "c": "eval '-- git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs a command named --"}
+{"cwd": "@SHARED@", "c": "eval -x 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "invalid option, runs nothing"}
+{"cwd": "@SHARED@", "c": "eval --x 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "invalid option, runs nothing"}
+{"cwd": "@SHARED@", "c": "eval - 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs a command named -"}
+{"cwd": "@SHARED@", "c": "trap -- - EXIT", "src": "2026-11-24 eval/trap end of options", "bash": "resets EXIT"}
+{"cwd": "@SHARED@", "c": "trap -- EXIT", "src": "2026-11-24 eval/trap end of options", "bash": "resets EXIT"}
+{"cwd": "@SHARED@", "c": "D=--; eval $D 'git reset --hard'", "src": "2026-11-24 eval/trap end of options", "bash": "runs git reset --hard (stated residual: an expansion-made --)"}
+{"cwd": "@SHARED@", "c": "eval -- 'git status'", "src": "2026-11-24 eval/trap end of options", "bash": "runs git status"}
+{"cwd": "@RULEB@", "c": "eval -- 'rm -rf src'", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "eval -- rm -rf src", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "trap -- 'rm -rf src' EXIT", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf src at exit (stated residual: trap is not read past its --)"}
+{"cwd": "@RULEB@", "c": "eval -x 'rm -rf src'", "src": "2026-11-24 eval/trap end of options", "bash": "invalid option, runs nothing"}
+{"cwd": "@RULEB@", "c": "eval -- 'rm -rf build'", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf build"}
+{"cwd": "@RULEB@", "c": "command -- rm -rf src", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -- rm -rf src", "src": "2026-11-24 eval/trap end of options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "command -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "nohup -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "env -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "command -p rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -cl rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -a x -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -afoo rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "env -i rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "env -u X --unset=Y rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "env X=1 rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "exec -- env -i X=1 rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "command -v rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "looks rm up, runs nothing"}
+{"cwd": "@RULEB@", "c": "exec -x rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "invalid option, runs nothing"}
+{"cwd": "@RULEB@", "c": "env X=1 -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs a command named --"}
+{"cwd": "@RULEB@", "c": "nohup -- command -- rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "nohup finds no external command: runs nothing (stated over-refusal)"}
+{"cwd": "@RULEB@", "c": "builtin -- cd /tmp; rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; env -i cd /tmp; rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "env's cd is a program: rm -rf src runs in the repo"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; builtin -- cd /tmp; rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@SHARED@", "c": "trap -- 'cd /tmp' EXIT; git clean -fdx", "src": "2026-11-24 last-pass review F1", "bash": "git clean -fdx runs in the shared primary; the cd runs at exit"}

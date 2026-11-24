@@ -53,6 +53,15 @@ it may also be in the state a reading scope ended in (a pasted `cd` in an eval'd
 value), and each command is judged in every candidate. A body built at run
 time (`eval "$X"`) is not walked: under rule B or C a recursive rm or a
 `git push` in its text is denied; rule A lets it through.
+WRAPPER OPTIONS (2026-11-24, brief 2026-11-07-extractor-keeps-evals-double-dash-…). The walk strips five
+wrappers, `command`, `builtin`, `nohup`, `exec` and `env`, and with each its own option words as bash and
+coreutils read them: `command -p`, `exec -c` / `-l` / `-a NAME`, `env -i` / `-u NAME` / `--unset=NAME` and
+env's `NAME=v` operands, then one `--` (`command -- rm -rf src` is judged as `rm -rf src`). Any other option
+word ends the strip and the command is judged from it (`command -v`, `env -C`: as before). A cd verb reached
+only past such a word ran no cd in the pre-change walk, so: behind `env`, `nohup` or `exec` (a program, whose
+cd cannot move this shell) it takes no step; behind `command` / `builtin` it moves the model's directories
+and the ones before it stay candidates beside them, as Dirs.old does. Every other wrapper (sudo, nice, timeout, setsid …) is a stated residual,
+.planning/backlog/2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers.md.
 
 CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
 per shell scope, candidate cwds, candidate OLDPWDs and the pushd stack (one
@@ -1408,6 +1417,47 @@ class Configs:
         return self.cache[d]
 
 
+WRAPPERS = ("command", "builtin", "nohup", "exec", "env")
+ENV_OPERAND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def strip_wrappers(ws):
+    """Leading wrappers and their own option words (WRAPPER OPTIONS in the header) → (words, skipped, external):
+    `skipped` when any option word or `--` was passed over, `external` when env, nohup or exec was stripped."""
+    skipped = external = False
+    while ws and ws[0] in WRAPPERS:
+        w, ws, i = ws[0], ws[1:], 0
+        n = len(ws)
+        if w == "command":
+            while i < n and re.fullmatch(r"-p+", ws[i]):
+                i += 1
+        elif w == "exec":
+            while i < n:
+                m = re.fullmatch(r"-([cl]*)(a?)(.*)", ws[i], re.S)
+                if not m or ws[i] == "-" or ws[i].startswith("--") or (m.group(3) and not m.group(2)):
+                    break
+                i += 2 if m.group(2) and not m.group(3) else 1
+        elif w == "env":
+            while i < n:
+                if ws[i] in ("-i", "--ignore-environment"):
+                    i += 1
+                elif ws[i] in ("-u", "--unset"):
+                    i += 2
+                elif re.fullmatch(r"-u.+|--unset=.+", ws[i], re.S):
+                    i += 1
+                else:
+                    break
+        if i < n and ws[i] == "--":
+            i += 1
+        if w == "env":
+            while i < n and ENV_OPERAND.match(ws[i]):
+                i += 1
+        skipped = skipped or i > 0
+        external = external or w in ("env", "nohup", "exec")
+        ws = ws[i:]
+    return ws, skipped, external
+
+
 def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
     """Rules A/B/C over the top-level simple commands, in order, each judged in every directory the cd
     model leaves (CD MODEL in the header). `cdpath`: the extractor's CDPATH table, once it has run.
@@ -1442,12 +1492,13 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
                     env.loop_vars.add(w)
             continue
         ws = strip_prefix_words(ws, env)
-        while ws and ws[0] in ("command", "builtin", "nohup", "exec", "env"):
-            ws = ws[1:]
+        ws, skipped, external = strip_wrappers(ws)
         if ws and ws[0] == "timeout":
             ws = [w for w in ws[1:] if not w.startswith("-")][1:]
         if not ws:
             continue
+        if ws[0] in DIR_VERBS and skipped and external:
+            continue  # a program's cd moves no directory of this shell (WRAPPER OPTIONS in the header)
         if ws[0] in DIR_VERBS:
             homes = lambda: homes_of(env, facts)  # noqa: E731
             vals = lambda: [ws[0]] + [tilde_alts(w, cd_word(env, w, facts), homes) for w in ws[1:]]  # noqa: E731
@@ -1456,8 +1507,9 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
                 for d in dirs.old:
                     env.cwd = d
                     top_one(ws, env, cfg_for, pend_by_top, reasons)
-            if ws[0] in ("cd", "pushd"):
-                # The pre-change reading, kept as a candidate (never less strict).
+            if ws[0] in ("cd", "pushd") and not skipped:
+                # The pre-change reading, kept as a candidate (never less strict). Past a wrapper's
+                # option word (WRAPPER OPTIONS in the header) the pre-change walk ran no cd: Dirs.old stays.
                 tgt = ws[1] if len(ws) > 1 else "~"
                 live = lambda d: _abs(d, env.expand(tgt)) if tgt != "-" else UNKNOWN
             else:
@@ -1465,8 +1517,13 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
             if not MODEL[0]:  # the first pass: the pre-change model's step alone
                 dirs = Dirs(_merge([live(d) for d in dirs.old]))
                 continue
+            before = dirs
             dirs, why = safe_step(dirs, vals, live, lambda: cdpath_entries(env, cdpath, facts), homes,
                                   lambda: oldpwd_of(env, oldpwd, facts), not dirstack)
+            if skipped:
+                # Past a wrapper's option word the pre-change walk ran no cd: its directories stay candidates.
+                dirs = Dirs(_merge(dirs.cwds, before.cwds), _merge(dirs.prevs, before.prevs),
+                            _stack_union(dirs.stack, before.stack), old=dirs.old)
             over = over or why
             continue
         if ws[0] in SOURCE_VERBS and len(ws) > 1:

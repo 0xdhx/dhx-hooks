@@ -4639,6 +4639,35 @@ _run "$CWD" "$_rd_c"
 _assert_block "RD-G11: FIX the same for push (bash: git push origin --force)"
 unset _rd_c
 
+# END OF OPTIONS (2026-11-24): eval drops one `--` before its code, as bash does
+# (.planning/backlog/shipped/2026-11-07-extractor-keeps-evals-double-dash-as-the-bodys-first-word.md).
+_run_in "$_D/shared" "eval -- 'git reset --hard'"
+_assert_block "ED-G1: FIX eval -- 'git reset --hard' (allowed before: the body's first word was --)"
+_run_in "$_D/shared" 'eval -- git reset --hard'
+_assert_block "ED-G2: FIX eval -- with unquoted operands"
+_run_in "$_D/shared" "eval '--' 'git reset --hard'"
+_assert_block "ED-G3: FIX a quoted -- is the same word"
+_run_in "$_D/shared" "S='git reset --hard'; eval -- \"\$S\""
+_assert_block "ED-G4: FIX eval -- \"\$S\" reads its value as eval \"\$S\" does"
+_run_in "$_D/shared" "eval -- 'cd $_D/shared; git add -A'"
+_assert_block "ED-G6: PIN eval -- 'cd <shared>; git add -A' (refused before too)"
+_run_in "$_D/shared" "bash -c -- 'git reset --hard'"
+_assert_block "ED-G7: PIN bash -c -- (the shell reader already dropped the --)"
+_run_in "$_D/shared" 'command -- git reset --hard'
+_assert_block "ED-G8: PIN command -- git reset --hard"
+_run_in "$_D/shared" 'exec -- git reset --hard'
+_assert_block "ED-G9: PIN exec -- git reset --hard"
+_run_in "$_D/shared" "builtin -- cd $_D/shared; git add -A"
+_assert_block "ED-G10: PIN builtin -- cd <shared>; git add -A"
+_run_in "$_D/shared" "eval -- 'git status'"
+_assert_allow "ED-G11: PIN eval -- 'git status' stays allowed"
+_run_in "$_D/shared" 'eval -- -- git reset --hard'
+_assert_allow "ED-G12: PIN eval -- -- git reset --hard runs a command named -- (bash), so it stays allowed"
+_run_in "$_D/shared" "eval -x 'git reset --hard'"
+_assert_allow "ED-G13: PIN eval -x is an invalid option and runs nothing"
+_run_in "$_D/shared" "trap -- - EXIT"
+_assert_allow "ED-G14: PIN trap -- - EXIT resets the signal"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"
