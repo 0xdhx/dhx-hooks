@@ -27,12 +27,14 @@
 // `latency:` is each side's median / p95 spawn wall time over the judged calls (sides alternate
 // first-run by call number, so neither always pays a cold cache).
 //
-// --prefilter judges only calls the guard's own Bash prefilter could pass: the BASH_PREFILTER_RE
-// words (id_, .ssh, .aws, docker, podman, nerdctl), /run/secrets, and every inventory word the
-// guard derives from --config (secret_dirs entry NAMES and basenames, secret_files basenames),
-// case-insensitive. Both hooks allow any other call right after the deny re-evaluator, so it is
-// sound ONLY while both builds carry the same bashPrefilter / secretPrefilter / secretInventory and
-// the same dhx/lib — diff them before trusting a prefiltered `{}`. Off by default.
+// --prefilter judges only calls one of the two builds' own Bash gates could pass. A build exporting
+// `prefilterPasses` (vendor transform K17, 2026-11-24) is loaded in-process with --config and asked at
+// each call's recorded cwd (`/` when none), so its pattern and cwd halves count; an older build is
+// modelled by its word list: the BASH_PREFILTER_RE words (id_, .ssh, .aws, docker, podman, nerdctl),
+// /run/secrets, and every inventory word derived from --config (secret_dirs entry NAMES and basenames,
+// secret_files basenames), case-insensitive. Both hooks allow any other call right after the deny
+// re-evaluator, so a call no gate passes cannot move — provided an older build's gate really is that
+// word list (diff it before trusting a prefiltered `{}`). Off by default.
 //
 // WATCHDOG. Calls are judged in --jobs worker threads (default: CPUs - 2, at most 16); each spawn
 // runs under a --timeout second watchdog (default 20; the live hook gets 5) and is SIGKILLed when it
@@ -143,6 +145,23 @@ if (args.prefilter) {
   words.delete('');
   prefilterRe = new RegExp([...words].map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
 }
+// A build that exports its own Bash gate (`prefilterPasses`, vendor transform K17 — the gate also passes
+// pattern words and cwd-dependent calls no word list sees) is asked directly, in-process, at the call's
+// cwd; a build without the export falls back to the word list above. A call is judged when EITHER side's
+// gate passes it, so a gate change on one side never hides a moved verdict.
+const gates = [];
+if (args.prefilter) {
+  process.env.DHX_KEY_GUARD_CONFIG = config;
+  for (const k of ['base', 'cand']) {
+    let m = null;
+    try { m = require(path.resolve(args[k])); } catch (e) {
+      console.error(`key-guard-corpus-diff: --${k} could not be loaded for --prefilter: ${e.message}`); process.exit(2);
+    }
+    const own = m !== null && typeof m.prefilterPasses === 'function';
+    gates.push(own ? (c, cwd) => m.prefilterPasses(c, cwd || '/') : (c) => prefilterRe.test(c));
+    console.error(`key-guard-corpus-diff: --${k} gate: ${own ? 'its own prefilterPasses' : 'the word list'}`);
+  }
+}
 
 const moved = {};
 const retargeted = { n: 0, ex: [] };
@@ -231,7 +250,7 @@ const pct = (xs, p) => {
     const cwd = (o && typeof o === 'object' && o.cwd) || undefined;
     n++;
     if (typeof c !== 'string' || c === '') continue;
-    if (prefilterRe && !prefilterRe.test(c)) { skipped++; continue; }
+    if (gates.length && !gates.some((g) => g(c, cwd))) { skipped++; continue; }
     judged++;
     const task = { i: n, c, cwd };
     let w = await take();
