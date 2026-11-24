@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
   "mutants": [
     {
       "name": "band starts open",
@@ -155,8 +155,8 @@
     {
       "name": "held work alone draws a band",
       "file": "hooks/register.tsx",
-      "old": "(drawnWatch === 0 && v.due.length",
-      "new": "(prs.length + actions.length === 0 && v.due.length"
+      "old": "(drawnWatch > 0 || v.due.length",
+      "new": "(prs.length + actions.length > 0 || v.due.length"
     },
     {
       "name": "a fault row keeps ✔",
@@ -517,6 +517,24 @@
       "file": "hooks/register.tsx",
       "old": "  const owed = trackOwed(readOwed($, gen))\n  await readBanner($, gen)\n",
       "new": "  await readBanner($, gen)\n  const owed = trackOwed(readOwed($, gen))\n"
+    },
+    {
+      "name": "a muted alert is a live row and counted, not a muted-fold row",
+      "file": "hooks/parse.ts",
+      "old": "if (m && !(m.kind === 'snooze' && m.until !== null && m.until <= now)) muted.push(a)",
+      "new": "if (false) muted.push(a)"
+    },
+    {
+      "name": "a live alert draws before it has been open 2 h",
+      "file": "hooks/parse.ts",
+      "old": "else if (a.openedAt === null || now - a.openedAt >= HUB_FLOOR_MS) live.push(a)",
+      "new": "else live.push(a)"
+    },
+    {
+      "name": "a band holding nothing but muted alerts is not drawn",
+      "file": "hooks/register.tsx",
+      "old": "const mutedOnly = !busy && mutedRows.length > 0",
+      "new": "const mutedOnly = false"
     }
   ]
 }
