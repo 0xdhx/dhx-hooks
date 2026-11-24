@@ -15,6 +15,9 @@
 #   7. an unreadable directory makes the verdict unknown (rc 3, no stdout), never healthy
 #   8. a missing cache root is healthy at zero
 #   9. the prune tool runs first and its summary line lands in prune.log; "none" records absent
+#  10. a top-level name a known producer mints per run (gsd-install-<ts>.symlink-guard) is not "new"
+#  11. a live delegate run (no run-closed.json, touched under 3 days ago) is out of growth but in the
+#      total; the same run counts in full once closed (6 covers an open run idle for days, which counts)
 #
 # Run: bash tests/probes/probe-cache-census.sh
 # SAFE_FOR_LIVE: yes   (mktemp root and state only; never reads the live cache or state)
@@ -59,6 +62,9 @@ check_if "4. new directory named in the alert" grep -q 'new top-level cache dire
 check_if "4. alert text identical across runs with different counts" cmp -s "$T/o1" "$T/o2"
 cc accept newstore >/dev/null; cc check > "$T/o3"
 check_if "4. accepted: healthy again" [ ! -s "$T/o3" ]
+# 10. known producer's per-run top-level directory (not "new", but its entry is growth: 6 counts it)
+mkdir -p "$R/gsd-install-20261123T040720Z.symlink-guard"; cc check > "$T/o10"
+check_if "10. gsd-install-*.symlink-guard is not reported as new" [ ! -s "$T/o10" ]
 # 5. limits
 cc set-limits --ceiling 5 --growth 1000 --source '' >/dev/null 2>&1; rc=$?
 check_if "5. set-limits without a source refused (rc $rc)" [ "$rc" = 64 -a ! -f "$S/limits.json" ]
@@ -69,9 +75,17 @@ cc set-limits --ceiling 100000 --growth 6 --source 'probe' >/dev/null
 rm -f "$R/quick-delegate/run2/f"{1..10}; rmdir "$R/other"
 for i in 4 5 6 7; do echo x > "$R/store/a/f$i"; done
 mkdir -p "$R/quick-delegate/run3"; echo x > "$R/quick-delegate/run3/a"; echo x > "$R/quick-delegate/run3/b"
+touch -h -d '5 days ago' "$R/quick-delegate/run3"/* "$R/quick-delegate/run3"   # open, idle: left behind
 cc check > "$T/o6"
-check_if "6. growth = 4 + 3 = 7, no credit for the shrink or removal ($(jq -r .growth "$S/latest.json"))" [ "$(jq -r .growth "$S/latest.json")" = 7 ]
+check_if "6. growth = 4 + 3 + 1 (10's directory) = 8, no credit for the shrink or removal ($(jq -r .growth "$S/latest.json"))" [ "$(jq -r .growth "$S/latest.json")" = 8 ]
 check_if "6. over the budget is a breach" grep -q 'grew past its budget (6 entries' "$T/o6"
+# 11. live run: out of growth, in the total; closed, it counts in full (dir + 20 files + record = 22)
+mkdir -p "$R/quick-delegate/run4"; for i in $(seq 1 20); do echo x > "$R/quick-delegate/run4/f$i"; done
+cc check >/dev/null
+check_if "11. live run out of growth ($(jq -r .growth "$S/latest.json") = 8)" [ "$(jq -r .growth "$S/latest.json")" = 8 ]
+check_if "11. live run in the total and named live" [ "$(total)" = "$(find "$R" | wc -l)" -a "$(jq -r '.live_runs["quick-delegate/run4"]' "$S/latest.json")" = 21 ]
+echo '{"schema":1}' > "$R/quick-delegate/run4/run-closed.json"; cc check >/dev/null
+check_if "11. closed run counts in full ($(jq -r .growth "$S/latest.json") = 30)" [ "$(jq -r .growth "$S/latest.json")" = 30 ]
 # 7. unreadable directory → unknown
 mkdir -p "$R/store/locked"; echo x > "$R/store/locked/f"; chmod 000 "$R/store/locked"
 cc check > "$T/o7" 2>/dev/null; rc=$?

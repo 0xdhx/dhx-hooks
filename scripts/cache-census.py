@@ -11,10 +11,15 @@ The posture timer (scripts/dhx-posture-watch.sh) runs `check` every hour as its 
      under quick-delegate/ as its own scratch unit (the quick-delegate directory itself then counts only
      what is not a run directory). Top-level files count toward the total only.
   3. judge, against state the operator set (nothing is judged before it exists):
-       baseline   new top-level directories since the baseline → reported
+       baseline   new top-level directories since the baseline → reported, except names a known
+                  producer mints once per run (KNOWN_TOP: the GSD installer's symlink snapshots)
        limits     total over the ceiling → breach; scratch growth over the budget → breach
      Growth counts only growth: per baseline unit with the same identity, max(0, now - baseline); a unit
      that is new or whose identity changed counts in full; a removed or shrunk unit earns no credit.
+     Growth measures what is LEFT BEHIND, so a live delegate run is out of it (operator pick 2026-11-24,
+     "Exclude live runs from growth"): a run directory with no run-closed.json whose newest mtime is under
+     LIVE_IDLE_DAYS old (quick-run's own idle_days definition). The total and the ceiling still count
+     it, so a runaway live writer still breaches.
      A traversal error (an unreadable directory) makes the verdict unknown: exit 3, never "healthy".
   Verdict contract (the posture timer's): exit 0 + no stdout = healthy; exit 0 + stdout = a bad state,
   line 1 its title; any other exit = could not decide. The alert text names the breached limits and the
@@ -37,23 +42,32 @@ Env (probe seams): DHX_CACHE_CENSUS_ROOT (default ~/.cache/dhx), DHX_CACHE_CENSU
 DHX_QUICK_RUN (the prune tool; default ~/.claude/dhx-tools/quick-run; "none" disables).
 Probe: tests/probes/probe-cache-census.sh.
 """
-import calendar, json, os, subprocess, sys, time
+import calendar, fnmatch, json, os, subprocess, sys, time
 
 ROOT = os.environ.get('DHX_CACHE_CENSUS_ROOT') or os.path.expanduser('~/.cache/dhx')
 STATE = os.environ.get('DHX_CACHE_CENSUS_STATE') or os.path.expanduser('~/.local/state/dhx/cache-census')
 QUICK_RUN = os.environ.get('DHX_QUICK_RUN') or os.path.expanduser('~/.claude/dhx-tools/quick-run')
 QD = 'quick-delegate'
 HISTORY_DAYS = 45
+LIVE_IDLE_DAYS = 3
+# Top-level names a known producer mints once per run, so "new since the baseline" is its normal state.
+# gsd-install-<ts>.symlink-guard: the skills GSD installer's pre-install symlink snapshot; its next
+# post-install check reads the newest one (skills scripts/lib/forks.sh, SYMCLOB-01), so it is kept.
+KNOWN_TOP = ('gsd-install-*.symlink-guard',)
 
 
 class TraversalError(Exception):
     pass
 
 
-def count_tree(path, strict):
-    """Entries under and including path, links never followed. strict: an unreadable dir raises."""
+def count_tree(path, strict, newest=None):
+    """Entries under and including path, links never followed. strict: an unreadable dir raises.
+    newest: a one-item list that receives the newest lstat mtime seen (path included); an entry that
+    vanishes before its stat is skipped for the mtime only."""
     n = 1
     stack = [path]
+    if newest is not None:
+        newest[0] = max(newest[0], os.lstat(path).st_mtime)
     while stack:
         d = stack.pop()
         try:
@@ -65,6 +79,11 @@ def count_tree(path, strict):
         with it:
             for e in it:
                 n += 1
+                if newest is not None:
+                    try:
+                        newest[0] = max(newest[0], e.stat(follow_symlinks=False).st_mtime)
+                    except FileNotFoundError:
+                        pass
                 try:
                     if e.is_dir(follow_symlinks=False):
                         stack.append(e.path)
@@ -103,8 +122,13 @@ def census():
                 raise TraversalError(f'{e.path}: {err.strerror}')
             for r in sub:
                 if r.is_dir(follow_symlinks=False) and not r.name.startswith('.'):
-                    c = count_tree(r.path, True)
-                    units[f'{QD}/{r.name}'] = {'entries': c, 'id': ident(r.path)}
+                    m = [0.0]
+                    c = count_tree(r.path, True, m)
+                    u = {'entries': c, 'id': ident(r.path)}
+                    if not os.path.lexists(os.path.join(r.path, 'run-closed.json')) \
+                            and time.time() - m[0] < LIVE_IDLE_DAYS * 86400:
+                        u['live'] = True
+                    units[f'{QD}/{r.name}'] = u
                     total += c
                 elif r.is_dir(follow_symlinks=False):
                     c = count_tree(r.path, True)
@@ -141,6 +165,8 @@ def save(name, obj):
 def growth(c, base):
     g = 0
     for name, u in c['units'].items():
+        if u.get('live'):
+            continue
         b = base['units'].get(name)
         if b is None or b['id'] != u['id']:
             g += u['entries']
@@ -150,7 +176,8 @@ def growth(c, base):
 
 
 def new_top(c, base):
-    return sorted(n for n in c['units'] if '/' not in n and n not in base['units'])
+    return sorted(n for n in c['units'] if '/' not in n and n not in base['units']
+                  and not any(fnmatch.fnmatchcase(n, p) for p in KNOWN_TOP))
 
 
 def prune():
@@ -195,7 +222,8 @@ def cmd_check():
     fresh = new_top(c, base) if base else []
     if fresh:
         lines.append('new top-level cache directories since the baseline: ' + ', '.join(fresh))
-    rec = {'at': now_iso(), 'total': c['total'], 'growth': g, 'new_top': fresh,
+    live = {n: u['entries'] for n, u in c['units'].items() if u.get('live')}
+    rec = {'at': now_iso(), 'total': c['total'], 'growth': g, 'new_top': fresh, 'live_runs': live,
            'verdict': 'bad' if lines else 'ok', 'prune': p}
     save('latest.json', {**rec, 'units': c['units']})
     hist = os.path.join(STATE, 'history.jsonl')
@@ -297,6 +325,8 @@ def cmd_report(days):
     print(f"baseline: {base['at'] + ', total ' + format(base['total'], ',') if base else 'none'}")
     print(f"limits:   {'ceiling ' + format(lim['ceiling'], ',') + ', growth ' + format(lim['growth'], ',') + ' (' + lim['source'] + ')' if lim else 'none'}")
     print(f"latest:   {latest.get('at')} verdict {latest.get('verdict')} total {latest.get('total')} growth {latest.get('growth')}")
+    lr = latest.get('live_runs') or {}
+    print(f"live:     {len(lr)} delegate runs ({sum(lr.values()):,} entries) out of growth, in the total")
     if rows:
         unknown = sum(1 for r in rows if r.get('verdict') == 'unknown')
         mt = max((r['total'] for r in rows if r.get('total') is not None), default=None)
