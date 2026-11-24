@@ -449,6 +449,41 @@ hook "$TP" "$WT" "$LED" "rm -f $R/gw-out/*.o"
 expect_deny "GW5 a glob matching a path outside the worktree is judged by what it matches (as at b9a924d5)" "$R/gw-out/a.o"
 hook "$TP" "$WT" "$LED" "rm -f \$(echo $WT)/*.o"
 expect_deny "GW6 PIN a substitution beside a glob is still filled in at run time" "run time"
+# GW7-GW19: every other site that reads a `,g` word matches it against the command's directory (close-review
+# round 1 of that brief, operator answer (a)): a name matching it makes the word unknown and refused; no match
+# reads it as the literal word bash passes. Each pair runs one pattern from an empty directory and from one
+# holding a match. Control: the "present" cells fail on b55ca25a's guard, which read every `,g` word as written;
+# GW19 fails without the `[^` → `[!` translation.
+GA="$R/gw-absent"; GP="$R/gw-present"
+mkdir -p "$GA" "$GP/repos/o/r/actions" "$GP/fix" "$GP/feat" "$GP/refs/heads/peer" || perr "mkdir gw dirs"
+: > "$GP/repos/o/r/actions/runsXevent=y" && : > "$GP/query=query" && : > "$GP/5943" && : > "$GP/fix/5779-secret-read-guard" \
+  && : > "$GP/feat/mine" && : > "$GP/refs/heads/peer/old2" || perr "touch gw files"
+hook "$TP" "$GA" "$LED" "$A repos/o/r/actions/runs?event=y"
+expect_allow "GW7 api endpoint pattern, no match: the literal endpoint (a GET)"
+hook "$TP" "$GP" "$LED" "$A repos/o/r/actions/runs?event=y"
+expect_deny "GW8 api endpoint pattern matching a file: filled in at run time" "endpoint is filled in at run time"
+hook "$TP" "$GA" "$LED" "$A graphql -f query=quer?"
+expect_allow "GW9 api field pattern, no match: the literal field (no mutation)"
+hook "$TP" "$GP" "$LED" "$A graphql -f query=quer?"
+expect_deny "GW10 api field pattern matching a file: the query is unknown" "graphql mutation"
+hook "$TP" "$GA" "$LED" "$P comment 594[3] -b x"
+expect_deny "GW11 pr selector pattern, no match: judged as the literal selector" "594[3]" -- "run time"
+hook "$TP" "$GP" "$LED" "$P comment 594[3] -b x"
+expect_deny "GW12 pr selector pattern matching a file: filled in at run time" "selector is filled in at run time"
+hook "$TP" "$GA" "$LED" "git -C $WT push origin fix/5779-secret-read-guar?"
+expect_deny "GW13 push ref pattern, no match: judged as the literal ref" "guar?" -- "run time"
+hook "$TP" "$GP" "$LED" "git -C $WT push origin fix/5779-secret-read-guar?"
+expect_deny "GW14 push ref pattern matching a file: filled in at run time" "destination word is filled in at run time"
+hook "$TPB" "$GA" "$LED" "git -C $WT branch -D feat/min[e]"
+expect_deny "GW15 branch -D pattern, no match: judged as the literal branch" "local branch feat/min[e]" -- "run time"
+hook "$TPB" "$GP" "$LED" "git -C $WT branch -D feat/min[e]"
+expect_deny "GW16 branch -D pattern matching a file: filled in at run time" "branch name is filled in at run time"
+hook "$TPR" "$GA" "$LED" "git -C $WT update-ref -d refs/heads/peer/old[2]"
+expect_deny "GW17 update-ref pattern, no match: judged as the literal ref" "local branch peer/old[2]" -- "run time"
+hook "$TPR" "$GP" "$LED" "git -C $WT update-ref -d refs/heads/peer/old[2]"
+expect_deny "GW18 update-ref pattern matching a file: filled in at run time" "ref is filled in at run time"
+hook "$TP" "$GP" "$LED" "$P comment 594[^x] -b x"
+expect_deny "GW19 bash's [^...] negation matches like [!...] (5943 matches 594[^x])" "selector is filled in at run time"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

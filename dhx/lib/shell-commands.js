@@ -4591,7 +4591,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
         if (f.rp.length) entry.revParse = f.rp;
         if (f.hints.length) entry.hints = f.hints;
         // PATHNAME EXPANSION: the unknown words whose only unknown part is a pattern bash may glob (`globs`, the
-        // `--scoped` stream's `,g<i>`): the goodnight scope guard reads them as written and globs them itself.
+        // `--scoped` stream's `,g<i>`): the goodnight scope guard matches them against the command's directory.
         const globs = f.gl.filter((i) => unknown.includes(i) && !f.subst.includes(i));
         if (globs.length) entry.globs = globs;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
@@ -5216,7 +5216,7 @@ function heredocText(h) {
 //     unknown, never matched against a consumer's directory. Its references are still filled in (the filled
 //     pattern is the word's text), a loop over one gives its variable the pattern marked `glob` (each use unknown),
 //     and a record lists the words unknown only by a pattern in `globs` (`--scoped`: `,g<i>`), which the goodnight
-//     scope guard reads as written and globs itself, as it did before (operator answer 2026-11-24, G2). Residual: a
+//     scope guard matches against the command's directory itself (operator answers 2026-11-24, G2 and (a)). Residual: a
 //     copy of such a loop variable (`X=$f`) is not marked.
 //   - a command NAME holding one is also read as each name in GLOB_NAMES its last component matches (globHead):
 //     the commands the extractor unwraps and the ones a consumer judges, each walked as a reading of its own (via

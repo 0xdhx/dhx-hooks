@@ -181,9 +181,27 @@ def parse_field(field):
             except (ValueError, TypeError):
                 pass
     # PATHNAME EXPANSION (2026-11-24): a word the extractor lists unknown only because bash may glob it
-    # (`,g<i>`) is this guard's to read as written, as before that landing: rm operands are globbed here
-    # (judge_delete), an endpoint or ref is the literal word bash passes when nothing matches.
-    return "cmd", (scope, unknown - globs, hints)
+    # (`,g<i>`) is returned apart (`globs`) for judge() to match against the command's directory.
+    return "cmd", (scope, unknown - globs, hints, globs)
+
+
+def glob_matches(w, cwd):
+    """PATHNAME EXPANSION: whether bash, run in cwd, would replace the pattern word w by the names it
+    matches. True (the word is then unknown) when the directory is unknown or the pattern holds a
+    bracket form Python's glob reads differently from bash's (`[[:class:]]`, `[=c=]`, `[.c.]`);
+    bash's `[^…]` negation is Python's `[!…]`. No match: bash passes w as written."""
+    if cwd is None or re.search(r"\[\[[:=.]", w):
+        return True
+    if w == "~" or w.startswith("~/"):
+        r = glob.escape(HOME) + w[1:]
+    elif w.startswith("/"):
+        r = w
+    else:
+        r = os.path.join(glob.escape(cwd), w)
+    try:
+        return bool(glob.glob(r.replace("[^", "[!")))
+    except (OSError, ValueError, re.error):
+        return True
 
 
 def git_out(d, *args):
@@ -894,11 +912,17 @@ def judge(payload, inv, grant):
             continue
         if kind != "cmd" or not words:
             continue
-        scope, unknown, hints = info
+        scope, unknown, hints, globs = info
         if 0 in unknown:
             continue  # a name built at run time: not judged (stated residual)
         head = os.path.basename(words[0])
         cwd = cwd_of(scope)
+        # PATHNAME EXPANSION (2026-11-24, docs/decisions.md row of that date): a `,g<i>` word is matched
+        # against this command's directory. A match leaves it unknown (refused wherever a run-time word is);
+        # none reads it as the literal word bash passes. A delete operand is matched by judge_delete itself,
+        # which judges each name it matches.
+        if globs and head not in ("rm", "rmdir", "unlink"):
+            unknown = unknown | {g for g in globs if g < len(words) and glob_matches(words[g], cwd)}
         if head in ("cd", "pushd", "popd"):
             # Track the PHYSICAL directory, which is what the kernel resolves a later relative path
             # against: `cd -P X` (or under `set -P`) follows X's symlinks before its `..`; a logical
