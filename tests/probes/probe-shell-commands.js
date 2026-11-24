@@ -2538,6 +2538,14 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
     const t = (s) => require(path.join(LIB, 'shell-tokenize.js')).tokenize(s).tokens.filter((x) => x.kind === 'word').map((x) => !!x.globQuoted);
     return JSON.stringify(t("a'*'? b\\[ \"c?\" $'d*' e*")) === JSON.stringify([true, true, true, true, false]);
   })());
+  ok('PG24 FIX a quoted -, !, ^ or \\ inside a bracket makes the word unknown without ,g (close-review round 4)',
+    ["rm item[a'-'z]", "rm item['!'a]m", "rm item[a'^'b]", "rm item[a'\\']m", 'rm item[a"-"z]', 'rm item[a\\-z]'].every((c) => mq(c) === '0@1')
+      && mq("rm 'item[a-z]'") === '0' && mq('rm item[a-z]').startsWith('0@1,g1') && mq("rm 'my-dir'/*").startsWith('0@1,g1'),
+    JSON.stringify(["rm item[a'-'z]", "rm item['!'a]m", "rm item[a'^'b]", "rm item[a'\\']m", "rm 'my-dir'/*"].map(mq)));
+  ok('PG25 FIX K16 flags a quoted -, ! or ^ only after a [ in the word, and a quoted backslash anywhere', (() => {
+    const t = (s) => require(path.join(LIB, 'shell-tokenize.js')).tokenize(s).tokens.filter((x) => x.kind === 'word').map((x) => !!x.globQuoted);
+    return JSON.stringify(t("a'-'b [a'-'b x'!' [x'^' a'\\'")) === JSON.stringify([false, true, false, true, true]);
+  })());
   ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
 }
 

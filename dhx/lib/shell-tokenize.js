@@ -1041,6 +1041,7 @@ function tokenize(str, reading, opts = {}) {
   let liveDollar = -1;
   let frags = null;
   const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };
+  const patQ = (s) => /[*?[\]\\]/.test(s) || (/[-!^]/.test(s) && (buf.includes('[') || s.includes('[')));
   let quoted = 'none';
   let hasWord = false;
   let seg = 0;
@@ -1138,7 +1139,7 @@ function tokenize(str, reading, opts = {}) {
           } else {
             const from = buf.length;
             if (/[{},]/.test(decoded)) braceQuoted = true;
-            if (/[*?[\]]/.test(decoded)) globQuoted = true;
+            if (patQ(decoded)) globQuoted = true;
             buf += decoded;
             frag(from, 'S');
             if (decoded.endsWith('$')) dollarLen = buf.length;
@@ -1187,7 +1188,7 @@ function tokenize(str, reading, opts = {}) {
       const j = str.indexOf("'", i + 1);
       const end = j === -1 ? str.length : j;
       if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;
-      if (/[*?[\]]/.test(str.slice(i + 1, end))) globQuoted = true;
+      if (patQ(str.slice(i + 1, end))) globQuoted = true;
       { const from = buf.length; buf += str.slice(i + 1, end); frag(from, end === i + 1 && j !== -1 ? 'E' : 'S'); }
       if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;
       i = end + 1;
@@ -1204,6 +1205,7 @@ function tokenize(str, reading, opts = {}) {
       while (i < str.length && str[i] !== '"') {
         const el = dqElement(str, i, reading, expectTag !== null, nested, true);
         if (el.kind === 'esc') {
+          if (patQ(el.text)) globQuoted = true;
           if (el.text !== '') { const from = buf.length; buf += el.text; frag(from, 'S'); if (el.text === '$') dollarLen = buf.length; }
           i = el.next;
           continue;
@@ -1223,7 +1225,7 @@ function tokenize(str, reading, opts = {}) {
           if (rest === '{' && (dqParam > 0 || str[at - 1] === '$')) dqParam++;
           else if (rest === '}' && dqParam > 0) dqParam--;
           else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;
-          if (/[*?[\]]/.test(rest)) globQuoted = true;
+          if (patQ(rest)) globQuoted = true;
           buf += rest;
           if (rest === '$') dollarLen = buf.length;
         }
@@ -1241,7 +1243,7 @@ function tokenize(str, reading, opts = {}) {
       if (expectTag) expectTag.escaped = true;
       braceEsc = true;
       if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;
-      if (str[i + 1] === '*' || str[i + 1] === '?' || str[i + 1] === '[' || str[i + 1] === ']') globQuoted = true;
+      if (i + 1 < str.length && patQ(str[i + 1])) globQuoted = true;
       if (i + 1 < str.length) { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }
       i += 2;
       continue;

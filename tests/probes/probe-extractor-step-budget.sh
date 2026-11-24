@@ -239,9 +239,9 @@ want='.matchAll(REF_SCAN_RE) /(?:^|[^A-Za-z0-9_])IFS\+=/.test(str) HINT_OFF_RE.t
 _check "S4 the whole-text regexes are the five known linear ones" $? "got: $got"
 # The tokenizer is GENERATED (scripts/vendor-dhx-key-read-guard.py; probe-vendor-tokenizer-reproduces.sh checks the
 # build reproduces it) and the budget meters every read through it, so a change to it is a reviewed event: its blob
-# is pinned here and re-pinned in the landing that changes it (K11, 2026-11-04; K15 and K16, 2026-11-24). Comparing with
+# is pinned here and re-pinned in the landing that changes it (K11, 2026-11-04; K15 and K16, 2026-11-24, K16 twice). Comparing with
 # HEAD instead redded every such landing in the validation worker, whose sealed HEAD is the parent commit (3997ca19).
-TOK_BLOB=4cff1cfab82bd0a97783e8c4a9bdf99f39746699
+TOK_BLOB=c5009b2618a3f799f845b8284b4cd898b6fc69d7
 tok=$(git hash-object "$REPO/dhx/lib/shell-tokenize.js" 2>/dev/null)
 [[ $tok == "$TOK_BLOB" ]]
 _check "S5 the generated tokenizer is the reviewed build" $? "dhx/lib/shell-tokenize.js blob ${tok:-unreadable}, pinned $TOK_BLOB"

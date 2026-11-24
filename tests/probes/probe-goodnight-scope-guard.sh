@@ -528,6 +528,23 @@ hook "$TP" "$WT" "$LED" "X='*'; rm -f \"$GQ/item\"\$X"
 expect_deny "GW33 a pattern value beside quoting is unknown" "filled in at run time" -- "itemxa"
 hook "$TP" "$WT" "$LED" "X='*'; rm -f \"$GQ/item\$X\""
 expect_allow "GW34 the same value inside the quotes is the literal name"
+# GW35-GW40: K16's quoted set is bash's whole pattern-metacharacter set (close-review round 4): a quoted `-`, `!`, `^`
+# or `\` inside a bracket is matched literally by bash, so the word is unknown here, never matched as an unquoted
+# range or negation. Ground truth: reports/2026-11-24-extractor-pathname-expansion-evidence/gt-bracketq.out.
+# Control: GW35-GW38 fail on e4d47e7b's tokenizer (each named a file bash never passes).
+GB="$R/gw-brq"; mkdir -p "$GB" && : > "$GB/itemm" && : > "$GB/itemb" && : > "$GB/item!m" && : > "$GB/item\\m" || perr "mkdir gw-brq"
+hook "$TP" "$WT" "$LED" "rm -f $GB/item[a'-'z]"
+expect_deny "GW35 round 4's item[a'-'z] beside itemm: unknown, never the range a-z" "filled in at run time" -- "$GB/itemm"
+hook "$TP" "$WT" "$LED" "rm -f $GB/item['!'a]m"
+expect_deny "GW36 a quoted ! in a bracket is literal to bash: unknown here" "filled in at run time" -- "$GB/item\\m"
+hook "$TP" "$WT" "$LED" "rm -f $GB/item[a'^'b]"
+expect_deny "GW37 a quoted ^ in a bracket: unknown here" "filled in at run time" -- "$GB/itemb"
+hook "$TP" "$WT" "$LED" "rm -f $GB/item[a'\\']m"
+expect_deny "GW38 a quoted backslash in a bracket: unknown here" "filled in at run time" -- "$GB/item\\m"
+hook "$TP" "$WT" "$LED" "rm -f '$GB/item[a-z]'"
+expect_allow "GW39 the fully quoted word is the literal name, which names nothing there"
+hook "$TP" "$WT" "$LED" "rm -f $GB/item[a-z]"
+expect_deny "GW40 the unquoted range still matches outside the worktree" "$GB/itemb"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

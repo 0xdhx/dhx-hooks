@@ -2367,26 +2367,35 @@ out = once(out, "    if (ch === '{') { braceBare = true; if (buf.length === doll
            "    if (ch === '$') { dollarLen = buf.length; liveDollar = buf.length; }\n",
            'k15-default')
 
-# K16: per-word quoted pattern-character flag (2026-11-24; same brief, close-review round 3). A word whose `*`, `?`,
-# `[` or `]` reached the text from a quoted or escaped part (`'…'`, `"…"`, `$'…'`, `\*`) holds pattern characters
-# bash matches literally, which the dequoted `text` cannot tell from the active ones: `globQuoted`. A boolean,
-# never positions, set only when true. shell-commands.js reads a globBare word that is also globQuoted (mixed
+# K16: per-word quoted pattern-character flag (2026-11-24; same brief, close-review rounds 3 and 4). A word holding a
+# quoted or escaped (`'…'`, `"…"`, `$'…'`, `\x`) character that bash's pattern matcher gives meaning holds a
+# character bash matches literally, which the dequoted `text` cannot tell from an active one: `globQuoted`. The set
+# is the matcher's whole metacharacter set: `*`, `?`, `[`, `]`, `\` anywhere, and `-`, `!`, `^`, which mean
+# something only inside a bracket, once a `[` precedes them in the word (`patQ`). A POSIX class's `:` `=` `.` after
+# `[` is refused by the goodnight guard's matcher whether quoted or not; braces are K11's. A boolean, never
+# positions, set only when true. shell-commands.js reads a globBare word that is also globQuoted (mixed
 # quoting: `item'*'?`) as unknown without the goodnight guard's `,g` reading (PATHNAME EXPANSION there).
 out = once(out, "  let globBare = false;\n", "  let globBare = false;\n  let globQuoted = false;\n", 'k16-decl')
+out = once(out, "  const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };\n",
+           "  const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };\n"
+           "  const patQ = (s) => /[*?[\\]\\\\]/.test(s) || (/[-!^]/.test(s) && (buf.includes('[') || s.includes('[')));\n", 'k16-patq')
 out = once(out, "      if (globBare) tok.globBare = true;\n",
            "      if (globBare) tok.globBare = true;\n      if (globQuoted) tok.globQuoted = true;\n", 'k16-flush')
 out = once(out, "    globBare = false;\n    liveDollar = -1;\n",
            "    globBare = false;\n    globQuoted = false;\n    liveDollar = -1;\n", 'k16-reset')
 out = once(out, "            if (/[{},]/.test(decoded)) braceQuoted = true;\n",
-           "            if (/[{},]/.test(decoded)) braceQuoted = true;\n            if (/[*?[\\]]/.test(decoded)) globQuoted = true;\n", 'k16-ansic')
+           "            if (/[{},]/.test(decoded)) braceQuoted = true;\n            if (patQ(decoded)) globQuoted = true;\n", 'k16-ansic')
 out = once(out, "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n",
-           "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n      if (/[*?[\\]]/.test(str.slice(i + 1, end))) globQuoted = true;\n", 'k16-single')
+           "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n      if (patQ(str.slice(i + 1, end))) globQuoted = true;\n", 'k16-single')
 out = once(out, "          else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;\n",
            "          else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;\n"
-           "          if (/[*?[\\]]/.test(rest)) globQuoted = true;\n", 'k16-double')
+           "          if (patQ(rest)) globQuoted = true;\n", 'k16-double')
 out = once(out, "      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;\n",
            "      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;\n"
-           "      if (str[i + 1] === '*' || str[i + 1] === '?' || str[i + 1] === '[' || str[i + 1] === ']') globQuoted = true;\n", 'k16-escape')
+           "      if (i + 1 < str.length && patQ(str[i + 1])) globQuoted = true;\n", 'k16-escape')
+out = once(out, "          if (el.text !== '') { const from = buf.length; buf += el.text; frag(from, 'S'); if (el.text === '$') dollarLen = buf.length; }\n",
+           "          if (patQ(el.text)) globQuoted = true;\n"
+           "          if (el.text !== '') { const from = buf.length; buf += el.text; frag(from, 'S'); if (el.text === '$') dollarLen = buf.length; }\n", 'k16-dq-escape')
 
 # L: the tokenizer moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny re-evaluator and the
 # git destructive guard (dhx/lib/shell-commands.js): GSD #5255's dollar-quoting section (its readers and
