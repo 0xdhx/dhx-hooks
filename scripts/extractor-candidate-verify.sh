@@ -35,10 +35,14 @@
 #   3 corpus   scripts/deny-reeval-corpus-diff.js base lib vs cand lib under --settings (default: the live
 #              user settings); a watchdog hit is a FAILURE. Then the cost on the candidate's slowest
 #              call: evaluate() timed inside a fresh process (cold; node startup excluded), median of 5.
-#   4 replays  Calls whose extraction differs (--scoped for the git guard, the library default for the
-#              scope guard and gh-issue-write) replayed through each hook, base tree vs cand tree, each in
-#              its recorded cwd. Every rc / permissionDecision move is printed. A replay is REPORTED only
-#              when its plant (--plants, one or more per hook) moves through the same driver; a missing or
+#   4 replays  Every corpus call whose CLI stream differs, base lib vs cand lib, compared byte for byte
+#              (scripts/extractor-stream-split.js, run from this script's own repo, no pre-scan): the exact
+#              --scoped bytes (`cliScoped`: SCOPED_OPTIONS through encodeScoped with overflow, budget, joins and
+#              cdpath) for the git guard, the whole --json object (`cliJson`: the ten-field pick plus opaque,
+#              joins, cdpath) for the scope guard and gh-issue-write; a lib older than those exports is read
+#              through the CLI's inline form of 2026-11-24. Each such call is replayed through its hooks, base
+#              tree vs cand tree, each in its recorded cwd. Every rc / permissionDecision move is printed.
+#              A replay is REPORTED only when its plant (--plants, one or more per hook) moves through the same driver; a missing or
 #              unmoved plant marks that replay UNVERIFIED, a FAILURE (a replay that cannot move proves
 #              nothing). A plant is SEMANTIC (base tree vs cand tree: the change itself moves it) unless it
 #              carries "via": "no-extractor", a WIRING plant: cand tree vs the cand tree with
@@ -286,18 +290,7 @@ echo "   cost: $COST"
 
 # ── 4. stream replays ──────────────────────────────────────────────────────────────────────────────────
 echo "== 4. stream replays"
-node -e '
-const fs=require("fs"),readline=require("readline");const [S,corpus]=process.argv.slice(1);
-const A=require(S+"/base/dhx/lib/shell-commands.js"),B=require(S+"/cand/dhx/lib/shell-commands.js");
-const O={fillTopLevel:true,homeKnown:true,revParse:true,judgeHead:true};
-const pick=(r)=>JSON.stringify(r.commands.map(({words,via,scope,alt,unresolvedAt,subst,unknown})=>({words,via,scope,alt,unresolvedAt,subst,unknown})));
-const sc=[],js=[];let n=0,k=0;
-readline.createInterface({input:fs.createReadStream(corpus)}).on("line",(l)=>{let o;try{o=JSON.parse(l)}catch{return}if(typeof o.c!=="string")return;n++;
- if(!/[$`{~*?\[\\]/.test(o.c))return;k++;const line=JSON.stringify({c:o.c,cwd:o.cwd});
- if(JSON.stringify(A.extractCommands(o.c,O).commands)!==JSON.stringify(B.extractCommands(o.c,O).commands))sc.push(line);
- if(pick(A.extractCommands(o.c))!==pick(B.extractCommands(o.c)))js.push(line);
-}).on("close",()=>{fs.writeFileSync(S+"/scoped.jsonl",sc.join("\n")+(sc.length?"\n":""));fs.writeFileSync(S+"/json.jsonl",js.join("\n")+(js.length?"\n":""));
- console.log("   corpus "+n+" calls; "+k+" scanned (hold an expansion character); --scoped differs on "+sc.length+", --json on "+js.length);});' "$S" "$CORPUS" \
+node "$H/scripts/extractor-stream-split.js" "$S/base/dhx/lib" "$S/cand/dhx/lib" "$CORPUS" "$S" ${JOBS:+"$JOBS"} \
   || FAIL+=("replays: the stream split crashed")
 declare -A RPN RPM PLANT
 for hook in guard scope gh; do
