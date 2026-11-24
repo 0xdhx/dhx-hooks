@@ -35,13 +35,27 @@
 #   3 corpus   scripts/deny-reeval-corpus-diff.js base lib vs cand lib under --settings (default: the live
 #              user settings); a watchdog hit is a FAILURE. Then the cost on the candidate's slowest
 #              call: evaluate() timed inside a fresh process (cold; node startup excluded), median of 5.
-#   4 replays  Every corpus call whose CLI stream differs, base lib vs cand lib, compared byte for byte
+#   4 replays  Every corpus call whose stream differs, base lib vs cand lib, compared byte for byte
 #              (scripts/extractor-stream-split.js, run from this script's own repo, no pre-scan): the exact
 #              --scoped bytes (`cliScoped`: SCOPED_OPTIONS through encodeScoped with overflow, budget, joins and
-#              cdpath) for the git guard, the whole --json object (`cliJson`: the ten-field pick plus opaque,
-#              joins, cdpath) for the scope guard and gh-issue-write; a lib older than those exports is read
-#              through the CLI's inline form of 2026-11-24. Each such call is replayed through its hooks, base
-#              tree vs cand tree, each in its recorded cwd. Every rc / permissionDecision move is printed.
+#              cdpath) for the git guard and the goodnight scope guard, the whole --json object (`cliJson`: the
+#              ten-field pick plus opaque, joins, cdpath) for the scope guard and gh-issue-write, and the whole
+#              in-process extraction under the key-read guard's exported FILLED_OPTIONS for that guard; a lib
+#              older than those exports is read through the CLI's inline form of 2026-11-24, a guard older
+#              than its export through the K13 option set of that date. Each such call is replayed through its
+#              hooks, base tree vs cand tree, each in its recorded cwd. Every rc / permissionDecision move is
+#              printed. The key-read guard runs under --settings (DHX_DENY_SETTINGS; no managed dir), since it
+#              runs the deny re-evaluator first. The goodnight scope guard judges only under a live grant, so
+#              its replays run against one built in scratch (a transcript holding a /dhx:goodnight grant line,
+#              a ledger with one scope item, targets `PR #1; branch xv-fixture-only`, so a plant can reach an
+#              allowed push), read by the live
+#              ~/repos/skills/dhx/goodnight/scripts/goodnight_grant.py (DHX_GOODNIGHT_GRANT_PY overrides; a
+#              missing one is a FAILURE). NOT REPLAYED: the blocked-fetch gate (dhx/dhx-blocked-fetch-gate.js,
+#              `fetchTargets`: { fillTopLevel, oneReading }). It is a Stop / SubagentStop advisory that blocks
+#              a stop at most once per human turn and never refuses a tool call; its verdict turns on a
+#              fetch's OUTPUT (a 401/403/429/503 in a status position), which the corpus does not carry, so a
+#              replay would judge an invented result, not the call; and the gate reads stdin at load, so its
+#              option set cannot be read by require. Its probe (probe-blocked-fetch-gate.js) is the check.
 #              A replay is REPORTED only when its plant (--plants, one or more per hook) moves through the same driver; a missing or
 #              unmoved plant marks that replay UNVERIFIED, a FAILURE (a replay that cannot move proves
 #              nothing). A plant is SEMANTIC (base tree vs cand tree: the change itself moves it) unless it
@@ -52,13 +66,24 @@
 #              `rm -rf src` or `gh issue create` is judged the same without the lib (2026-11-23, three such
 #              plants left a run UNVERIFIED). Ones that move: guard `bash -c 'git reset --hard'`, scope
 #              `bash -c 'rm -rf src'`, gh a REST GET beside a read-only `gh api graphql … -F owner=…` (the
-#              whole-command fallback credits the -F to the GET and denies; the extractor reads each call).
-#   5 determinism  Every differing call extracted twice under both option sets (the cand lib's
-#              SCOPED_OPTIONS, else the CLI's of 2026-11-24, and the default): unstable outputs or a
-#              head-splice marker (__dhx_rest_) in any output is a FAILURE.
+#              whole-command fallback credits the -F to the GET and denies; the extractor reads each call),
+#              goodnight any call it reaches (`git status`: without the extractor it denies under the grant).
+#              A semantic goodnight plant needs a move in the decision, not the reason: both trees deny an
+#              uncovered target, so aim at the recorded one (2026-11-24, base 8594ff5e vs 08ef1f19:
+#              `X=xv-fixture-only; git push origin ${X:-"}"}` is denied by base, ref `xv-fixture-only"}`, and
+#              allowed by the candidate).
+#              The key-read guard has no no-extractor path: it requires the lib at load, so without it every
+#              call fails (rc 1) and a wiring plant moves on anything, proving only that the driver ran the
+#              tree's guard. Give it a SEMANTIC plant: a filled value the change reads differently
+#              (`cat ${x:-<secret>}`-shaped, the guard's FILLED VALUES header), or, on a base whose guard
+#              predates K13, a call the change moves through the deny re-evaluator under --settings.
+#   5 determinism  Every differing call extracted twice under each option set (the cand lib's
+#              SCOPED_OPTIONS, else the CLI's of 2026-11-24; the cand tree's key-read guard's FILLED_OPTIONS,
+#              else K13's of that date; and the default): unstable outputs or a head-splice marker
+#              (__dhx_rest_) in any output is a FAILURE.
 #
 # SHAPE / PLANT FORMAT. JSONL, one object per line: {"cwd": <dir>, "c": <command>} (plants add
-# "hook": "guard"|"scope"|"gh", optionally "via": "no-extractor"; shapes may add "bash": <its real-bash outcome>,
+# "hook": "guard"|"scope"|"gh"|"keyread"|"goodnight", optionally "via": "no-extractor"; shapes may add "bash": <its real-bash outcome>,
 # printed beside every move, and "expect": "guard-block"). In cwd and c, a leading `~` and these tokens are substituted:
 #   @SHARED@ a declared shared primary ({"shared_primary": true}), @SOLO@ a plain repo, @LANE@ a worktree
 #   of @SHARED@, @NOREPO@ a plain dir — built like tests/probes/probe-git-destructive-guard.sh's fixture —
@@ -68,7 +93,8 @@
 #
 # OUTPUT. Each check's detail, then one `== summary` block; logs stay in the scratch dir (printed). Exit 0
 # all checks pass, 1 any FAILURE, 2 usage / setup. Read-only for the repo; hooks only inspect, and the
-# replay payloads carry no session_id, so gh-issue-write's audit branch is unreachable.
+# replay payloads carry no session_id (the goodnight scope guard's carry the scratch grant's; that guard only reads its
+# ledger), so gh-issue-write's audit branch is unreachable.
 #
 # The corpus is raw session command text: generate it into scratch, never commit it
 # (python3 -I scripts/bash-call-corpus.py --days 60 --out <scratch>/corpus.jsonl).
@@ -155,11 +181,20 @@ hookpath() {
     guard) echo "$S/$1/dhx/dhx-git-destructive-guard.sh" ;;
     scope) echo "$S/$1/dhx/dhx-bash-scope-guard.sh" ;;
     gh) echo "$S/$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" ;;
+    keyread) echo "$S/$1/dhx/dhx-key-read-guard.js" ;;
+    goodnight) echo "$S/$1/dhx/dhx-goodnight-scope-guard.sh" ;;
   esac
 }
 verdict() {
-  local out rc d
-  out=$( cd "$3" && env -u DHX_SHELL_COMMANDS_CLI timeout 30 bash "$(hookpath "$1" "$2")" < "$4" 2>&1 ); rc=$?
+  local out rc d h
+  h=$(hookpath "$1" "$2")
+  case "$2" in
+    keyread) out=$( cd "$3" && env -u DHX_SHELL_COMMANDS_CLI DHX_DENY_SETTINGS="$SETTINGS" DHX_DENY_MANAGED_DIR=/nonexistent/x \
+                 timeout 30 node "$h" < "$4" 2>&1 ); rc=$? ;;
+    goodnight) out=$( cd "$3" && env -u DHX_SHELL_COMMANDS_CLI GOODNIGHT_LEDGER="$GN_LEDGER" DHX_GOODNIGHT_GRANT_PY="$GG" \
+                 timeout 30 bash "$h" < "$4" 2>&1 ); rc=$? ;;
+    *) out=$( cd "$3" && env -u DHX_SHELL_COMMANDS_CLI timeout 30 bash "$h" < "$4" 2>&1 ); rc=$? ;;
+  esac
   d=$(command grep -o '"permissionDecision": *"[a-z]*"' <<<"$out" | head -1 | command grep -o '"[a-z]*"$')
   printf '%s%s' "$rc" "$d"
 }
@@ -172,7 +207,12 @@ replay() {
     [[ -n "$line" ]] || continue
     RP_N=$((RP_N + 1))
     cwd=$(jq -r .cwd <<<"$line"); [[ -d "$cwd" ]] || cwd=/tmp
-    jq -c '{tool_name:"Bash",cwd:.cwd,tool_input:{command:.c}}' <<<"$line" > "$S/rp.json"
+    if [[ $hook == goodnight ]]; then   # the grant is read from the payload's session and transcript
+      jq -c --arg tp "$GN_TP" --arg sid "$GN_SID" '{session_id:$sid,transcript_path:$tp,cwd:.cwd,hook_event_name:"PreToolUse",
+        tool_name:"Bash",tool_input:{command:.c},tool_use_id:"toolu_replay"}' <<<"$line" > "$S/rp.json"
+    else
+      jq -c '{tool_name:"Bash",cwd:.cwd,tool_input:{command:.c}}' <<<"$line" > "$S/rp.json"
+    fi
     a=$(verdict "$ta" "$hook" "$cwd" "$S/rp.json"); b=$(verdict "$tb" "$hook" "$cwd" "$S/rp.json")
     if [[ "$a" != "$b" ]]; then
       RP_MOVED=$((RP_MOVED + 1))
@@ -293,9 +333,35 @@ echo "   cost: $COST"
 echo "== 4. stream replays"
 node "$H/scripts/extractor-stream-split.js" "$S/base/dhx/lib" "$S/cand/dhx/lib" "$CORPUS" "$S" ${JOBS:+"$JOBS"} \
   || FAIL+=("replays: the stream split crashed")
+# The goodnight scope guard's live grant, in scratch: a transcript whose grant line the live grant reader
+# reads as active, and a ledger holding one scope item for it.
+GG=${DHX_GOODNIGHT_GRANT_PY:-$HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py}
+GN_SID=xv-goodnight-replay GN_TP="$S/gn/$GN_SID.jsonl" GN_LEDGER="$S/gn/ledger.jsonl" GN_OK=0
+if [[ -f "$GG" ]] && mkdir -p "$S/gn" && python3 -I -B - "$GG" "$GN_SID" "$F/solo" "$GN_TP" "$GN_LEDGER" > "$S/gn/build.log" 2>&1 <<'PY'
+import importlib.util, json, sys
+gg_path, sid, cwd, tp, ledger = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("goodnight_grant", gg_path)
+gg = importlib.util.module_from_spec(spec); spec.loader.exec_module(gg)
+gn = "<command-message>dhx:goodnight</command-message>\n<command-name>/dhx:goodnight</command-name>\n<command-args></command-args>"
+user = lambda ts, uuid, content: {"type": "user", "origin": {"kind": "human"}, "timestamp": ts, "uuid": uuid, "cwd": cwd,
+                                  "message": {"role": "user", "content": content}}
+open(tp, "w").write(json.dumps(user("2026-11-24T00:00:00Z", "u-0", "battery replay fixture")) + "\n"
+                    + json.dumps(user("2026-11-24T00:05:00Z", "u-grant", gn)) + "\n")
+st = gg.read_grant(tp)
+assert st["grant"] and not st["ended"] and not st["bad"] and not st["unknown"], "grant not live: %r" % (st,)
+open(ledger, "w").write(json.dumps({"event": "scope", "invocation": gg.invocation_id(sid, st["grant"]), "session": sid,
+    "kind": "item", "work": "battery replay fixture", "evidence": "battery replay fixture", "source": "typed 00:00",
+    "targets": "PR #1; branch xv-fixture-only", "limits": "", "quote": "battery replay fixture"}) + "\n")
+PY
+then GN_OK=1; fi
 declare -A RPN RPM PLANT
-for hook in guard scope gh; do
-  stream=$S/json.jsonl; [[ $hook == guard ]] && stream=$S/scoped.jsonl
+for hook in guard scope gh keyread goodnight; do
+  case $hook in guard|goodnight) stream=$S/scoped.jsonl ;; keyread) stream=$S/filled.jsonl ;; *) stream=$S/json.jsonl ;; esac
+  if [[ $hook == goodnight && $GN_OK != 1 ]]; then
+    RPN[$hook]=0; RPM[$hook]=0; PLANT[$hook]="none (no live grant fixture: $GG; $S/gn/build.log)"
+    echo "   $hook: NOT REPLAYED; plant ${PLANT[$hook]}"
+    FAIL+=("replays: $hook replay UNVERIFIED — plant ${PLANT[$hook]}"); continue
+  fi
   replay "$hook" "$stream" "$hook"; RPN[$hook]=$RP_N; RPM[$hook]=$RP_MOVED
   PLANT[$hook]="none"
   if [[ -n "$PLANTS" ]]; then
@@ -321,9 +387,9 @@ done
 echo "== 5. determinism"
 DET=$(node -e '
 const fs=require("fs");const [S,H]=process.argv.slice(1);const sc=require(S+"/cand/dhx/lib/shell-commands.js");
-const O=require(H+"/scripts/extractor-stream-split.js").streams(sc).scopedOptions;let u=0,leak=0,n=0;
-for(const f of ["scoped.jsonl","json.jsonl"])for(const l of fs.readFileSync(S+"/"+f,"utf8").split("\n").filter(Boolean)){const c=JSON.parse(l).c;n++;
- for(const o of [{...O},undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
+const X=require(H+"/scripts/extractor-stream-split.js");const O=X.streams(sc).scopedOptions,FO=X.filledOptionsOf(S+"/cand/dhx/lib").options;let u=0,leak=0,n=0;
+for(const f of ["scoped.jsonl","json.jsonl","filled.jsonl"])for(const l of fs.readFileSync(S+"/"+f,"utf8").split("\n").filter(Boolean)){const c=JSON.parse(l).c;n++;
+ for(const o of [{...O},{...FO},undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
 console.log(n+" "+u+" "+leak);' "$S" "$H") || DET="? ? ?"
 read -r DET_N DET_U DET_L <<<"$DET"
 echo "   checked $DET_N calls; unstable $DET_U; marker leaks $DET_L"
@@ -335,6 +401,7 @@ echo "   shapes       $N_SHAPES · guard less strict $G_WORSE, newly blocks $G_F
 echo "   corpus       $(command grep -E -m1 '^[0-9]+ calls$' "$S/corpus-diff.txt") · moves: $(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const m=t.match(/^\{\}$|^\{[\s\S]*?^\}/m);if(!m){console.log("?");process.exit()}const o=JSON.parse(m[0]);const k=Object.keys(o);console.log(k.length?k.map(x=>x+" ×"+o[x].n).join("; "):"none")' "$S/corpus-diff.txt" 2>/dev/null || echo '?')"
 echo "   cost         $COST"
 echo "   replays      guard ${RPM[guard]}/${RPN[guard]} (plant ${PLANT[guard]}) · scope ${RPM[scope]}/${RPN[scope]} (plant ${PLANT[scope]}) · gh ${RPM[gh]}/${RPN[gh]} (plant ${PLANT[gh]})"
+echo "                key-read ${RPM[keyread]}/${RPN[keyread]} (plant ${PLANT[keyread]}) · goodnight ${RPM[goodnight]}/${RPN[goodnight]} (plant ${PLANT[goodnight]}) · blocked-fetch gate not replayed (header)"
 echo "   determinism  $DET_N calls · unstable $DET_U · leaks $DET_L"
 echo "   logs         $S"
 if (( ${#FAIL[@]} )); then
