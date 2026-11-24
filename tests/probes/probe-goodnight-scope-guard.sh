@@ -484,6 +484,25 @@ hook "$TPR" "$GP" "$LED" "git -C $WT update-ref -d refs/heads/peer/old[2]"
 expect_deny "GW18 update-ref pattern matching a file: filled in at run time" "ref is filled in at run time"
 hook "$TP" "$GP" "$LED" "$P comment 594[^x] -b x"
 expect_deny "GW19 bash's [^...] negation matches like [!...] (5943 matches 594[^x])" "selector is filled in at run time"
+# GW20-GW26: every site, judge_delete included, matches through the one bash-bracket matcher (bash_glob; close-review
+# round 2 of that brief). Ground truth: reports/2026-11-24-extractor-pathname-expansion-evidence/gt-bracket.out.
+# Control: GW20 and GW21 fail on cc67f17d's guard, whose delete branch used Python's glob.glob.
+GO="$R/gw-out2"; GI="$WT/gw-build2"
+mkdir -p "$GO" "$GI" && : > "$GO/sample3" && : > "$GO/x-y" && : > "$GI/sample3" || perr "mkdir gw-out2"
+hook "$TP" "$WT" "$LED" "rm -f $GO/sample[^x]"
+expect_deny "GW20 rm of bash's [^x] beside sample3 outside the worktree is judged by the name it matches" "$GO/sample3"
+hook "$TP" "$WT" "$LED" "rm -f $GO/sample[[:digit:]]"
+expect_deny "GW21 rm of a POSIX class pattern is refused, not half-modelled" "does not read"
+hook "$TP" "$WT" "$LED" "rm -f $GI/sample[^x]"
+expect_allow "GW22 the same pattern inside the worktree: its match is inside, allowed"
+hook "$TP" "$WT" "$LED" "rm -f $GO/sample[x]"
+expect_allow "GW23 a bracket matching nothing is the literal word, which names nothing there"
+hook "$TP" "$WT" "$LED" "rm -f $GO/x[a-]y"
+expect_deny "GW24 a trailing - in a bracket is literal (x[a-]y matches x-y)" "$GO/x-y"
+hook "$TP" "$GP" "$LED" "$P comment 594[[:digit:]] -b x"
+expect_deny "GW25 a POSIX class in a selector pattern is unknown" "selector is filled in at run time"
+hook "$TP" "$GA" "$LED" "$P comment 594[[:digit:]] -b x"
+expect_deny "GW26 ... even where nothing could match (refused, not modelled)" "selector is filled in at run time"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

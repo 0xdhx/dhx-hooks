@@ -185,23 +185,114 @@ def parse_field(field):
     return "cmd", (scope, unknown - globs, hints, globs)
 
 
-def glob_matches(w, cwd):
-    """PATHNAME EXPANSION: whether bash, run in cwd, would replace the pattern word w by the names it
-    matches. True (the word is then unknown) when the directory is unknown or the pattern holds a
-    bracket form Python's glob reads differently from bash's (`[[:class:]]`, `[=c=]`, `[.c.]`);
-    bash's `[^…]` negation is Python's `[!…]`. No match: bash passes w as written."""
-    if cwd is None or re.search(r"\[\[[:=.]", w):
-        return True
+class PatternUnknown(Exception):
+    """A bash pattern holding a bracket form this guard does not model."""
+
+
+def _bracket(p, i):
+    """p[i] is `[`: the regex of bash's bracket expression there and the index after it, or None when
+    no `]` closes it (bash then reads the `[` literally). `!` or `^` first negates; a `]` first is
+    literal; `a-z` is a range (code-point order, bash's globasciiranges default); a backslash quotes
+    the next character. A POSIX class `[:x:]`, equivalence class `[=x=]` or collating symbol `[.x.]`,
+    and a reversed range, raise PatternUnknown: they are refused, never half-modelled."""
+    j, neg, items, first = i + 1, False, [], True
+    if j < len(p) and p[j] in "!^":
+        neg, j = True, j + 1
+    while j < len(p):
+        c = p[j]
+        if c == "]" and not first:
+            body = "".join(items)
+            return ("[^%s]" % body if neg else "[%s]" % body), j + 1
+        first = False
+        if c == "[" and j + 1 < len(p) and p[j + 1] in ":=.":
+            raise PatternUnknown("a %r bracket form" % ("[" + p[j + 1]))
+        if c == "\\" and j + 1 < len(p):
+            c, j = p[j + 1], j + 2
+        else:
+            j += 1
+        if j + 1 < len(p) and p[j] == "-" and p[j + 1] != "]":
+            hi, k = p[j + 1], j + 2
+            if hi == "\\" and k < len(p):
+                hi, k = p[k], k + 1
+            elif hi == "[" and k < len(p) and p[k] in ":=.":
+                raise PatternUnknown("a %r bracket form" % ("[" + p[k]))
+            if ord(hi) < ord(c):
+                raise PatternUnknown("a reversed range %s-%s" % (c, hi))
+            items.append(re.escape(c) + "-" + re.escape(hi))
+            j = k
+            continue
+        items.append(re.escape(c))
+    return None
+
+
+def _component_re(p):
+    """One path component of a bash pattern as an anchored regex: `*`, `?`, brackets, `\\x`."""
+    out, i = [], 0
+    while i < len(p):
+        c = p[i]
+        if c == "*":
+            out.append(".*")
+        elif c == "?":
+            out.append(".")
+        elif c == "[":
+            b = _bracket(p, i)
+            if b:
+                out.append(b[0])
+                i = b[1]
+                continue
+            out.append(re.escape(c))
+        elif c == "\\" and i + 1 < len(p):
+            out.append(re.escape(p[i + 1]))
+            i += 2
+            continue
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("(?s)" + "".join(out) + r"\Z")
+
+
+def bash_glob(w, cwd):
+    """PATHNAME EXPANSION, the one matcher every site uses: the absolute names bash, run in cwd, puts in
+    place of the pattern word w (bash defaults: no dotglob, nullglob, failglob, nocaseglob or extglob;
+    `.` and `..` skipped), sorted; [] when none matches (bash then passes w as written); None when w is
+    relative and cwd unknown. Raises PatternUnknown for a bracket form it does not model."""
     if w == "~" or w.startswith("~/"):
-        r = glob.escape(HOME) + w[1:]
+        prefix, rest = HOME, w[2:]
     elif w.startswith("/"):
-        r = w
+        prefix, rest = "/", w[1:]
+    elif cwd is None:
+        return None
     else:
-        r = os.path.join(glob.escape(cwd), w)
+        prefix, rest = cwd, w
+    paths = [prefix]
+    for comp in rest.split("/"):
+        if not comp:
+            continue
+        if not any(ch in comp for ch in "*?["):
+            paths = [os.path.join(d, comp) for d in paths]
+            continue
+        rx, dot = _component_re(comp), comp.startswith((".", "\\."))
+        nxt = []
+        for d in paths:
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            nxt += [os.path.join(d, n) for n in names if (dot or not n.startswith(".")) and rx.match(n)]
+        paths = nxt
+        if not paths:
+            return []
+    return [q for q in paths if os.path.lexists(q) and (not w.endswith("/") or os.path.isdir(q))]
+
+
+def glob_matches(w, cwd):
+    """Whether bash would replace the pattern word w by names it matches (bash_glob). True (the word is
+    then unknown) when it does, when the directory is unknown, or when the pattern is not modelled."""
     try:
-        return bool(glob.glob(r.replace("[^", "[!")))
-    except (OSError, ValueError, re.error):
+        r = bash_glob(w, cwd)
+    except PatternUnknown:
         return True
+    return r is None or bool(r)
 
 
 def git_out(d, *args):
@@ -873,7 +964,13 @@ def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
         if r is None:
             out.append(Finding(step, unknown="relative path %r after a directory change the guard cannot follow" % a))
             continue
-        hits = (glob.glob(r) or [r]) if any(ch in r for ch in "*?[") else [r]  # no match: bash passes it literally
+        hits = [r]
+        if any(ch in a for ch in "*?["):
+            try:
+                hits = bash_glob(a, cwd) or [r]  # no match: bash passes it literally
+            except PatternUnknown as e:
+                out.append(Finding(step, unknown="the pattern %r uses %s, which the guard does not read" % (a, e)))
+                continue
         for h in hits:
             q = effective(h)
             if not os.path.lexists(q):
