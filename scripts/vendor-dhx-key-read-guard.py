@@ -891,7 +891,7 @@ function reasonFor(code, tool, target) {
       'Validate with `config --quiet`, inspect structure with `config --no-interpolate`, or list ' +
       'with --services / --images / --volumes / --profiles.';
   }
-  if (code === 'secret-read') {
+  if (code === 'configured-secret') {
     return `Key read guard: ${tool} would read '${target}', a configured secret file (a name or ` +
       'path listed under secret_dirs / secret_files in config/key-read-guard.json, e.g. a ' +
       'file-mounted Compose secret, or /run/secrets inside a container). Secret values must not ' +
@@ -905,7 +905,7 @@ function reasonFor(code, tool, target) {
 }
 
 function emitBlock(code, tool, target) {
-  deny(reasonFor(code === 'key-read' && secretHit ? 'secret-read' : code, tool, target));
+  deny(reasonFor(code === 'key-read' && secretHit ? 'configured-secret' : code, tool, target));
 }
 """
 
@@ -1479,12 +1479,12 @@ out = once(out, """module.exports = {
 # J: renames
 out = out.replace('findSecretRead', 'findKeyRead').replace('namesSecret', 'namesKey').replace("'secret-read'", "'key-read'")
 out = out.replace("// Returns null (allowed), 'key-read', or 'glob-too-complex'.", "// Returns null (allowed), 'key-read', or 'glob-too-complex'.")
-# The rename above also reaches EMISSION's own 'secret-read' (the configured-secret reason), which made every key
-# read give the configured-secret reason; put that code back (found 2026-11-22: the reason text is not probed).
-out = once(out, "  if (code === 'key-read') {\n    return `Key read guard: ${tool} would read '${target}', a configured secret file",
-           "  if (code === 'secret-read') {\n    return `Key read guard: ${tool} would read '${target}', a configured secret file", 'secret-reason-code')
-out = once(out, "deny(reasonFor(code === 'key-read' && secretHit ? 'key-read' : code, tool, target));",
-           "deny(reasonFor(code === 'key-read' && secretHit ? 'secret-read' : code, tool, target));", 'secret-reason-emit')
+# EMISSION's own code is 'configured-secret', a name this rename cannot reach: until 2026-11-23 it was
+# 'secret-read', which the global replace above renamed to 'key-read', so every key read gave the
+# configured-secret reason (brief 2026-10-27-vendor-script-global-rename-makes-every-ssh-key-deny-say-con).
+# After the rename no GSD 'secret-read' token may survive, and both dhx codes must.
+assert out.count("'secret-read'") == 0, "J: a 'secret-read' token survived the rename"
+assert out.count("'configured-secret'") == 2, f"J: expected the 2 dhx 'configured-secret' codes, found {out.count(chr(39) + 'configured-secret' + chr(39))}"
 
 # leftovers that must not survive
 for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'finalExtension(', 'globAltSelectsSecret',

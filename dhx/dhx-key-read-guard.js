@@ -2129,7 +2129,7 @@ function reasonFor(code, tool, target) {
       'Validate with `config --quiet`, inspect structure with `config --no-interpolate`, or list ' +
       'with --services / --images / --volumes / --profiles.';
   }
-  if (code === 'secret-read') {
+  if (code === 'configured-secret') {
     return `Key read guard: ${tool} would read '${target}', a configured secret file (a name or ` +
       'path listed under secret_dirs / secret_files in config/key-read-guard.json, e.g. a ' +
       'file-mounted Compose secret, or /run/secrets inside a container). Secret values must not ' +
@@ -2143,7 +2143,7 @@ function reasonFor(code, tool, target) {
 }
 
 function emitBlock(code, tool, target) {
-  deny(reasonFor(code === 'key-read' && secretHit ? 'secret-read' : code, tool, target));
+  deny(reasonFor(code === 'key-read' && secretHit ? 'configured-secret' : code, tool, target));
 }
 
 // Strips a `module:` prefix so Kimi's `kimi_cli.tools.file:Grep` (not in the
