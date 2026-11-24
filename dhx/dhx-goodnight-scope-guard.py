@@ -189,6 +189,14 @@ class PatternUnknown(Exception):
     """A bash pattern holding a bracket form this guard does not model."""
 
 
+# Set by judge() when the command itself may change how bash expands a pattern (`shopt`, `set -f`,
+# `set -o noglob`, GLOBIGNORE): bash_glob then models nothing. The Bash tool's shell runs with bash's
+# defaults (dotglob, extglob, failglob, nocaseglob, nullglob, globstar off; globasciiranges and
+# globskipdots on), the only state bash_glob models.
+GLOB_STATE = {"changed": False}
+GLOB_STATE_RE = re.compile(r"\bshopt\b|\bset\s+[-+][A-Za-z]*f|\bset\s+[-+]o\s+noglob\b|\bGLOBIGNORE\b")
+
+
 def _bracket(p, i):
     """p[i] is `[`: the regex of bash's bracket expression there and the index after it, or None when
     no `]` closes it (bash then reads the `[` literally). `!` or `^` first negates; a `]` first is
@@ -255,7 +263,10 @@ def bash_glob(w, cwd):
     """PATHNAME EXPANSION, the one matcher every site uses: the absolute names bash, run in cwd, puts in
     place of the pattern word w (bash defaults: no dotglob, nullglob, failglob, nocaseglob or extglob;
     `.` and `..` skipped), sorted; [] when none matches (bash then passes w as written); None when w is
-    relative and cwd unknown. Raises PatternUnknown for a bracket form it does not model."""
+    relative and cwd unknown. Raises PatternUnknown for a bracket form it does not model, and for any
+    pattern in a command that may change bash's pathname-expansion options (GLOB_STATE)."""
+    if GLOB_STATE["changed"]:
+        raise PatternUnknown("pathname expansion under a shell option the command sets")
     if w == "~" or w.startswith("~/"):
         prefix, rest = HOME, w[2:]
     elif w.startswith("/"):
@@ -987,6 +998,7 @@ def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
 
 def judge(payload, inv, grant):
     raw = (payload.get("tool_input") or {}).get("command") or ""
+    GLOB_STATE["changed"] = bool(GLOB_STATE_RE.search(raw))
     base = payload.get("cwd") or grant.get("cwd") or None
     worktree = git_out(grant.get("cwd") or base or "/", "rev-parse", "--show-toplevel")
     worktree = os.path.realpath(worktree) if worktree else None

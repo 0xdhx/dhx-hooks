@@ -503,6 +503,15 @@ hook "$TP" "$GP" "$LED" "$P comment 594[[:digit:]] -b x"
 expect_deny "GW25 a POSIX class in a selector pattern is unknown" "selector is filled in at run time"
 hook "$TP" "$GA" "$LED" "$P comment 594[[:digit:]] -b x"
 expect_deny "GW26 ... even where nothing could match (refused, not modelled)" "selector is filled in at run time"
+# GW27-GW29: bash_glob models bash's default options only (the Bash tool's shell); a command that may change them
+# refuses its patterns. Control: GW28 and GW29 are allowed on the guard before GLOB_STATE.
+mkdir -p "$R/gw-dot" && : > "$R/gw-dot/.secret" || perr "mkdir gw-dot"
+hook "$TP" "$WT" "$LED" "rm -rf $R/gw-dot/*"
+expect_allow "GW27 under bash's defaults * skips a dotfile: nothing matches, the literal path names nothing"
+hook "$TP" "$WT" "$LED" "shopt -s dotglob; rm -rf $R/gw-dot/*"
+expect_deny "GW28 shopt -s dotglob makes * match .secret outside the worktree: refused" "shell option"
+hook "$TP" "$WT" "$LED" "GLOBIGNORE=x; rm -rf $R/gw-dot/*"
+expect_deny "GW29 GLOBIGNORE also turns dotglob on: refused" "shell option"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link
