@@ -53,7 +53,8 @@
 #              plants left a run UNVERIFIED). Ones that move: guard `bash -c 'git reset --hard'`, scope
 #              `bash -c 'rm -rf src'`, gh a REST GET beside a read-only `gh api graphql … -F owner=…` (the
 #              whole-command fallback credits the -F to the GET and denies; the extractor reads each call).
-#   5 determinism  Every differing call extracted twice under both option sets: unstable outputs or a
+#   5 determinism  Every differing call extracted twice under both option sets (the cand lib's
+#              SCOPED_OPTIONS, else the CLI's of 2026-11-24, and the default): unstable outputs or a
 #              head-splice marker (__dhx_rest_) in any output is a FAILURE.
 #
 # SHAPE / PLANT FORMAT. JSONL, one object per line: {"cwd": <dir>, "c": <command>} (plants add
@@ -319,11 +320,11 @@ done
 # ── 5. determinism ─────────────────────────────────────────────────────────────────────────────────────
 echo "== 5. determinism"
 DET=$(node -e '
-const fs=require("fs");const S=process.argv[1];const sc=require(S+"/cand/dhx/lib/shell-commands.js");
-const O={fillTopLevel:true,homeKnown:true,revParse:true,judgeHead:true};let u=0,leak=0,n=0;
+const fs=require("fs");const [S,H]=process.argv.slice(1);const sc=require(S+"/cand/dhx/lib/shell-commands.js");
+const O=require(H+"/scripts/extractor-stream-split.js").streams(sc).scopedOptions;let u=0,leak=0,n=0;
 for(const f of ["scoped.jsonl","json.jsonl"])for(const l of fs.readFileSync(S+"/"+f,"utf8").split("\n").filter(Boolean)){const c=JSON.parse(l).c;n++;
- for(const o of [O,undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
-console.log(n+" "+u+" "+leak);' "$S") || DET="? ? ?"
+ for(const o of [{...O},undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
+console.log(n+" "+u+" "+leak);' "$S" "$H") || DET="? ? ?"
 read -r DET_N DET_U DET_L <<<"$DET"
 echo "   checked $DET_N calls; unstable $DET_U; marker leaks $DET_L"
 [[ "$DET_U" == 0 && "$DET_L" == 0 ]] || FAIL+=("determinism: unstable $DET_U, marker leaks $DET_L")
