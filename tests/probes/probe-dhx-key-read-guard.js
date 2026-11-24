@@ -284,6 +284,29 @@ expect('grep -r over the whole secret dir', sbash('grep -r sk- docker/secrets'),
 expect('grep -rn over it from the parent (bare dir name)', sbash('grep -rn x secrets', path.join(repo, 'docker')), 'block', S);
 expect('absent configured dir still protected by path', sbash(`cat ${path.join(tmp, 'absent', 'secrets', 'x')}`), 'block', S);
 expect('standalone secret file', sbash('cat docker/.karakeep-api-key'), 'block', S);
+// Prefilter (2026-11-24, brief 2026-10-27-key-read-guard-secret-prefilter-skips-a-protected-name-with): a
+// wildcard or bracket inside a protected name, or a bare `*` after a cd into the dir, reaches the analyzer.
+// Criterion 1: after `cd docker/secrets`.
+expect('prefilter: cd <secret dir> && cat openai_api_ke?', sbash('cd docker/secrets && cat openai_api_ke?'), 'block', S);
+expect('prefilter: cd <secret dir> && cat openai_api_[j-l]ey', sbash('cd docker/secrets && cat openai_api_[j-l]ey'), 'block', S);
+expect('prefilter: cd <secret dir> && cat *', sbash('cd docker/secrets && cat *'), 'block', S);
+// Criterion 2: from a dir that is not the configured one, the name test decides (no protected word in the text).
+expect('prefilter: cat secrets/openai_api_ke? from repo/other (not the configured dir)', sbash('cat secrets/openai_api_ke?', path.join(repo, 'other')), 'block', S);
+expect('prefilter: cat other/openai_api_ke? (no protected word literally)', sbash('cat other/openai_api_ke?'), 'block', S);
+expect('prefilter: cat openai_api_[j-l]ey (no protected word literally)', sbash('cat openai_api_[j-l]ey'), 'block', S);
+expect('prefilter: cat openai_api_ke? from repo/other (the pattern gate, no cwd ancestry)', sbash('cat openai_api_ke?', path.join(repo, 'other')), 'block', S);
+// The directory tests (K17): the payload cwd and each literal cd target, a pattern path matched component by component.
+expect('prefilter: cat * with the payload cwd inside the secret dir', sbash('cat *', secDir), 'block', S);
+expect('prefilter: cat */* from the secret dir\'s parent (a pattern path into it)', sbash('cat */*', path.join(repo, 'docker')), 'block', S);
+expect('prefilter: cd docker && cat secrets/*', sbash('cd docker && cat secrets/*'), 'block', S);
+expect('prefilter: cat docker/*/openai* (a pattern path; the name alone is not mostly literal)', sbash('cat docker/*/openai*'), 'block', S);
+expect('prefilter: cd docker/secret? && cat * (a pattern cd target selecting the dir)', sbash('cd docker/secret? && cat *'), 'block', S);
+expect('prefilter: base64 < * inside the secret dir (an input redirect)', sbash('base64 < *', secDir), 'block', S);
+expect('prefilter: cd <secret dir> && cat *_key reports the secret dir, not the key class', sbash('cd docker/secrets && cat *_key'), 'block', S);
+expect('prefilter: (cd <secret dir>); cat * (a subshell cd is kept: the stated false deny)', sbash('(cd docker/secrets); cat *'), 'block', S);
+// The key class, same shapes.
+expect('prefilter: cd ~/.ssh && cat i?_rsa', bash('cd ~/.ssh && cat i?_rsa'), 'block', /protected credential/);
+expect('prefilter: cd ~/.ssh && cat *', bash('cd ~/.ssh && cat *'), 'block', /protected credential/);
 expect('input redirect of a secret', sbash('base64 < docker/secrets/meili_config.toml'), 'block', S);
 expect('cp a secret out', sbash('cp docker/secrets/openai_api_key /tmp/x'), 'block', S);
 expect('bash -c body reading a secret', sbash("bash -c 'cat docker/secrets/openai_api_key'"), 'block', S);
@@ -314,6 +337,18 @@ expect('docker run -v <secret dir>:/run/secrets (hands secrets over)', sbash('do
 
 console.log('--- configured secret files: must ALLOW ---');
 expect('ls -la the secret dir', sbash('ls -la docker/secrets'), 'allow');
+expect('prefilter: cd <secret dir> && ls', sbash('cd docker/secrets && ls'), 'allow');
+expect('prefilter: cd <secret dir> && stat -c %a *', sbash('cd docker/secrets && stat -c %a *'), 'allow');
+// GLOB_LITERAL_SHARE (K17): a pattern with no protected word is judged by name anywhere only when mostly literal.
+expect('prefilter: cat *.toml outside a secret dir (selects meili_config.toml, not mostly literal)', sbash('cat *.toml'), 'allow');
+expect('prefilter: cat r* outside a secret dir', sbash('cat r*'), 'allow');
+expect('prefilter: cat .* outside a secret dir', sbash('cat .*'), 'allow');
+expect('prefilter: cat *hub* outside .ssh (selects id_ed25519_github, not mostly literal)', bash('cat *hub*'), 'allow');
+expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
+expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
+expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
+expect('prefilter: cat *; cd <secret dir> (the cd comes after the read)', sbash('cat *; cd docker/secrets'), 'allow');
+expect('prefilter: cd ~/.ssh && cat *.pub', bash('cd ~/.ssh && cat *.pub'), 'allow');
 expect('stat a secret (perm audit)', sbash("stat -c '%a %n' docker/secrets/openai_api_key docker/.karakeep-api-key"), 'allow');
 expect('chmod 600 secrets', sbash('chmod 700 docker/secrets && chmod 600 docker/secrets/*'), 'allow');
 expect('mkdir -p the secret dir', sbash('mkdir -p docker/secrets'), 'allow');
@@ -671,6 +706,13 @@ const KEY_GLOB_CATCH_FALSE = ['    return true; // a pattern the translator cann
 expectMutant('a translator throw on a key glob denies', mutant('keyglob', [THROW_KEY_GLOB]), bash('cat ~/.ssh/zz[a-b]'), 'block');
 expectMutant('a translator throw on a secret glob denies', mutant('secglob', [THROW_SECRET_GLOB]), sbash('cat docker/secrets/zz[a-b]'), 'block', S);
 expectMutant('negative control: the key-glob throw under a catch answering "no" passes', mutant('keyglob-old', [THROW_KEY_GLOB, KEY_GLOB_CATCH_FALSE]), bash('cat ~/.ssh/zz[a-b]'), 'allow');
+// K17 negative controls: each rule is the thing that decides its cell.
+const NO_CD_STEP = ["    if (base === 'cd' || base === 'pushd') stepDirs(operands);\n", ''];
+const SHARE_ZERO = ['const GLOB_LITERAL_SHARE = 0.5;', 'const GLOB_LITERAL_SHARE = 0;'];
+const NO_PATTERN_GATE = ['secretPrefilter(command) || cwdGate(command) || patternGate(command);', 'secretPrefilter(command) || cwdGate(command);'];
+expectMutant('negative control: without the cd step, cd <secret dir> && cat * passes', mutant('no-cd', [NO_CD_STEP]), sbash('cd docker/secrets && cat *'), 'allow');
+expectMutant('negative control: GLOB_LITERAL_SHARE 0 judges cat *.toml by name anywhere', mutant('share0', [SHARE_ZERO]), sbash('cat *.toml'), 'block', S);
+expectMutant('negative control: without the pattern gate, cat openai_api_ke? from repo/other is never parsed', mutant('no-gate', [NO_PATTERN_GATE]), sbash('cat openai_api_ke?', path.join(repo, 'other')), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

@@ -38,6 +38,8 @@ its extractor options are exported as FILLED_OPTIONS (the extractor battery's ch
 K14 runs the container rules on the container command behind a leading unquoted reserved word (`do docker run …`).
 K15 adds the per-word `globBare` pathname-expansion flag (an unquoted `*`, `?` or `[`; set only when true).
 K16 adds the per-word `globQuoted` flag (a quoted or escaped `*`, `?`, `[` or `]`; set only when true).
+K17 lets a pattern word reach the analyzer: a pattern gate in bashPrefilter, the `globBare` token gate, the
+directory set (`cd` / `pushd` steps) and pattern paths; `prefilterPasses` is exported for the corpus diff.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -171,6 +173,23 @@ HEADER = f"""#!/usr/bin/env node
 // value is not denied; an extraction past its work budget adds nothing (the scan above ran).
 // Residuals: a name the string assigns twice offers both values (the table is order-blind),
 // and inside one command already deniable as written the value's deny is not reported.
+//
+// PATTERN WORDS AND THE DIRECTORY SET (dhx, 2026-11-24 — hooks docs/decisions.md row of that date;
+// vendor transform K17). The prefilter needed a protected word literally, so a wildcard or bracket
+// inside one (`cat openai_api_ke?`) or a bare `*` after `cd <secret dir>` was never parsed. The Bash
+// gate now also passes a command holding a pattern word one of whose components selects a protected
+// name, a secret dir's basename, `.ssh` or `.aws`, and every command run inside a protected dir (or,
+// when it holds a pattern character, in an ancestor of a secret dir). A word bash expands (the
+// tokenizer's K15 `globBare`) that holds no protected word reaches the tests too: the DIRECTORY tests
+// first — the word resolved against every directory the command may be in (the payload cwd plus each
+// literal `cd` / `pushd` target, in order, never removed), a pattern matched component by component
+// against the secret dirs, their entries and the secret files, or a key glob under `.ssh` / `.aws` —
+// then the NAME test anywhere, only when the pattern's literal characters are at least
+// GLOB_LITERAL_SHARE of a protected name it selects (`*.toml` is not judged by name; `openai_api_ke?`
+// is). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (the open
+// brief 2026-11-24-key-read-guard-misses-a-protected-path-reached-through-parameter-expansion); a
+// wrapper's directory option (`env -C`, `sudo -D`) is not a step; a cd inside a subshell is kept
+// for the rest of the command (a false deny, never a miss); CDPATH is not read.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -2663,6 +2682,268 @@ out = once(out, "    let containerSkip = null;\n"
            "        for (let i = exec.start + off; i < operands.length; i++) containerSkip.add(i);\n"
            "      }\n"
            "    }\n", 'K14-hook')
+# K17: PATTERN WORDS AND THE DIRECTORY SET (2026-11-24; hooks docs/decisions.md row of that date; brief
+# 2026-10-27-key-read-guard-secret-prefilter-skips-a-protected-name-with). namesKey ran the name tests only on
+# a word holding a protected word literally, and bashPrefilter parsed only such commands, so after
+# `cd docker/secrets` `cat openai_api_ke?`, `cat openai_api_[j-l]ey` and `cat *` read the secrets. Fix shape
+# C (orchestrator answer under the operator's /dhx:goodnight grant gn-94c7d0b3716b, weight model, on the
+# executor's recommendation): a pattern gate, the `globBare` token gate, the directory set and pattern paths,
+# the key class included, and GLOB_LITERAL_SHARE for the name test anywhere.
+PATTERNS = r"""// ---------------------------------------------------------------------------
+// Pattern words and the directory set (dhx, 2026-11-24 — see header; vendor transform K17)
+// ---------------------------------------------------------------------------
+
+// GLOB_LITERAL_SHARE — DESIGN CONSTANT, re-tunable: chosen 2026-11-24 under the operator's /dhx:goodnight
+// grant gn-94c7d0b3716b (weight model; hooks docs/decisions.md row of that date). A word that reaches the
+// name tests only because bash expands it is judged by NAME anywhere only when its literal characters are at
+// least this share of a protected name it selects; below it only the directory tests judge it. Set on a
+// seeded sample of 19,862 real Bash calls: judging every such pattern by name gave 7 new denials, all false
+// (`~/.clodex/*.toml`, `.*`, `r*`, `*hub*` …), a gate passing any `*` `?` `[` gave 8, this share 0.
+const GLOB_LITERAL_SHARE = 0.5;
+
+// Directories the command may be in: the payload cwd, then each literal `cd` / `pushd` target (stepDirs),
+// in order and never removed (a subshell's cd stays: a false deny, never a miss). Reset per Bash call.
+const MAX_CD_DIRS = 32;
+let cdDirs = null;
+function dirsNow() { return cdDirs || [hookCwd]; }
+
+// A pattern's literal characters: a bracket expression and `*` / `?` count none, an escaped character one.
+function globLiterals(alt) {
+  return alt.replace(/\\[\s\S]/g, 'x').replace(/\[!?\]?[^\]]*\]/g, '').replace(/[*?]/g, '').length;
+}
+
+// A lower bound on the characters a pattern consumes, in one linear pass: every character outside the span
+// from its first `[` to its last `]` that is not a `*` (an escape counts its escaped character only), and
+// one for that span. A pattern consuming more characters than a name has cannot match it, so the
+// translator (quadratic on a long run of unclosed `[`) is never asked: a 90,000-character `a[a[…` is
+// answered here at once.
+function patternAtomsAtLeast(alt) {
+  const f = alt.indexOf('[');
+  const l = alt.lastIndexOf(']');
+  const span = f !== -1 && l > f;
+  let n = span ? 1 : 0;
+  for (let i = 0; i < alt.length; i++) {
+    if (span && i >= f && i <= l) continue;
+    const ch = alt[i];
+    if (ch === '*') continue;
+    if (ch === '\\' && i + 1 < alt.length) { i++; n++; continue; }
+    n++;
+  }
+  return n;
+}
+let _longestName = 0;
+function longestProtectedName() {
+  if (_longestName === 0) {
+    const inv = secretInventory();
+    const all = [...inv.names, ...keyProbes(), ...inv.roots.map((r) => path.basename(r)), '.ssh', '.aws', 'run', 'secrets'];
+    _longestName = Math.max(...all.map((n) => n.length));
+  }
+  return _longestName;
+}
+
+// The name test anywhere for a pattern word with no protected word in it (GLOB_LITERAL_SHARE).
+function mostlyLiteralSecret(alt) {
+  if (alt === '' || /^[*?]+$/.test(alt) || patternAtomsAtLeast(alt) > longestProtectedName()) return false;
+  let re;
+  try { re = globAltToRegex(alt, false); } catch { return true; }
+  const lit = globLiterals(alt);
+  for (const n of secretInventory().names) {
+    if ((re.test(n) || re.test(n.toLowerCase())) && lit >= GLOB_LITERAL_SHARE * n.length) return true;
+  }
+  return false;
+}
+function mostlyLiteralKey(alt) {
+  if (alt === '' || /^[*?]+$/.test(alt) || patternAtomsAtLeast(alt) > longestProtectedName()) return false;
+  let res;
+  try { res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))]; } catch { return true; }
+  const lit = globLiterals(alt);
+  return keyProbes().some((p) => res.some((re) => re.test(p)) && lit >= GLOB_LITERAL_SHARE * p.length);
+}
+
+// Path components of a pattern against a protected path's: literal ones equal, pattern ones matched.
+function componentsMatch(ps, cs) {
+  for (let i = 0; i < cs.length; i++) {
+    if (!/[*?[]/.test(ps[i])) { if (ps[i] !== cs[i]) return false; continue; }
+    if (patternAtomsAtLeast(ps[i]) > cs[i].length) return false;
+    let re;
+    try { re = globAltToRegex(ps[i]); } catch { return true; }
+    if (!re.test(cs[i])) return false;
+  }
+  return true;
+}
+
+// An absolute pattern path selects a secret file, an entry of a secret dir, or a path in or under a secret
+// dir or /run/secrets.
+function pathPatternSelectsSecret(pat) {
+  const inv = secretInventory();
+  const ps = pat.split('/');
+  const leaves = [...inv.files];
+  for (const [r, names] of inv.byRoot) for (const n of names) leaves.push(r + '/' + n);
+  if (leaves.some((c) => { const cs = c.split('/'); return cs.length === ps.length && componentsMatch(ps, cs); })) return true;
+  return [...inv.roots, '/run/secrets'].some((r) => { const cs = r.split('/'); return ps.length >= cs.length && componentsMatch(ps, cs); });
+}
+
+// The path test against every directory in the set: a literal path into a secret dir or onto a secret file,
+// or a pattern path selecting one.
+function dirsSelectSecret(f) {
+  const inv = secretInventory();
+  for (const d of dirsNow()) {
+    const abs = path.resolve(d, expandHome(f));
+    if (/[*?[]/.test(abs)) {
+      if ((expandBraces(abs) || [abs]).some(pathPatternSelectsSecret)) return true;
+      continue;
+    }
+    if (inv.files.includes(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/'))) return true;
+  }
+  return false;
+}
+
+// A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
+// dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere when the
+// pattern is mostly literal. Fragments split as namesKey splits them, the part after a `:` too.
+function patternNamesProtected(tok) {
+  for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
+    if (whole === '') continue;
+    const colon = whole.lastIndexOf(':');
+    for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {
+      const f = frag.replace(/[\\/]+$/, '');
+      if (f === '' || !/[*?[]/.test(f)) continue;
+      if (!f.includes('$') && !f.includes('`')) {
+        if (dirsSelectSecret(f)) { secretHit = true; return true; }
+        for (const d of dirsNow()) {
+          const abs = path.resolve(d, expandHome(f));
+          if (/[\\/]\.(?:ssh|aws)[\\/]/i.test(abs) && fragmentNamesKey(abs)) { secretHit = false; return true; }
+        }
+      }
+      const base = normalizeWindowsBasename(lastSegment(f));
+      if (!/[*?[]/.test(base)) continue;
+      const alts = expandBraces(base) || [base];
+      if (alts.some(mostlyLiteralSecret)) { secretHit = true; return true; }
+      if (alts.some(mostlyLiteralKey)) { secretHit = false; return true; }
+    }
+  }
+  return false;
+}
+
+// A `cd` / `pushd` step: its literal target, resolved against every directory in the set, joins it. A
+// pattern target adds the secret dirs and .ssh / .aws it selects; a reference, a substitution, `-` and a
+// pushd `+N` / `-N` add nothing (the set keeps what it holds).
+function stepDirs(operands) {
+  let w = null;
+  for (const o of operands) {
+    if (o.text === '--' || /^-[LPe@n]+$/.test(o.text) || /^[+-]\d+$/.test(o.text)) continue;
+    w = o;
+    break;
+  }
+  if (w !== null && (w.text === '-' || w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) return;
+  const t = w === null || w.text === '~' ? os.homedir() : expandHome(w.text);
+  const next = new Set(dirsNow());
+  for (const d of dirsNow()) {
+    if (next.size >= MAX_CD_DIRS) break;
+    const abs = path.resolve(d, t);
+    if (w !== null && w.globBare === true && /[*?[]/.test(abs)) {
+      const cands = [...secretInventory().roots, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')];
+      for (const r of cands) {
+        const cs = r.split('/');
+        if ((expandBraces(abs) || [abs]).some((a) => { const ps = a.split('/'); return ps.length === cs.length && componentsMatch(ps, cs); })) next.add(r);
+      }
+    } else next.add(abs);
+  }
+  cdDirs = [...next];
+}
+
+// The Bash gate's cwd half: inside a secret dir, /run/secrets, .ssh or .aws always; in an ancestor of a
+// secret dir when the command holds a pattern character (`cat */*` from the parent reads the dir).
+function cwdGate(command) {
+  const c = hookCwd;
+  if (typeof c !== 'string' || c === '') return false;
+  if (/[\\/]\.(?:ssh|aws)(?:[\\/]|$)/i.test(c)) return true;
+  const glob = /[*?[]/.test(command);
+  for (const r of [...secretInventory().roots, '/run/secrets']) {
+    if (c === r || c.startsWith(r + '/')) return true;
+    if (glob && (c === '/' || r.startsWith(c + '/'))) return true;
+  }
+  return false;
+}
+
+// The Bash gate's pattern half (case-insensitive superset of what the tests above can deny): a raw-text word
+// one of whose pattern components (not a bare `*` / `?` run) selects a protected name, a secret dir's
+// basename, `run`, `.ssh` or `.aws`. Verdicts are cached per component.
+const _componentGate = new Map();
+function componentSelects(a) {
+  if (patternAtomsAtLeast(a) > longestProtectedName()) return false;
+  if (secretGlobSelectsName(a) || globAltSelectsKey(a, '')) return true;
+  let re;
+  try { re = globAltToRegex(a, true); } catch { return true; }
+  return ['.ssh', '.aws', 'run', 'secrets', ...secretInventory().roots.map((r) => path.basename(r))].some((n) => re.test(n));
+}
+function patternGate(command) {
+  if (!/[*?[]/.test(command)) return false;
+  for (const w of command.split(/[\s"'`()=;,<>|&]+/)) {
+    if (!/[*?[]/.test(w)) continue;
+    for (const seg of w.split(/[\\/]+/)) {
+      if (seg === '' || !/[*?[]/.test(seg) || /^[*?]+$/.test(seg)) continue;
+      let v = _componentGate.get(seg);
+      if (v === undefined) {
+        v = (expandBraces(seg) || [seg]).some(componentSelects);
+        if (_componentGate.size > 4096) _componentGate.clear();
+        _componentGate.set(seg, v);
+      }
+      if (v) return true;
+    }
+  }
+  return false;
+}
+
+// The Bash gate as main applies it, at `cwd` (scripts/key-guard-corpus-diff.js --prefilter reads it).
+function prefilterPasses(command, cwd) {
+  hookCwd = cwd;
+  cdDirs = null;
+  return typeof command === 'string' && command !== '' && bashPrefilter(command);
+}
+
+"""
+out = once(out, "// Grep tool: a glob selecting a protected name, or a glob whose directory part names a listed\n",
+           PATTERNS + "// Grep tool: a glob selecting a protected name, or a glob whose directory part names a listed\n", 'K17-fns')
+out = once(out, "function bashPrefilter(command) {\n  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command);\n}\n",
+           "function bashPrefilter(command) {\n"
+           "  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);\n}\n",
+           'K17-gate')
+out = once(out, "function namesKey(tok) {\n  if (typeof tok !== 'string' || tok === '') return false;\n"
+                "  const key = KEY_PREFILTER_RE.test(tok);\n  const sec = secretPrefilter(tok);\n  if (!key && !sec) return false;\n",
+           "// `bare`: the word holds a `*`, `?` or `[` bash expands (K15 `globBare`); with no protected word in it,\n"
+           "// patternNamesProtected judges it (K17).\n"
+           "function namesKey(tok, bare) {\n  if (typeof tok !== 'string' || tok === '') return false;\n"
+           "  const key = KEY_PREFILTER_RE.test(tok);\n  const sec = secretPrefilter(tok);\n"
+           "  if (!key && !sec) return bare === true && patternNamesProtected(tok);\n", 'K17-namesKey')
+out = once(out, "function namesKeyOperand(tok) {\n  return namesKey(tok);\n}\n",
+           "function namesKeyOperand(tok, bare) {\n  return namesKey(tok, bare);\n}\n", 'K17-namesKeyOperand')
+out = once(out, "    for (const n of entries) if (!SECRET_NAME_IGNORE.has(n)) names.add(n);\n",
+           "    byRoot.set(abs, entries.filter((n) => !SECRET_NAME_IGNORE.has(n)));\n"
+           "    for (const n of entries) if (!SECRET_NAME_IGNORE.has(n)) names.add(n);\n", 'K17-byRoot')
+out = once(out, "  const names = new Set();\n  for (const d of secretDirs) {\n",
+           "  const names = new Set();\n  const byRoot = new Map();\n  for (const d of secretDirs) {\n", 'K17-byRoot-decl')
+out = once(out, "  _secretInv = { roots, files, names };\n", "  _secretInv = { roots, files, names, byRoot };\n", 'K17-byRoot-ret')
+out = once(out, "  if (f.includes('$') || f.includes('`')) return false;\n"
+                "  const abs = path.resolve(hookCwd, expandHome(f));\n"
+                "  return inv.files.includes(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/'));\n}\n",
+           "  if (f.includes('$') || f.includes('`')) return false;\n"
+           "  return dirsSelectSecret(f);\n}\n", 'K17-path-test')
+out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n    // ssh-add / ssh-keygen USE a key",
+           "    if (base === 'cd' || base === 'pushd') stepDirs(operands);\n"
+           "    if (NON_READING_COMMANDS.has(base)) continue;\n    // ssh-add / ssh-keygen USE a key", 'K17-cd')
+out = once(out, "      if (namesKey(normalizeOperand(w.text))) return secretRead(w.text);\n      const produced",
+           "      if (namesKey(normalizeOperand(w.text), w.globBare === true)) return secretRead(w.text);\n      const produced",
+           'K17-operand')
+out = once(out, "else if (t.read && namesKeyOperand(target.text)) return secretRead(target.text);",
+           "else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);",
+           'K17-redirect')
+out = once(out, "      if (command === '' || !bashPrefilter(command)) allow(undefined);\n"
+                "      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n",
+           "      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
+           "      cdDirs = null;\n"
+           "      if (command === '' || !bashPrefilter(command)) allow(undefined);\n", 'K17-main')
+out = once(out, "  FILLED_OPTIONS,\n};\n", "  FILLED_OPTIONS, prefilterPasses,\n};\n", 'K17-exports')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)
