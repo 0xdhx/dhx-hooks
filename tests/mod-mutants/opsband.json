@@ -505,6 +505,12 @@
       "file": "hooks/register.tsx",
       "old": "openPicker($, { kind: 'ack', ids: [...r.keys], label, busy: false })",
       "new": "openPicker($, { kind: 'ack', ids: alerts.flatMap((x) => x.keys), label, busy: false })"
+    },
+    {
+      "name": "a session switch keeps the refill limit, so a second /resume inside REFILL_MS reads nothing",
+      "file": "hooks/register.tsx",
+      "old": "  on('session.end', async ($, e, next) => {\n    refillAt = -Infinity\n",
+      "new": "  on('session.end', async ($, e, next) => {\n"
     }
   ]
 }
