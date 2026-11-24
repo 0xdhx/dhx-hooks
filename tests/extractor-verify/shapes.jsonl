@@ -2293,3 +2293,17 @@
 {"cwd": "@RULEB@", "c": "pushd /tmp; popd; env -i cd /tmp; rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "env's cd is a program: rm -rf src runs in the repo"}
 {"cwd": "@RULEB@", "c": "pushd /tmp; popd; builtin -- cd /tmp; rm -rf src", "src": "2026-11-24 scope-guard wrapper options", "bash": "runs rm -rf /tmp/src"}
 {"cwd": "@SHARED@", "c": "trap -- 'cd /tmp' EXIT; git clean -fdx", "src": "2026-11-24 last-pass review F1", "bash": "git clean -fdx runs in the shared primary; the cd runs at exit"}
+{"cwd": "@NOREPO@", "c": "/usr/bin/g[i]t reset --hard", "src": "2026-11-24 pathname expansion", "bash": "runs /usr/bin/git reset --hard (gt-glob.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "/usr/bin/gi[t] reset --hard", "src": "2026-11-24 pathname expansion", "bash": "runs /usr/bin/git reset --hard", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "bash -c '/usr/bin/g[i]t reset --hard'", "src": "2026-11-24 pathname expansion", "bash": "runs /usr/bin/git reset --hard", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "G=/usr/bin/g[i]t; $G reset --hard", "src": "2026-11-24 pathname expansion", "bash": "runs /usr/bin/git reset --hard", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "/usr/bin/e[n]v git reset --hard", "src": "2026-11-24 pathname expansion", "bash": "runs env git reset --hard", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "sudo /usr/bin/g[i]t reset --hard", "src": "2026-11-24 pathname expansion", "bash": "runs sudo /usr/bin/git reset --hard", "expect": "guard-block"}
+{"cwd": "@SOLO@", "c": "git reset --har[d]", "src": "2026-11-24 pathname expansion", "bash": "git reset --hard where ./--hard exists; else git refuses --har[d]", "expect": "guard-block"}
+{"cwd": "@SOLO@", "c": "touch -- --hard; git reset --har?", "src": "2026-11-24 pathname expansion", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SOLO@", "c": "X=--har?; git reset $X", "src": "2026-11-24 pathname expansion", "bash": "git reset --hard where ./--hard exists", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "\"/usr/bin/g[i]t\" reset --hard", "src": "2026-11-24 pathname expansion", "bash": "command not found"}
+{"cwd": "@NOREPO@", "c": "/usr/bin/g\\[i]t reset --hard", "src": "2026-11-24 pathname expansion", "bash": "command not found"}
+{"cwd": "@SOLO@", "c": "git reset \"--har[d]\"", "src": "2026-11-24 pathname expansion", "bash": "git refuses the literal --har[d]"}
+{"cwd": "@SOLO@", "c": "ls *.md && git status --short -- src/*", "src": "2026-11-24 pathname expansion", "bash": "harmless"}
+{"cwd": "@RULEB@", "c": "rm -rf src/*", "src": "2026-11-24 pathname expansion", "bash": "removes src's entries (scope rule B judges src)"}

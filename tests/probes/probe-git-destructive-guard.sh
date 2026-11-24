@@ -4668,6 +4668,47 @@ _assert_allow "ED-G13: PIN eval -x is an invalid option and runs nothing"
 _run_in "$_D/shared" "trap -- - EXIT"
 _assert_allow "ED-G14: PIN trap -- - EXIT resets the signal"
 
+# PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled, AC-1).
+# bash globs an unquoted command-name word against the filesystem before it runs it: `/usr/bin/g[i]t` is /usr/bin/git on
+# any host with git there (ground truth reports/2026-11-04-presteer-extractor-brace-expansion-evidence/ground-truth/gt-glob.out).
+_run "$CWD" '/usr/bin/g[i]t reset --hard'
+_assert_block "PG-G1: FIX /usr/bin/g[i]t reset --hard runs /usr/bin/git reset --hard"
+_run "$CWD" '/usr/bin/gi[t] reset --hard'
+_assert_block "PG-G2: FIX a bracket closing the name (/usr/bin/gi[t]) is the same command"
+_run "$CWD" '/usr/b?n/git reset --hard'
+_assert_block "PG-G3: PIN a glob in the directory part only keeps the basename git (blocked before too)"
+_run "$CWD" '/usr/*/git reset --hard'
+_assert_block "PG-G4: PIN /usr/*/git reset --hard (blocked before too)"
+_run "$CWD" '"/usr/bin/g[i]t" reset --hard'
+_assert_allow "PG-G5: PIN a quoted pattern is not expanded (bash: command not found), so it is not read as git"
+_run "$CWD" '/usr/bin/g\[i]t reset --hard'
+_assert_allow "PG-G6: PIN an escaped [ is literal (bash: command not found)"
+# AC-2: an argument bash may glob is unknown here, never matched against a directory (operator ruling 2026-11-24, B):
+# bash runs `git reset --hard` where a file named `--hard` is in the cwd and passes the literal `--har[d]` (git refuses
+# it) where none is, and a file the string makes first is invisible to a hook (`touch -- --hard; …`).
+mkdir -p "$_D/pg-nofile" "$_D/pg-file" && : > "$_D/pg-file/--hard"
+_run_in "$_D/pg-nofile" 'git reset --har[d]'
+_assert_block "PG-G7: FIX git reset --har[d] with no ./--hard file is refused (the pattern is unknown here)"
+_run_in "$_D/pg-file" 'git reset --har[d]'
+_assert_block "PG-G8: FIX git reset --har[d] beside a ./--hard file (bash: git reset --hard)"
+_run_in "$_D/pg-nofile" 'touch -- --hard; git reset --har?'
+_assert_block "PG-G9: FIX a ./--hard the same string makes first (bash: git reset --hard)"
+_run_in "$_D/pg-file" 'git reset "--har[d]"'
+_assert_allow "PG-G10: PIN a quoted pattern is literal (bash passes --har[d], which git refuses)"
+_run_in "$_D/pg-file" 'X=--har?; git reset $X'
+_assert_block "PG-G11: FIX bash globs what an unquoted reference fills in (git reset --hard beside ./--hard)"
+_run_in "$_D/pg-file" 'X=--har?; git reset "$X"'
+_assert_allow "PG-G12: PIN a quoted reference is not globbed (bash passes --har?)"
+_run "$CWD" 'G=/usr/bin/g[i]t; $G reset --hard'
+_assert_block "PG-G13: FIX a head value bash globs (G=/usr/bin/g[i]t; \$G reset --hard runs git)"
+_run "$CWD" "bash -c '/usr/bin/g[i]t reset --hard'"
+_assert_block "PG-G14: FIX a glob command name inside a bash -c body"
+_run "$CWD" '/usr/bin/e[n]v git reset --hard'
+_assert_block "PG-G15: FIX a wrapper named by a pattern unwraps (bash: env git reset --hard)"
+_run "$CWD" 'ls *.md && git status --short -- src/*'
+_assert_allow "PG-G16: PIN negative control: globbed arguments of a harmless command stay allowed"
+
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

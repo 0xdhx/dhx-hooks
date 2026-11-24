@@ -287,7 +287,9 @@
 #     can form a command word: a `$` / backtick (2026-10-11: 7,815 more calls in 60 days), a `{`
 #     (brace expansion: `{g..g}it reset --hard`) or a printf / echo word (a producer feeding a
 #     shell: `printf '\x67it reset --hard' | bash`) (2026-11-12: 2,332 more of 771,333 calls in 60
-#     days, median 0.13 s of CPU each; the extractor lists the git command bash runs for both). The
+#     days, median 0.13 s of CPU each; the extractor lists the git command bash runs for both), or a
+#     `*`, `?` or `[` (pathname expansion: `/usr/bin/g[i]t reset --hard`, which the extractor reads as
+#     each judged name the pattern matches; 2026-11-24: 1,045 more of 909,671 calls in 60 days). The
 #     word may also sit beside an escape a producer or `$'…'` decodes, or a printf conversion
 #     (`\x67it\x20reset`, `%creset`), which dropping the backslash would glue to it; a call the text
 #     does not admit is tried again with its backslash-newlines joined (`gi\<newline>t reset --hard`).
@@ -741,7 +743,7 @@ _pf_admit() {
     [[ "$2" == *[\$\`]* && "$1" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]]
     return
   fi
-  [[ "$2" == *[\$\`{]* || "$1" =~ (^|[^[:alnum:]_-])(printf|echo)([^[:alnum:]_-]|$) ]] || return 1
+  [[ "$2" == *[\$\`{*?[]* || "$1" =~ (^|[^[:alnum:]_-])(printf|echo)([^[:alnum:]_-]|$) ]] || return 1
   [[ "$1" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] && return 0
   if [[ "$2" == *\$[\"\']* ]]; then
     b=$(sed "s/[\$]\([\"']\)/\1/g" <<<"$2" | tr -d "\"'\\\\")

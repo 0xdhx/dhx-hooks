@@ -2470,5 +2470,43 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
     JSON.stringify(pairs.map(([a, b]) => [pick(a, FT), pick(b, FT)])));
 }
 
+// PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled,
+// AC-1): bash globs an unquoted command-name word before it runs it, so `/usr/bin/g[i]t` runs /usr/bin/git. Under the
+// git guard's options some record (an alternative form included) must read the head as git; a quoted or escaped
+// pattern bash keeps literal must not.
+{
+  const SC = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, provenance: true };
+  const gitHead = (s) => sc.extractCommands(s, SC).commands.some((c) => /(^|\/)git$/.test(c.words[0] || '') && c.words[1] === 'reset' && c.words[2] === '--hard');
+  for (const [id, s] of [['PG1', '/usr/bin/g[i]t reset --hard'], ['PG2', '/usr/bin/gi[t] reset --hard'], ['PG3', "bash -c '/usr/bin/g[i]t reset --hard'"]]) {
+    ok(`${id} FIX ${s}: a record reads the head as git`, gitHead(s), JSON.stringify(sc.extractCommands(s, SC).commands));
+  }
+  for (const [id, s] of [['PG4', '"/usr/bin/g[i]t" reset --hard'], ['PG5', '/usr/bin/g\\[i]t reset --hard'], ['PG6', "'/usr/bin/g[i]t' reset --hard"]]) {
+    ok(`${id} PIN ${s}: bash keeps the pattern literal, so no record reads it as git`, !gitHead(s), JSON.stringify(sc.extractCommands(s, SC).commands));
+  }
+  // AC-2 (operator ruling 2026-11-24, B): an argument bash may glob is unknown in every option set, a quoted or
+  // escaped one stays a known word; so is a word an unquoted reference fills with a pattern.
+  const unk = (s, o, i, head = 'git') => { const c = sc.extractCommands(s, o).commands.find((x) => x.words[0] === head && !x.via.includes('glob')); return !!c && (c.unknown || []).includes(i); };
+  ok('PG7 FIX git reset --har[d]: the pattern is unknown (scoped and default)', unk('git reset --har[d]', SC, 2) && unk('git reset --har[d]', {}, 2));
+  ok('PG8 PIN a quoted or escaped pattern is a known word', ['git reset "--har[d]"', "git reset '--har[d]'", 'git reset --har\\[d]', 'git reset --har\\?'].every((s) => !unk(s, SC, 2) && !unk(s, {}, 2)));
+  ok('PG9 FIX an unquoted reference filled with a pattern is unknown; a quoted one is the known --har?',
+    unk('X=--har?; git reset $X', SC, 2) && !unk('X=--har?; git reset "$X"', SC, 2) && sc.extractCommands('X=--har?; git reset "$X"', SC).commands[0].words[2] === '--har?');
+  ok('PG10 PIN `[ … ]` and a lone `[` are no pattern; `$?` / `$*` carry no glob flag (K15)', !unk('[ -f x ]', SC, 0, '[') && !unk('echo a[ b]', SC, 1, 'echo') && !unk('echo a[ b]', SC, 2, 'echo') &&
+    require(path.join(LIB, 'shell-tokenize.js')).tokenize('echo $? $* ${a[0]}').tokens.every((t) => !t.globBare), JSON.stringify(sc.extractCommands('[ -f x ]; echo a[ b]', SC).commands));
+  ok('PG11 FIX a head value bash globs is read as git', gitHead('G=/usr/bin/g[i]t; $G reset --hard'), JSON.stringify(sc.extractCommands('G=/usr/bin/g[i]t; $G reset --hard', SC).commands));
+  ok('PG12 FIX a pattern matching more than 16 names is an unknown head and no reading', (() => { const r = sc.extractCommands('/usr/bin/* reset --hard', SC).commands; return r.length === 1 && (r[0].unknown || []).includes(0); })());
+  ok('PG13 FIX a wrapper named by a pattern unwraps: /usr/bin/e[n]v bash -c ...', sc.extractCommands("/usr/bin/e[n]v bash -c 'git reset --hard'", SC).commands.some((c) => c.words.join(' ') === 'git reset --hard'));
+  ok('PG14 PIN the readings only add records: the head as written stays, known (every judged name it matches is read), and no reading is `alt`', (() => {
+    const r = sc.extractCommands('/usr/bin/g[i]t reset --hard', SC).commands;
+    return r.some((c) => c.words[0] === '/usr/bin/g[i]t' && !(c.unknown || []).includes(0)) && r.every((c) => !c.alt);
+  })(), JSON.stringify(sc.extractCommands('/usr/bin/g[i]t reset --hard', SC).commands));
+  // A pattern that matches no judged name is no command any consumer judges: a producer's raw reading
+  // (`x67it%.*sreset`, battery check 1 of 2026-11-24) is not made opaque by it.
+  ok('PG16 PIN a command-name pattern matching no judged name stays a known head, in a body too (no opaque)', (() => {
+    const r = sc.extractCommands("bash -c 'x67it%.*sreset --hard'");
+    return !r.opaque.length && r.commands.some((c) => c.words[0] === 'x67it%.*sreset' && !(c.unknown || []).includes(0));
+  })(), JSON.stringify(sc.extractCommands("bash -c 'x67it%.*sreset --hard'")));
+  ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

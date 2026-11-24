@@ -21,7 +21,9 @@
 // word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are.
 // At every level, a brace word whose expansion is not knowable (BRACE EXPANSION, 2026-11-04) is
 // unknown; in a body form or under fillTopLevel, one where only whether brace expansion is on is in
-// doubt also yields the words it expands to as an alternative form (`alt`).
+// doubt also yields the words it expands to as an alternative form (`alt`). At every level, a word bash may
+// glob (PATHNAME EXPANSION, 2026-11-24) is unknown, and a command name it may glob is also read as each name a
+// consumer judges that it matches (via `glob`).
 // A consumer that judges a word's value (a flag test, a path test) treats these as completed at
 // run time. Absent when empty.
 // EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
@@ -449,6 +451,7 @@
 
 const crypto = require('crypto');
 const shellTokenize = require('./shell-tokenize.js');
+const { parseBracket } = require('./bash-bracket.js');
 
 const { collectSubstitutions } = shellTokenize;
 
@@ -906,7 +909,7 @@ const shq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
 // outer shell (sudo -D ~) or wsl itself (wsl ~, wsl --cd ~) resolves to a home directory.
 const cdWord = (x) => (/^~(?:\/|$)/.test(x) ? `~${x.length > 1 ? `/${shq(x.slice(2))}` : ''}` : shq(x));
 // A word the outer shell changes before a wrapper sees it.
-const wordExpands = (x) => !!(x.expBare || x.expDouble || (x.subs || []).length || x.braceUnknown || x.procsub !== undefined);
+const wordExpands = (x) => !!(x.expBare || x.expDouble || (x.subs || []).length || expUnknown(x) || x.procsub !== undefined);
 // A flag's glued value as a word of its own (`--chdir=$D`, `-C$D`): the text past `at`, the word's
 // expansion marks kept. A substitution stays with it wherever it sat in the word.
 function wordTail(x, at) {
@@ -1882,7 +1885,8 @@ class Extractor {
   // probe: return whether the words reach a command a builtin could be (the last word), writing
   // nothing new (runsBuiltin).
   recordWrites(words, probe = false) {
-    // A word holding no live expansion (or text taken from a value: `literal`) names nothing dynamic.
+    // A word holding no live expansion (or text taken from a value: `literal`) names nothing dynamic. A pattern
+    // (PATHNAME EXPANSION) keeps its reading as written here: `read -a F[0]` writes no F whatever it matches.
     const literal = (x) => !!x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown);
     for (const x of words) this.recordDefaults(x);
     let i = 0;
@@ -2315,8 +2319,8 @@ class Extractor {
       for (const v of words.slice(i + 1)) {
         const m = ASSIGNMENT_SPLIT_RE.exec(v.text);
         // A brace word not knowable here (BRACE EXPANSION) assigns an unknown value, plus each value its other
-        // reading names (`braceAlt`).
-        if (m && v.braceUnknown) {
+        // reading names (`braceAlt`); so does a pattern (PATHNAME EXPANSION: bash globs a declaration's operand).
+        if (m && expUnknown(v)) {
           this.assign(m[1], m[2], ['?']);
           for (const a of v.braceAlt || []) { const n = ASSIGNMENT_SPLIT_RE.exec(a); if (n) this.assign(n[1], n[2], v.subs, !v.expBare && !v.expDouble); }
         } else if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
@@ -2561,7 +2565,8 @@ class Extractor {
   expandWord(x) {
     // BRACE EXPANSION: a word whose braces bash may or may not expand is not knowable here. Where only whether
     // expansion is on is in doubt, the expanded words are its other reading.
-    if (x.braceUnknown) {
+    // PATHNAME EXPANSION: so is a word bash may glob.
+    if (expUnknown(x)) {
       const lit = { parts: [x.text], unknown: true, changed: false };
       return x.braceAlt ? [lit, { parts: x.braceAlt, unknown: false, changed: true }] : [lit];
     }
@@ -2609,7 +2614,8 @@ class Extractor {
       const next = [];
       for (const a of alts) {
         if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
-        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown });
+        // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`).
+        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
       }
       if (next.length > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
@@ -2636,7 +2642,7 @@ class Extractor {
     // its directory prints, so it is not listed: `"$(dirname "$0")/deploy.sh"` is deploy.sh.
     const h = this.opts.judgeHead ? w[0] : null;
     const hSub = !!h && heldSubstitution(h) && !fixedBasename(h);
-    const hUnk = hSub || (!!h && !!h.braceUnknown) || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
+    const hUnk = hSub || (!!h && expUnknown(h)) || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
     // Each form is a chain of per-word links sharing its prefix with the forms it came from, flattened
     // once at the end: copying every form's words per word made a body command of n words cost n^2
     // (pass 12b: a 32,768-word `bash -c` body took 1.4 s, and pasted readings reach that size).
@@ -3650,7 +3656,7 @@ class Extractor {
   recordPositionals(w) {
     if (!w.length) return;
     const head = w[0].text;
-    const lit = (x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown;
+    const lit = (x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !expUnknown(x);
     if (head === 'set') {
       let i = 1;
       while (i < w.length && /^[-+][A-Za-z]+$/.test(w[i].text) && w[i].text !== '--') { if (/o$/.test(w[i].text)) i++; i++; }
@@ -4325,7 +4331,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
           // several, bash refuses the redirection (ambiguous redirect) and runs nothing, so it stays as written.
           const bt = target.braceBare ? braceTokens(target, braceShellOff(via)) : null;
           const tg = bt && bt.length === 1 ? bt[0] : target;
-          if (!t.read || t.text.endsWith('<>')) { outs.push(tg.text); this.redirects.push(this.redirectRecord(tg.text, Boolean((tg.subs && tg.subs.length) || tg.expBare || tg.expDouble || tg.braceUnknown), t.text, tg)); }
+          if (!t.read || t.text.endsWith('<>')) { outs.push(tg.text); this.redirects.push(this.redirectRecord(tg.text, Boolean((tg.subs && tg.subs.length) || tg.expBare || tg.expDouble || tg.braceUnknown || globActive(tg)), t.text, tg)); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
           if (this.opts.readTargets && t.read && !t.text.endsWith('<>') && target.procsub === undefined) this.readRecord(t.text, tg);
         }
@@ -4432,7 +4438,44 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
       if (!out) out = words.slice(0, k);
       for (const t of r) out.push(t);
     }
-    return out || words;
+    // PATHNAME EXPANSION: every word from the command name on that bash may glob is unknown here.
+    const res = out || words;
+    if (!res.some((x, k) => k >= i && !x.globUnknown && globActive(x))) return res;
+    return res.map((x, k) => (k >= i && !x.globUnknown && globActive(x) ? { ...x, globUnknown: true } : x));
+  }
+
+  // PATHNAME EXPANSION: a command name bash may glob is also read as each name in GLOB_NAMES its last path
+  // component matches, its directory part kept (`/usr/bin/g[i]t` → `/usr/bin/git`). The readings name different
+  // commands, so they are walked as a multi-valued head's are (alternatives: each in a scope of its own, a directory
+  // it moves to joined back; isolated: its assignments rolled back), never as an `alt` of one command, and they only
+  // add records: the head as written stays. One walk charged per reading. A glob only in the directory part leaves the
+  // name to the consumers (`/usr/b?n/git` is git to them already). Returns whether the names it may run are all
+  // read (the head is then known as written): false past MAX_VARIANTS names or a spent budget.
+  globHead(w, words, ctx, via, depth, inBody) {
+    const t = w[0].text;
+    const cut = t.lastIndexOf('/') + 1;
+    const base = t.slice(cut);
+    if (!GLOB_PATTERN_RE.test(base)) return true;
+    const names = globNames(base);
+    if (names.length > MAX_VARIANTS) return false;
+    if (!names.length) return true;
+    const at = words.indexOf(w[0]);
+    const pre = at > 0 ? words.slice(0, at) : [];
+    const restChars = w.slice(1).reduce((n, x) => n + x.text.length + 1, 0);
+    const alts = [];
+    for (const n of names) {
+      if (meter !== null && !meter.out) {
+        if (++meter.walks > BUDGET_WALKS) overBudget();
+        meter.chars += restChars;
+        if (meter.chars - meter.base > BUDGET_REREAD) overBudget();
+      }
+      if (spent()) return false;
+      alts.push({ head: pre.concat({ kind: 'word', text: t.slice(0, cut) + n, quoted: 'none', seg: w[0].seg, subs: [], literal: true }) });
+    }
+    let mv = false;
+    this.isolated(() => { mv = this.alternatives(alts, w.slice(1), ctx, via.concat('glob'), depth, inBody); });
+    if (mv) this.emitJoin(mv);
+    return !spent();
   }
 
   command(words, ctx, via, depth, inBody) {
@@ -4469,13 +4512,16 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
       return;
     }
     if (st.lookup || !st.words.length) return;
-    const w = st.words;
+    let w = st.words;
     // Written whole, last in a flat string: no wrapper, prefix or keyword stripped, no enclosing body or substitution.
     this.exactCmd = depth === 0 && !inBody && !via.length && words[0] === w[0] && words.length === w.length && w[0].seg === this.flatLast;
     const headText = w[0].text;
+    // PATHNAME EXPANSION: a command name bash may glob, read as each judged name it matches; known as written once
+    // every such name is read.
+    if (w[0].globUnknown && depth < MAX_DEPTH && this.globHead(w, words, ctx, via, depth, inBody)) w = [{ ...w[0], globUnknown: false }].concat(w.slice(1));
     // judgeHead: a `$NAME` head naming same-string literals is filled, at any depth (fillHead).
     let poisonAlt = false;
-    if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(w[0]))))) {
+    if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(st.words[0]))))) {
       // An unmodelled write may have replaced the values filled above: the head is also listed unknown.
       const hm = HEAD_REF_RE.exec(headText);
       if (!hm || !this.poisoned(hm[1] || hm[2])) return;
@@ -4483,10 +4529,10 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     }
     // A runtime-built head inside a body: the command that will run is not knowable. A head
     // word taken literally from a value (headTokens) is the command's name, `$` and all.
-    if (inBody && !w[0].literal && (w[0].braceUnknown || headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
+    if (inBody && !w[0].literal && (expUnknown(w[0]) || headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
       // judgeHead: fillHead already took what it can; resolveHead's policy (each value walked,
       // file-read values skipped) is the library default's.
-      if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(w[0]))))) return;
+      if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(st.words[0]))))) return;
       this.markers.add('opaque');
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
       if (via[via.length - 1] === 'eval') this.poisonAll = true;
@@ -4501,7 +4547,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
       // At top level without fillTopLevel nothing is filled in: a word holding an expanding `$`
       // (K5 flags) is unknown too — except, under homeKnown, a word whose only expansion is a
       // leading `$HOME` / `${HOME}` this string never assigns.
-      const unknown = indexUnion(subst, w.flatMap((x, i) => (x.braceUnknown || ((x.expBare || x.expDouble) && !this.homeOnly(x)) ? [i] : [])));
+      const unknown = indexUnion(subst, w.flatMap((x, i) => (expUnknown(x) || ((x.expBare || x.expDouble) && !this.homeOnly(x)) ? [i] : [])));
       if (unknown.length) entry.unknown = unknown;
       if (this.opts.revParse) {
         const rp = w.flatMap((x, i) => { const d = revParseDescriptor(x); return d ? [{ i, ...d }] : []; });
@@ -4592,7 +4638,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     const split = this.ifsSplitters();
     if (split === null) return [];
     const out = fieldForms(word);
-    if (!word.expBare || word.expDouble || (word.subs || []).length || word.braceUnknown || this.readsAny(word)) return out;
+    if (!word.expBare || word.expDouble || (word.subs || []).length || expUnknown(word) || this.readsAny(word)) return out;
     // The word as literal text and unquoted `$NAME` / `${NAME}` references; anything else expanding: no literal-IFS forms.
     const re = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
     let combos = [[]];
@@ -4750,13 +4796,13 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
         // A mixed-quote script or operand (`'…'$X`) is expanded by the enclosing shell too.
         const known = script.quoted === 'single' && !mixedExpansion(script) && !mutatesPositionals(script.text) &&
           !via.some((v) => v === 'xargs' || v.startsWith('find ')) &&
-          ops.slice(m + 1).every((x) => !(x.subs || []).length && !x.braceUnknown &&
+          ops.slice(m + 1).every((x) => !(x.subs || []).length && !expUnknown(x) &&
             ((x.quoted === 'single' && !mixedExpansion(x)) || !x.text.includes('$')));
         const caller = this.frameHere();
         // A script that changes its positionals (`shift`, `set --`) is read with no frame by the head
         // readings; the paste starts from its literal argv and follows the literal changes (pass 8, F1.3).
         const argv = ops.slice(m + 1);
-        if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown)) this.pasteChildArgv = argv.map((x) => x.text);
+        if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !expUnknown(x))) this.pasteChildArgv = argv.map((x) => x.text);
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
         this.pasteFrame = caller;
         try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script]), head === 'bash' && ops.length === 2 && ops[0].text === '-c' ? this.bodyProv([script], true) : null); } finally { this.positionals.pop(); }
@@ -5138,6 +5184,85 @@ function heredocText(h) {
 // group closed by a `..` that holds a `,` only in a substitution's source is a group of one alternative
 // (`{3..$(echo a,b)}` is `3..a,b`: bash's comma test reads the raw text). The alternatives expand recursively,
 // the rest of the word after the group expands on its own, and an empty word that results is dropped.
+// PATHNAME EXPANSION (2026-11-24; brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled,
+// docs/decisions.md row of that date). Bash replaces a word holding an unquoted `*`, `?` or `[…]` by the sorted
+// names it matches in the filesystem, and leaves it as written when none does; `/usr/bin/g[i]t reset --hard` runs
+// /usr/bin/git. What it matches depends on the directory the command runs in and on files the same string may
+// create first (`touch -- --hard; git reset --har[d]` runs `git reset --hard`), so no file is read here:
+//   - every such word is UNKNOWN (`globUnknown`, read wherever a brace word bash may expand is: expUnknown), in
+//     every position bash globs (braceWords: not the leading assignment and reserved words, nothing inside
+//     `[[ … ]]`), and so is a word an UNQUOTED expansion fills with such a character (`X=--har?; git reset $X`,
+//     expandWord), or a head value (`G=/usr/bin/g[i]t; $G …`, headTokens). Operator ruling 2026-11-24 (B):
+//     unknown, never matched against a consumer's directory.
+//   - a command NAME holding one is also read as each name in GLOB_NAMES its last component matches (globHead):
+//     the commands the extractor unwraps and the ones a consumer judges, each walked as a reading of its own (via
+//     `glob`), the head as written kept beside them and known: whatever else it matches is a program no consumer
+//     judges. Past MAX_VARIANTS names (`*`) it is unknown and has no readings.
+// The tokenizer's K15 `globBare` says an unquoted `*`, `?` or `[` reached the word; the text must still hold a
+// pattern (a `*`, a `?`, or a `[` with a `]` after it; bash reads a lone `[` as itself). Which of the word's glob
+// characters were quoted is not recorded, so a word with a bare one is matched with all of them live: more
+// readings than bash, never fewer, since no name a reading adds holds a glob character.
+// Stated residuals: shopt state (extglob, nocaseglob, dotglob, failglob, nullglob, GLOBIGNORE) and `set -f` are not
+// read (unknown already covers what they change in an argument; a nocaseglob command name `/usr/bin/G[I]T` is read
+// as written); a head pattern matching more than MAX_VARIANTS names is an unknown head, which the git guard judges by
+// its head-unknown arm; a builtin's name operand that is a pattern (`read F*`) is scanned for writes as written, so a
+// file named FOO in the directory, which makes it write FOO, is not seen.
+const GLOB_PATTERN_RE = /[*?]|\[[^]*\]/;
+const globActive = (x) => !!x && !!x.globBare && GLOB_PATTERN_RE.test(x.text);
+// A word whose value an expansion step makes unknown here: a brace word bash may expand (BRACE EXPANSION) or a
+// pattern bash may match (PATHNAME EXPANSION).
+const expUnknown = (x) => !!(x.braceUnknown || x.globUnknown);
+// The names a glob command name is read as: the extractor's own unwraps and every name a consumer judges.
+const CONSUMER_HEADS = ['git', 'gh', 'rm', 'rmdir', 'unlink', 'mkfs', 'chmod', 'chown', 'chgrp', 'dd', 'tee', 'truncate',
+  'shred', 'cp', 'mv', 'ln', 'install', 'rsync', 'npm', 'npx', 'pnpm', 'yarn', 'dhx-commit', 'docker', 'podman', 'nerdctl',
+  'less', 'more', 'base64', 'xxd', 'od', 'strings', 'python', 'python3', 'node', 'perl', 'ruby', 'xargs', 'find', 'nohup',
+  'time', 'timeout', 'nice', 'wsl', 'wsl.exe'];
+let globNameList = null;
+function globNames(base) {
+  if (globNameList === null) {
+    globNameList = [...new Set([...SHELLS, ...Object.keys(WRAPPERS), ...READERS, ...CODE_HEADS, ...DECLARE_COMMANDS,
+      ...ONCE_HEADS, ...WRITER_HEADS, ...CONSUMER_HEADS])].sort();
+  }
+  const re = globRegexOf(base);
+  return re === null ? [] : globNameList.filter((n) => re.test(n));
+}
+// Bash's pattern match of one path component (dotglob off: a leading `.` matches only a literal `.`), or null when
+// the text holds no pattern. A bracket bash has no single reading for (parseBracket throws) matches any character.
+function globRegexOf(pat) {
+  const cps = Array.from(pat);
+  let re = '';
+  let live = false;
+  for (let i = 0; i < cps.length;) {
+    const c = cps[i];
+    if (c === '*') { re += i === 0 ? '(?!\\.)[^/]*' : '[^/]*'; live = true; i++; continue; }
+    if (c === '?') { re += i === 0 ? '[^/.]' : '[^/]'; live = true; i++; continue; }
+    if (c === '[') {
+      let b;
+      try { b = parseBracket(cps, i); } catch (e) { b = undefined; }
+      if (b === undefined) {
+        let j = i + 2;
+        while (j < cps.length && cps[j] !== ']') j++;
+        re += i === 0 ? '[^/.]' : '[^/]';
+        live = true;
+        i = j + 1;
+        continue;
+      }
+      if (b !== null) {
+        const esc = (ch) => ch.replace(/[\\\]^\-[]/g, '\\$&');
+        const body = b.members.map(esc).join('') + b.ranges.map(([lo, hi]) => `${esc(lo)}-${esc(hi)}`).join('');
+        const cls = b.negated ? `[^/${body}]` : (body ? `[${body}]` : '(?!)');
+        re += i === 0 ? `(?!\\.)${cls}` : cls;
+        live = true;
+        i = b.end;
+        continue;
+      }
+    }
+    re += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    i++;
+  }
+  return live ? new RegExp(`^${re}$`) : null;
+}
+
 const BRACE_STOP = Symbol('brace-stop');
 // bash's brace_gobbler on dequoted text (braces.c), as tables built once per text so a whole search is
 // linear (review pass 1b: rescanning to the end from every unmatched `{` was quadratic, 8 KB of `{` took
@@ -6053,13 +6178,13 @@ function kindTriggers(kind, v) {
 
 // eval's end-of-options word: `--` as one word, its quotes removed, no expansion in it (`'--'`, `\--`).
 function endOfOptions(x) {
-  return !!x && x.text === '--' && !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown;
+  return !!x && x.text === '--' && !(x.subs || []).length && !x.expBare && !x.expDouble && !expUnknown(x);
 }
 
 // True when every word reached its shell unexpanded: a real token (not a synthetic body word)
 // holding no expanding `$` outside single quotes.
 function unexpanded(words) {
-  return words.every((x) => x && typeof x.quoted === 'string' && !x.expBare && !x.expDouble && !x.braceUnknown);
+  return words.every((x) => x && typeof x.quoted === 'string' && !x.expBare && !x.expDouble && !expUnknown(x));
 }
 
 // The words a `$NAME` head's value (suffix appended) becomes in its place, as tokens: split on
@@ -6079,7 +6204,9 @@ function headTokens(x, text, lit, empty) {
   const parts = bare ? text.split(/\s+/).filter((p) => p !== '') : [text];
   const words = parts.map((t) => (!lit && t.includes('$')
     ? { kind: 'word', text: t, quoted: bare ? 'none' : 'double', [bare ? 'expBare' : 'expDouble']: true, seg: x.seg }
-    : { kind: 'word', text: t, quoted: 'single', seg: x.seg, literal: true }));
+    : { kind: 'word', text: t, quoted: 'single', seg: x.seg, literal: true }))
+    // PATHNAME EXPANSION: bash globs an unquoted value's words (`G=/usr/bin/g[i]t; $G …`).
+    .map((wd) => (bare && GLOB_PATTERN_RE.test(wd.text) ? { ...wd, globBare: true } : wd));
   // A quoted empty fragment bash keeps as an empty command word (emptyForm): at the left of a value that is empty or
   // starts with a blank, at the right of a value that is empty or all blank. A blank-led value on the right is not one:
   // the blank is leading IFS and the empty pair sits after the last field, so `$G""` runs the value's command.
