@@ -245,8 +245,8 @@
     {
       "name": "a refresh's owed read is not joinable",
       "file": "hooks/register.tsx",
-      "old": "Promise.all([readDue($, gen), trackOwed(readOwed($, gen))",
-      "new": "Promise.all([readDue($, gen), readOwed($, gen)"
+      "old": "  const owed = trackOwed(readOwed($, gen))\n",
+      "new": "  const owed = readOwed($, gen)\n"
     },
     {
       "name": "a decline for want of a read is not recorded",
@@ -511,6 +511,12 @@
       "file": "hooks/register.tsx",
       "old": "  on('session.end', async ($, e, next) => {\n    refillAt = -Infinity\n",
       "new": "  on('session.end', async ($, e, next) => {\n"
+    },
+    {
+      "name": "the owed read waits for the banner read again, so a fork's first ask during the banner read finds no owed read to join",
+      "file": "hooks/register.tsx",
+      "old": "  const owed = trackOwed(readOwed($, gen))\n  await readBanner($, gen)\n",
+      "new": "  await readBanner($, gen)\n  const owed = trackOwed(readOwed($, gen))\n"
     }
   ]
 }
