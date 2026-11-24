@@ -232,22 +232,6 @@
         ]
       },
       {
-        "matcher": "Read|Bash",
-        "hooks": [
-          {
-            "type": "http",
-            "url": "http://127.0.0.1:8936/pretooluse",
-            "timeout": 0.3,
-            "headers": {
-              "Authorization": "Bearer ${DHX_TRIGGERS_TOKEN}"
-            },
-            "allowedEnvVars": [
-              "DHX_TRIGGERS_TOKEN"
-            ]
-          }
-        ]
-      },
-      {
         "matcher": "Agent|Task",
         "hooks": [
           {
