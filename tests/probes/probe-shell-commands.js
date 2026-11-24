@@ -2523,6 +2523,21 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
     const c = sc.extractCommands('for x in --har?; do git reset "$x"; done', SC).commands.find((y) => y.words[0] === 'git');
     return !!c && (c.unknown || []).includes(2);
   })());
+  // MIXED QUOTING (close-review round 3, 2026-11-24): a pattern word with a quoted `*`, `?`, `[` or `]` is unknown with
+  // no `,g` reading (bash matches those characters literally, which the text cannot mark); a fully quoted one is the
+  // literal word. Ground truth: reports/2026-11-24-extractor-pathname-expansion-evidence/gt-mixed.out.
+  const mq = (s) => { const f = sc.cliScoped(s).split('\0'); const i = f.lastIndexOf('rm'); return f[i - 1].replace(/,%[^,#]*/, ''); };
+  ok('PG21 FIX a partly quoted pattern word is unknown without ,g; fully quoted is known; quoted non-pattern text keeps ,g',
+    mq("rm item'*'?") === '0@1' && mq('rm item\\*?') === '0@1' && mq("rm 'item*?'") === '0' && mq('rm "item"*?').startsWith('0@1,g1')
+      && mq("rm g[a]'t'").startsWith('0@1,g1'),
+    JSON.stringify(["rm item'*'?", 'rm item\\*?', "rm 'item*?'", 'rm "item"*?', "rm g[a]'t'"].map(mq)));
+  ok('PG22 PIN a pattern value beside quoting is unknown without ,g ("item"$X); inside one quoted part it is literal',
+    mq("X='*'; rm \"item\"$X") === '0@1' && mq("X='*'; rm \"item$X\"") === '0' && mq('d=/s; rm "$d"/*').startsWith('0@1,g1'),
+    JSON.stringify(["X='*'; rm \"item\"$X", "X='*'; rm \"item$X\"", 'd=/s; rm "$d"/*'].map(mq)));
+  ok('PG23 FIX the tokenizer flags a quoted or escaped pattern character (K16 globQuoted), never an unquoted one', (() => {
+    const t = (s) => require(path.join(LIB, 'shell-tokenize.js')).tokenize(s).tokens.filter((x) => x.kind === 'word').map((x) => !!x.globQuoted);
+    return JSON.stringify(t("a'*'? b\\[ \"c?\" $'d*' e*")) === JSON.stringify([true, true, true, true, false]);
+  })());
   ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
 }
 

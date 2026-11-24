@@ -4707,6 +4707,8 @@ _run "$CWD" '/usr/bin/e[n]v git reset --hard'
 _assert_block "PG-G15: FIX a wrapper named by a pattern unwraps (bash: env git reset --hard)"
 _run "$CWD" 'ls *.md && git status --short -- src/*'
 _assert_allow "PG-G16: PIN negative control: globbed arguments of a harmless command stay allowed"
+_run_in "$_D/pg-file" "git reset --har[d']'"
+_assert_block "PG-G17: PIN a partly quoted pattern is unknown here (bash passes --har[d] as written: the quoted ] closes nothing)"
 
 
 # ── Summary ──────────────────────────────────────────────────────────────

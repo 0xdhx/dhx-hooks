@@ -37,6 +37,7 @@ K13 adds the FILLED VALUES pass: a rescan of each command whose words dhx/lib/sh
 its extractor options are exported as FILLED_OPTIONS (the extractor battery's check 4 selects by them).
 K14 runs the container rules on the container command behind a leading unquoted reserved word (`do docker run …`).
 K15 adds the per-word `globBare` pathname-expansion flag (an unquoted `*`, `?` or `[`; set only when true).
+K16 adds the per-word `globQuoted` flag (a quoted or escaped `*`, `?`, `[` or `]`; set only when true).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -2366,6 +2367,27 @@ out = once(out, "    if (ch === '{') { braceBare = true; if (buf.length === doll
            "    if (ch === '$') { dollarLen = buf.length; liveDollar = buf.length; }\n",
            'k15-default')
 
+# K16: per-word quoted pattern-character flag (2026-11-24; same brief, close-review round 3). A word whose `*`, `?`,
+# `[` or `]` reached the text from a quoted or escaped part (`'…'`, `"…"`, `$'…'`, `\*`) holds pattern characters
+# bash matches literally, which the dequoted `text` cannot tell from the active ones: `globQuoted`. A boolean,
+# never positions, set only when true. shell-commands.js reads a globBare word that is also globQuoted (mixed
+# quoting: `item'*'?`) as unknown without the goodnight guard's `,g` reading (PATHNAME EXPANSION there).
+out = once(out, "  let globBare = false;\n", "  let globBare = false;\n  let globQuoted = false;\n", 'k16-decl')
+out = once(out, "      if (globBare) tok.globBare = true;\n",
+           "      if (globBare) tok.globBare = true;\n      if (globQuoted) tok.globQuoted = true;\n", 'k16-flush')
+out = once(out, "    globBare = false;\n    liveDollar = -1;\n",
+           "    globBare = false;\n    globQuoted = false;\n    liveDollar = -1;\n", 'k16-reset')
+out = once(out, "            if (/[{},]/.test(decoded)) braceQuoted = true;\n",
+           "            if (/[{},]/.test(decoded)) braceQuoted = true;\n            if (/[*?[\\]]/.test(decoded)) globQuoted = true;\n", 'k16-ansic')
+out = once(out, "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n",
+           "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n      if (/[*?[\\]]/.test(str.slice(i + 1, end))) globQuoted = true;\n", 'k16-single')
+out = once(out, "          else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;\n",
+           "          else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;\n"
+           "          if (/[*?[\\]]/.test(rest)) globQuoted = true;\n", 'k16-double')
+out = once(out, "      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;\n",
+           "      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;\n"
+           "      if (str[i + 1] === '*' || str[i + 1] === '?' || str[i + 1] === '[' || str[i + 1] === ']') globQuoted = true;\n", 'k16-escape')
+
 # L: the tokenizer moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny re-evaluator and the
 # git destructive guard (dhx/lib/shell-commands.js): GSD #5255's dollar-quoting section (its readers and
 # decoders, which pass 1 calls) and pass 1, plus the readers' work budget cut out of pass 2 above. Sliced
@@ -2384,7 +2406,7 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 // tokenizer, which read a command four ways — false (the plain reading, as before GSD #5255),
 // 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
-// `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` glob flag, its `frags`
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` / `globQuoted` glob flags, its `frags`
 // quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end
 // and the nested `${{…}}` end of the plain reading).
 // A parser fix goes into that script and both files are rebuilt together.

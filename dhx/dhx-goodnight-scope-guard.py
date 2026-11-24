@@ -949,7 +949,7 @@ def judge_gh_api(args, raw, cwd, unknown_at, step):
     return [Finding(step, "endpoint", endpoint, "%s %s" % (method, endpoint))]
 
 
-def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
+def judge_delete(args, cwd, worktree, created, unknown_at, hints, step, globbed=lambda i: False):
     out, opts, operands = [], True, 0
     for i, a in enumerate(args):
         if opts and a == "--":
@@ -975,8 +975,10 @@ def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
         if r is None:
             out.append(Finding(step, unknown="relative path %r after a directory change the guard cannot follow" % a))
             continue
+        # Only a word the extractor marks `,g` is a pattern bash expands (`globbed`); a quoted one (`'x*'`) is the
+        # literal name, a partly quoted one (`item'*'?`) is unknown (above).
         hits = [r]
-        if any(ch in a for ch in "*?["):
+        if globbed(i):
             try:
                 hits = bash_glob(a, cwd) or [r]  # no match: bash passes it literally
             except PatternUnknown as e:
@@ -1029,7 +1031,8 @@ def judge(payload, inv, grant):
         # PATHNAME EXPANSION (2026-11-24, docs/decisions.md row of that date): a `,g<i>` word is matched
         # against this command's directory. A match leaves it unknown (refused wherever a run-time word is);
         # none reads it as the literal word bash passes. A delete operand is matched by judge_delete itself,
-        # which judges each name it matches.
+        # which judges each name it matches. A word with pattern characters and no `,g` is either quoted (the
+        # literal word) or partly quoted (unknown: MIXED QUOTING in shell-commands.js).
         if globs and head not in ("rm", "rmdir", "unlink"):
             unknown = unknown | {g for g in globs if g < len(words) and glob_matches(words[g], cwd)}
         if head in ("cd", "pushd", "popd"):
@@ -1137,8 +1140,9 @@ def judge(payload, inv, grant):
         elif head in ("rm", "rmdir", "unlink"):
             created = created or Created(payload["transcript_path"], payload.get("tool_use_id"))
             ua = lambda k, unknown=unknown: (k + 1) in unknown
+            gb = lambda k, globs=globs: (k + 1) in globs
             verb = " ".join([words[0]] + [w for w in words[1:] if w.startswith("-") and w != "--"][:3])
-            findings += judge_delete(words[1:], cwd, worktree, created, ua, hints, verb)
+            findings += judge_delete(words[1:], cwd, worktree, created, ua, hints, verb, gb)
     return findings
 
 

@@ -2585,7 +2585,9 @@ class Extractor {
     const sub = (x.subs || []).length > 0;
     const mixed = mixedExpansion(x);
     if (mixed && x.quoted === 'single') return [{ parts: [x.text], unknown: true, changed: false }];
-    if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub || !!x.globUnknown, changed: false, glob: !sub && !!x.globUnknown }];
+    // MIXED QUOTING (K16 `globQuoted`): a pattern word holding a quoted `*`, `?`, `[` or `]` (`item'*'?`) has
+    // characters bash matches literally that its text cannot mark, so it is unknown with no `glob` reading.
+    if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub || !!x.globUnknown, changed: false, glob: !sub && !!x.globUnknown && !x.globQuoted }];
     if ((x.quoted === 'none' || x.expBare) && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
     const re = new RegExp((this.opts.altValues ? REF_ALT_RE : REF_RE).source, 'g');
     let alts = [{ t: '', unknown: false }];
@@ -2627,7 +2629,13 @@ class Extractor {
       for (const a of alts) {
         if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
-        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && GLOB_PATTERN_RE.test(v)) });
+        // A value with pattern characters in a word that also holds quoting (`"item"$X`, `"$d"/*`): which of them bash
+        // matches literally is not knowable here (`qg`: unknown, no `glob` reading).
+        else for (const v of vals) {
+          const pv = GLOB_PATTERN_RE.test(v);
+          next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && pv),
+            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)) });
+        }
       }
       if (next.length > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
@@ -2641,8 +2649,10 @@ class Extractor {
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
       const other = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       // `glob`: unknown only because bash may glob the filled text (PATHNAME EXPANSION): `parts` is that pattern.
-      const glob = !other && (!!x.globUnknown || !!a.globbed);
-      return { parts, unknown: other || !!x.globUnknown || !!a.globbed, changed, glob };
+      const pat = !!x.globUnknown || !!a.globbed;
+      const mix = !!a.qg || (pat && !!x.globQuoted);
+      const glob = !other && pat && !mix;
+      return { parts, unknown: other || pat || mix, changed, glob };
     });
   }
 

@@ -512,6 +512,22 @@ hook "$TP" "$WT" "$LED" "shopt -s dotglob; rm -rf $R/gw-dot/*"
 expect_deny "GW28 shopt -s dotglob makes * match .secret outside the worktree: refused" "shell option"
 hook "$TP" "$WT" "$LED" "GLOBIGNORE=x; rm -rf $R/gw-dot/*"
 expect_deny "GW29 GLOBIGNORE also turns dotglob on: refused" "shell option"
+# GW30-GW34: MIXED QUOTING (close-review round 3). A pattern word with a quoted `*`, `?`, `[` or `]` reaches this
+# guard unknown with no `,g` (bash matches those literally, which the text cannot mark), so it is refused as filled
+# in at run time; a fully quoted word is the literal name; only a `,g` word is globbed. Ground truth:
+# reports/2026-11-24-extractor-pathname-expansion-evidence/gt-mixed.out. Control: GW30, GW31 and GW34 fail on
+# cc566986's extractor and guard (GW30 named itemxa there; GW31 and GW34 globbed a quoted word).
+GQ="$R/gw-mixed"; mkdir -p "$GQ" && : > "$GQ/itemxa" || perr "mkdir gw-mixed"
+hook "$TP" "$WT" "$LED" "rm -f $GQ/item'*'?"
+expect_deny "GW30 round 3's item'*'? beside itemxa: unknown, never read as the name itemxa" "filled in at run time" -- "itemxa"
+hook "$TP" "$WT" "$LED" "rm -f '$GQ/item*?'"
+expect_allow "GW31 the fully quoted word is the literal name, which names nothing there"
+hook "$TP" "$WT" "$LED" "rm -f $GQ/item*?"
+expect_deny "GW32 the unquoted pattern matches itemxa outside the worktree" "$GQ/itemxa"
+hook "$TP" "$WT" "$LED" "X='*'; rm -f \"$GQ/item\"\$X"
+expect_deny "GW33 a pattern value beside quoting is unknown" "filled in at run time" -- "itemxa"
+hook "$TP" "$WT" "$LED" "X='*'; rm -f \"$GQ/item\$X\""
+expect_allow "GW34 the same value inside the quotes is the literal name"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

@@ -6,7 +6,7 @@
 // tokenizer, which read a command four ways — false (the plain reading, as before GSD #5255),
 // 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
-// `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` glob flag, its `frags`
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` / `globQuoted` glob flags, its `frags`
 // quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end
 // and the nested `${…}` end of the plain reading).
 // A parser fix goes into that script and both files are rebuilt together.
@@ -1037,6 +1037,7 @@ function tokenize(str, reading, opts = {}) {
   let braceEsc = false;
   let dollarLen = -1;
   let globBare = false;
+  let globQuoted = false;
   let liveDollar = -1;
   let frags = null;
   const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };
@@ -1063,6 +1064,7 @@ function tokenize(str, reading, opts = {}) {
       if (frags) Object.defineProperty(tok, 'frags', { value: { of: buf, list: frags, raw: str.slice(wstart, wend) } });
       if (braceBare) { tok.braceBare = true; if (braceQuoted) tok.braceQuoted = true; if (braceEsc) tok.braceEsc = true; }
       if (globBare) tok.globBare = true;
+      if (globQuoted) tok.globQuoted = true;
       tokens.push(tok);
     }
     buf = '';
@@ -1075,6 +1077,7 @@ function tokenize(str, reading, opts = {}) {
     braceEsc = false;
     dollarLen = -1;
     globBare = false;
+    globQuoted = false;
     liveDollar = -1;
     frags = null;
     quoted = 'none';
@@ -1135,6 +1138,7 @@ function tokenize(str, reading, opts = {}) {
           } else {
             const from = buf.length;
             if (/[{},]/.test(decoded)) braceQuoted = true;
+            if (/[*?[\]]/.test(decoded)) globQuoted = true;
             buf += decoded;
             frag(from, 'S');
             if (decoded.endsWith('$')) dollarLen = buf.length;
@@ -1183,6 +1187,7 @@ function tokenize(str, reading, opts = {}) {
       const j = str.indexOf("'", i + 1);
       const end = j === -1 ? str.length : j;
       if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;
+      if (/[*?[\]]/.test(str.slice(i + 1, end))) globQuoted = true;
       { const from = buf.length; buf += str.slice(i + 1, end); frag(from, end === i + 1 && j !== -1 ? 'E' : 'S'); }
       if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;
       i = end + 1;
@@ -1218,6 +1223,7 @@ function tokenize(str, reading, opts = {}) {
           if (rest === '{' && (dqParam > 0 || str[at - 1] === '$')) dqParam++;
           else if (rest === '}' && dqParam > 0) dqParam--;
           else if (rest === '{' || rest === '}' || (rest === ',' && dqParam === 0)) braceQuoted = true;
+          if (/[*?[\]]/.test(rest)) globQuoted = true;
           buf += rest;
           if (rest === '$') dollarLen = buf.length;
         }
@@ -1235,6 +1241,7 @@ function tokenize(str, reading, opts = {}) {
       if (expectTag) expectTag.escaped = true;
       braceEsc = true;
       if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;
+      if (str[i + 1] === '*' || str[i + 1] === '?' || str[i + 1] === '[' || str[i + 1] === ']') globQuoted = true;
       if (i + 1 < str.length) { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }
       i += 2;
       continue;
