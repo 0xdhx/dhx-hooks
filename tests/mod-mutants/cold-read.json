@@ -207,6 +207,12 @@
       "new": "NEG.test(l.text)) return j"
     },
     {
+      "name": "any yes/no after a bold question is an answer",
+      "file": "hooks/prefilter.ts",
+      "old": "(?:yes|no)(?:[.,;:!—–]|\\s+[—–-](?:\\s|$)|\\s*$)/i",
+      "new": "(?:yes|no)\\b/i"
+    },
+    {
       "name": "answered question is an ask",
       "file": "hooks/prefilter.ts",
       "old": "(l.kind === 'para' || l.indent <= 1)) return !/",

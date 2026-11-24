@@ -22,7 +22,23 @@
 #     rows:   [ { block: "action"|"pr", id, url, tag, labels[≤3], subject_key, origin_report,
 #                 polled (ISO, UTC) | null, overdue, action } ],
 #     health: { timer_stale: {fire_at, threshold_hours} | null, polls_degraded, failing_items[],
-#               drift_count, audit_pending } }
+#               drift_count, audit_pending },
+#     board:  { status, generated_at (ISO, UTC, seconds) | null, revise: [row], activity: [row + {event}] } }
+#
+# THE BOARD KEY (2026-11-24, cross-repo shape A; steer-point rulings F1/F2 of
+# reports/2026-11-24-presteer-opsband-revise-count-evidence/). Read from the board snapshot the cross-repo
+# status driver publishes after every poll (watch/status-board.json, schema `dhx-watch-board-snapshot/1`,
+# contract cross-repo watch/README.md § "The board snapshot"), never re-derived: rank, court and event are
+# the board's. `status`: ok | stale (generated_at older than the snapshot's stale_after_s) | partial (the
+# board reported a partial fetch or a truncated authored-PR search) | missing | unparseable | invalid |
+# unjoined (the watchlist could not be read, so no snooze could be honoured);
+# rows are kept on stale and partial, so a reader marks them, and are [] otherwise. A row is
+# {url, ref, title, watch_id, rank, verdict, next_action}. `revise`: our own PRs at ranks 0-2 (CI red,
+# changes requested, conflicting), the set /dhx:upstream revise reads. `activity`: rank-3 ball-ours rows
+# carrying an actionable event, ours or watched, less any whose watch_id is an `action` row here and any
+# revise URL. Both drop rows the watchlist has snoozed or not active, joined on the board's `watch_id` (the
+# board itself never reads snooze). The `rows` block never reads the board: `N action` stays the poller's
+# (operator ruling F1, 2026-11-24). Text mode does not render it.
 #
 # READY ROWS READ THE VIEW (D-01, D-10, D-14, D-55; contract cross-repo
 # docs/notifications/dhx-signals-view-1.md § Reader rules). Membership is the stamped `pr_ready` when
@@ -50,11 +66,12 @@
 #   ~/repos/cross-repo/scripts/watch/tests/probe-dhx-watch-digest.sh, probe-dhx-watch-e2e.sh,
 #   probe-dhx-watch-check.sh (reads --json health.drift_count)
 # and opsband's band reads `--json` (`watchRowsFromBanner`, schema `dhx-watch-banner/1`, every row field
-# and the action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16). Opsband no longer
+# and the action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16; `boardFromBanner`, the
+# `board` key, since 2026-11-24). Opsband no longer
 # reads the text (its inbox and history strips retired with F2, 2026-11-21). There is NO automated sync
 # across either boundary; change an emitted line or a `--json` field and update those readers in the
 # SAME change.
-# Hooks-side pins: tests/probes/probe-watch-action-render.js (rows, forms, --json),
+# Hooks-side pins: tests/probes/probe-watch-action-render.js (rows, forms, --json, the board key (21)),
 # probe-watch-health-render.js (health lines), probe-watch-digest-scan.sh (no history, no cursor, the
 # stdin envelope).
 # Emitted lines, in D-11 order (lead token · trigger):
@@ -101,6 +118,9 @@ WATCH_DIR="${DHX_WATCH_DIR:-$HOME/repos/cross-repo/watch}"
 WATCHLIST="$WATCH_DIR/watchlist.json"
 VIEW="$WATCH_DIR/signals-view.json"
 HEARTBEAT="$WATCH_DIR/signals-heartbeat.json"
+# The board snapshot (cross-repo `dhx-watch-status.cjs status --mine --publish`, written after every
+# poll; contract cross-repo watch/README.md § "The board snapshot"). Read for the `board` key only.
+BOARD="${DHX_WATCH_BOARD:-$WATCH_DIR/status-board.json}"
 # Health cache (cross-repo D-08 producer scripts/watch/dhx-watch-health.cjs, recomputed every
 # SessionStart through scripts/watch-health-refresh.sh, its single publisher): read, never recomputed (D-06). Shown only while computed_at is under
 # 1 h old and its last refresh is ok (a timed-out or failed refresh keeps the old verdict with refresh != "ok", 2026-11-21) — the
@@ -192,13 +212,46 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
                 | (now - $p) > (($cad + 2) * 3600)) end) };
   def bare($block): {block: $block, id: (.id | str), url: (.url | str), tag: "untagged", labels: [],
     subject_key: (.subject_key | str), origin_report: null, polled: null, overdue: false};
+  ( [ $items[] | select(live and .action_state == "awaiting_us"
+                         and ((pr_ready | not) or (view_action.kind != "upstream_pr")))
+       | (try base("action") catch bare("action")) + {action: null} ] ) as $actrows
+  | def board_row: { url: (.url | str), ref: (.ref | str), title: (.title | str), watch_id: (.watch_id | str),
+      rank: .urgency_rank, verdict: (.verdict | str), next_action: (.next_action | str) };
+  def board_doc($st; $g; $rv; $av): { status: $st, generated_at: $g, revise: $rv, activity: $av };
   { schema: "dhx-watch-banner/1",
     view: { status: (if ($vstatus == "ok" or $vstatus == "stale") and ($faults | length) > 0 then $faults[0] else $vstatus end) },
-    rows: ( [ $items[] | select(live and .action_state == "awaiting_us"
-                                and ((pr_ready | not) or (view_action.kind != "upstream_pr")))
-              | (try base("action") catch bare("action")) + {action: null} ]
+    rows: ( $actrows
           + [ $items[] | select(live and pr_ready)
               | (try (base("pr") + {action: view_action}) catch (bare("pr") + {action: fallback("row-invalid")})) ] ),
+    board: (try (
+      ($bdraw | try fromjson catch null) as $b
+      | if $boardfile != "present" then board_doc("missing"; null; []; [])
+        elif $b == null then board_doc("unparseable"; null; []; [])
+        elif ($b | obj | not) or ($b.snapshot | obj | not) or ($b.snapshot.schema | str) != "dhx-watch-board-snapshot/1"
+             or ($b.rows | type) != "array" or ($b.generated_at | iso_ts) == null then board_doc("invalid"; null; []; [])
+        elif ($wl | obj | not) or ($wl.items | type) != "array" then board_doc("unjoined"; null; []; [])
+        else ($b.generated_at | iso_ts) as $g
+          | (if ($b.snapshot.stale_after_s | type) == "number" and $b.snapshot.stale_after_s > 0 then $b.snapshot.stale_after_s else 7200 end) as $sa
+          | (if (now - $g) > $sa then "stale"
+             elif $b.partial == true or (($b.bounds | obj) and $b.bounds.authored_truncated == true) then "partial"
+             else "ok" end) as $st
+          | ([ $items[] | select((.id | type) == "string") | {key: .id, value: .} ] | from_entries) as $byid
+          | ([ $actrows[] | .id | select(type == "string") ]) as $actids
+          | def quiet: (.watch_id | str) as $w
+              | $w != null and ($byid[$w] // null) as $it | $it != null and ($it.status != "active" or ($it | snoozed));
+            ([ $b.rows[] | select(obj and .kind == "pr" and .authored == true and (.urgency_rank | type) == "number"
+                                  and .urgency_rank >= 0 and .urgency_rank <= 2 and (.url | str) != null)
+               | select(quiet | not) | board_row ]) as $rv
+          | ([ $rv[] | .url ]) as $rvurls
+          | ([ $b.rows[] | select(obj and .kind != "error" and .court == "ball_ours" and .urgency_rank == 3
+                                  and (.actionable_event | str) != null and (.url | str) != null
+                                  and (.authored == true or (.watch_id | str) != null))
+               | select(quiet | not)
+               | select(((.watch_id | str) as $w | $w != null and ($actids | index($w)) != null) | not)
+               | select(.url as $u | ($rvurls | index($u)) == null)
+               | board_row + {event: (.actionable_event | str)} ]) as $av
+          | board_doc($st; ($g | todate); $rv; $av)
+        end) catch board_doc("invalid"; null; []; [])),
     health: ( ($hcraw | try fromjson catch null) as $hc
       | (if ($hc | obj) and ($hc.schema_version == 1 or $hc.schema_version == "1")
          then ($hc.computed_at | iso_ts) else null end) as $hct
@@ -217,16 +270,19 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
 # no watchlist, view or heartbeat, so a fault in those files cannot reach it: it is the fallback
 # that keeps the health lines alive when the full derivation fails.
 derive() {
-  local wl=$WATCHLIST view=$VIEW hb=$HEARTBEAT viewfile=absent
-  if [ "$1" = health-only ]; then wl=/dev/null; view=/dev/null; hb=/dev/null; fi
+  local wl=$WATCHLIST view=$VIEW hb=$HEARTBEAT viewfile=absent bd=$BOARD boardfile=absent
+  if [ "$1" = health-only ]; then wl=/dev/null; view=/dev/null; hb=/dev/null; bd=/dev/null; fi
   [ -e "$view" ] && viewfile=present
-  [ "$1" = health-only ] && viewfile=absent
+  [ -e "$bd" ] && boardfile=present
+  [ "$1" = health-only ] && viewfile=absent && boardfile=absent
   jq -nc "$DERIVE" \
     --rawfile wlraw <(cat -- "$wl" 2>/dev/null) \
     --rawfile viewraw <(cat -- "$view" 2>/dev/null) \
     --arg viewfile "$viewfile" \
     --rawfile hbraw <(cat -- "$hb" 2>/dev/null) \
-    --rawfile hcraw <(cat -- "$HEALTH_CACHE" 2>/dev/null) 2>/dev/null
+    --rawfile hcraw <(cat -- "$HEALTH_CACHE" 2>/dev/null) \
+    --rawfile bdraw <(cat -- "$bd" 2>/dev/null) \
+    --arg boardfile "$boardfile" 2>/dev/null
 }
 
 ROWS_FAULT=0

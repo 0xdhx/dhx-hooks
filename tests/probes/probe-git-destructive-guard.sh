@@ -4623,6 +4623,21 @@ _run "$CWD" 'X=--soft; git reset ${X:-${Y:-a}}'
 _assert_allow "RD-G8: PIN negative control: a set --soft keeps its value past a nested default"
 _run "$CWD" 'X=--soft; git reset ${X:-"}"}'
 _assert_allow "RD-G9: PIN negative control: a set --soft keeps its value past a quoted }"
+# A `$'…'` span's `\'` does not close it, so the reference ends at the `}` after it (close review round 1,
+# 2026-11-24: an end read past that `}` dropped the suffix, so `--` + `hard` read as the harmless `--`).
+_rd_c=$(cat <<'RDEOF'
+X=--; git reset ${X:-$'\''}hard
+RDEOF
+)
+_run "$CWD" "$_rd_c"
+_assert_block "RD-G10: FIX a set value keeps the suffix after an ANSI-C default (bash: git reset --hard)"
+_rd_c=$(cat <<'RDEOF'
+F=--; git push origin ${F:-$'\''}force
+RDEOF
+)
+_run "$CWD" "$_rd_c"
+_assert_block "RD-G11: FIX the same for push (bash: git push origin --force)"
+unset _rd_c
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

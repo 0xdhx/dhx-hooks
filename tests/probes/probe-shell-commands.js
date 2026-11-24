@@ -2399,7 +2399,9 @@ for (const [id, s] of [['RD1', 'X=--hard; git reset ${X:-${Y:-a}}'], ['RD2', 'X=
 // none of `${`, a quote or a backslash is still computed.
 for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset ${X:-${Y:-a}}', '--soft', false],
   ['RD8', 'FIX', 'X=--soft; git reset "${X:-\'}\'}"x', '--softx', false], ['RD9', 'FIX', 'git reset ${X:-"--hard"}', null, true],
-  ['RD10', 'PIN', 'git reset ${X:-${Y:---hard}}', null, true], ['RD11', 'PIN', 'git reset ${X:-a}', 'a', false]]) {
+  ['RD10', 'PIN', 'git reset ${X:-${Y:---hard}}', null, true], ['RD11', 'PIN', 'git reset ${X:-a}', 'a', false],
+  // A `$'…'` span's `\\'` does not end it (close review round 1): the reference ends at the `}` after the span.
+  ['RD12', 'FIX', "X=--; git reset ${X:-$'\\''}hard", '--hard', false], ['RD13', 'FIX', "X=ok; git reset ${X:-$'a\\'b'}tail", 'oktail', false]]) {
   let rec = null;
   try { rec = sc.extractCommands(s, SCOPED).commands.find((c) => c.words[0] === 'git'); } catch (e) { rec = { threw: e.message }; }
   const unk = !!(rec && rec.unknown && rec.unknown.includes(2));
