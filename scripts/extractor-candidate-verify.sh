@@ -44,6 +44,11 @@
 #              carries "via": "no-extractor", a WIRING plant: cand tree vs the cand tree with
 #              dhx/lib/shell-commands.js removed. A wiring plant proves only that the driver reaches the
 #              candidate's lib; use it for a hook no shape of the change can move, and the summary says so.
+#              It must be a call the hook's own fallback misses, or it cannot move: a bare `git reset --hard`,
+#              `rm -rf src` or `gh issue create` is judged the same without the lib (2026-11-23, three such
+#              plants left a run UNVERIFIED). Ones that move: guard `bash -c 'git reset --hard'`, scope
+#              `bash -c 'rm -rf src'`, gh a REST GET beside a read-only `gh api graphql … -F owner=…` (the
+#              whole-command fallback credits the -F to the GET and denies; the extractor reads each call).
 #   5 determinism  Every differing call extracted twice under both option sets: unstable outputs or a
 #              head-splice marker (__dhx_rest_) in any output is a FAILURE.
 #

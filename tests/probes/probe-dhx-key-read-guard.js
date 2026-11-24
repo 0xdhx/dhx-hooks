@@ -193,6 +193,13 @@ expect('docker run -v ~:/h (home)', cbash('docker run -v ~:/h alpine ls'), 'bloc
 expect('docker run -v /:/host', cbash('docker run -v /:/host alpine ls'), 'block');
 expect('docker run -v $X:/x (bare variable)', cbash('docker run -v $X:/x alpine ls'), 'block');
 expect('docker run -v /mnt/c/Users/WINUSER (Windows home)', cbash('docker run -v /mnt/c/Users/WINUSER/w alpine ls'), 'block');
+// Behind a wrapper (GSD 1.19.0 #5627): through v1.14.0 the operand loop took `timeout`'s duration for
+// the command, so a broad mount behind `timeout N` was never judged (the 2026-11-23 corpus replay: 99
+// such calls, all `timeout … docker`).
+expect('timeout 5 docker run -v ~:/h (wrapped home)', cbash('timeout 5 docker run -v ~:/h alpine sh /h/x.sh'), 'block', /broad host directory/);
+expect('timeout -s KILL 30 docker run -v .:/app', cbash('timeout -s KILL 30 docker run -v .:/app alpine sh'), 'block', /broad host directory/);
+expect('sudo -u root docker run -v ~:/h', cbash('sudo -u root docker run -v ~:/h alpine ls'), 'block', /broad host directory/);
+expect('timeout 60 docker compose config', cbash('timeout 60 docker compose -f x.yml config'), 'block', /renders env_file VALUES/);
 
 console.log('--- container: must BLOCK (compose config renders env_file values) ---');
 expect('docker compose config', cbash('docker compose -f x.yml config'), 'block', /renders env_file VALUES/);
@@ -203,6 +210,7 @@ expect('docker run alpine true', cbash('docker run alpine true'), 'allow');
 expect('docker compose up -d', cbash('docker compose up -d'), 'allow');
 expect('docker compose down -v', cbash('docker compose down -v'), 'allow');
 expect('docker run -v ./data:/data (named subdir)', cbash('docker run -v ./data:/data alpine ls /data'), 'allow');
+expect('timeout 5 docker run -v ./data:/data (wrapped, named subdir)', cbash('timeout 5 docker run -v ./data:/data alpine ls /data'), 'allow');
 expect('docker run -v $PWD/data:/data', cbash('docker run -v $PWD/data:/data alpine ls'), 'allow');
 expect('docker run -v <abs subdir>:/r:ro', cbash(`docker run -v ${path.join(repo, 'data')}:/r:ro alpine ls`), 'allow');
 expect('docker run -v /tmp/x-episodes:/e', cbash('docker run -v /tmp/x-episodes:/e alpine ls'), 'allow');
@@ -501,7 +509,10 @@ function expectMutant(label, file, payload, want, re) {
   if (got === want && (!re || re.test(r.stderr))) { pass++; console.log(`OK   ${label} → ${got}`); }
   else { fail++; console.log(`FAIL ${label} → ${got} (want ${want}) stderr=${(r.stderr || '').slice(0, 160)}`); }
 }
-const THROW_SCAN = ['    const hit = findKeyRead(command, 0);', '    const hit = (() => { throw new Error("planted"); })();'];
+// The main scan line (GSD 1.19.0 #5513 appended the other heredoc readings to it). The bare
+// `findKeyRead(command, 0);` text also occurs inside findKeyReadUnderOtherReadings, which runs only
+// for heredoc commands, so anchoring on it alone would plant the throw where this payload never goes.
+const THROW_SCAN = ['    const hit = findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);', '    const hit = (() => { throw new Error("planted"); })();'];
 const THROW_CONTAINER = ['    const texts = operands.map((w) => w.text);', '    throw new Error("planted");'];
 const OLD_CRASH = ['const ON_CRASH = HOOK_ON_CRASH.DENY;', 'const ON_CRASH = HOOK_ON_CRASH.ALLOW;'];
 const OLD_CONTAINER_CATCH = ['  } catch (e) {\n    containerHitCode = null;\n    throw e;\n  }', '  } catch {\n    containerHitCode = null;\n  }'];

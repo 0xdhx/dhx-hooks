@@ -2,7 +2,7 @@
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record,
+// gsd-hook-version 1.19.0, sha256 48bf0a185be5be4b…, plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
 // `braceBare` / `braceQuoted` / `braceEsc` brace flags, its `frags` quoted fragments, opt-in word spans and
 // the heredoc token's `tagEscaped`).
@@ -16,6 +16,26 @@
 // ---------------------------------------------------------------------------
 // Bash command scan — pass 1: tokenizer
 // ---------------------------------------------------------------------------
+
+// Which reading of a heredoc the scan is making (#5513). The guard scans a command that
+// opens a heredoc under every reading below and denies if any of them finds a secret read
+// (see findKeyReadUnderOtherReadings), so a change of reading can add a denial but
+// never remove one.
+//  - heredocBodiesSkippedInSpans: bash 5 skips the bodies of heredocs opened inside a
+//    `$( )` span when it looks for the closing `)`; bash 3.2.57 (still `/bin/bash` on
+//    macOS) does not, so a `)` on a body line closes the substitution and the rest of
+//    that line runs as the OUTER command.
+//  - heredocTagsAsWords: an unquoted tag is a bash word (a CR and a substitution belong
+//    to it). false is the earlier reading, where the tag stopped at any whitespace and at
+//    `(`: kept as a reading so nothing the guard denied before is allowed now.
+let heredocBodiesSkippedInSpans = true;
+let heredocTagsAsWords = true;
+// dhx: the key-read guard's findKeyReadUnderOtherReadings switches readings through this; every
+// other consumer keeps bash 5's (both true).
+function setHeredocReading(bodiesSkipped, tagsAsWords) {
+  heredocBodiesSkippedInSpans = bodiesSkipped;
+  heredocTagsAsWords = tagsAsWords;
+}
 
 // Index of the `'` closing a `$'…'` ANSI-C span whose opening quote is at `i`, or
 // str.length when unterminated. A backslash escapes the next character, so `\'`
@@ -212,7 +232,7 @@ function scanParenClose(str, i, heredocTags) {
         continue;
       }
     }
-    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+    if (heredocBodiesSkippedInSpans && ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
       const tag = readHeredocTag(str, i + 2);
       heredocTags.push(tag);
       i = tag.end;
@@ -319,7 +339,34 @@ function readHeredocTag(str, i) {
     i = j === -1 ? str.length : j + 1;
   } else {
     if (str[i] === '\\') { quoted = true; i++; }
-    while (i < str.length && !/[\s;&|<>()]/.test(str[i])) tag += str[i++];
+    // #5513: an unquoted tag is a bash WORD. It ends only at a metacharacter (space, tab,
+    // newline, `;&|<>()`): a carriage return is not one, so `EOF` + CR is the tag and the
+    // CRLF terminator line matches it; and a substitution inside the word belongs to it,
+    // taken literally (`E$(x)F` waits for the line `E$(x)F`).
+    while (i < str.length && !(heredocTagsAsWords ? /[ \t\n;&|<>()]/ : /[\s;&|<>()]/).test(str[i])) {
+      if (!heredocTagsAsWords) { tag += str[i++]; continue; }
+      if (str[i] === '$' && str[i + 1] === '(') {
+        const e = findParenClose(str, i + 2);
+        tag += str.slice(i, e + 1);
+        i = e + 1;
+        continue;
+      }
+      if (str[i] === '$' && str[i + 1] === '{') {
+        const j = str.indexOf('}', i);
+        const e = j === -1 ? str.length - 1 : j;
+        tag += str.slice(i, e + 1);
+        i = e + 1;
+        continue;
+      }
+      if (str[i] === '`') {
+        const j = str.indexOf('`', i + 1);
+        const e = j === -1 ? str.length - 1 : j;
+        tag += str.slice(i, e + 1);
+        i = e + 1;
+        continue;
+      }
+      tag += str[i++];
+    }
   }
   return { tag, quoted, stripTabs, end: i };
 }
@@ -535,6 +582,7 @@ function tokenize(str, opts = {}) {
       hasWord = true;
       const e = findParenClose(str, i + 2);
       { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
+      if (expectTag && heredocTagsAsWords) buf += str.slice(i, e + 1); // #5513: the tag is taken literally
       i = e + 1;
       continue;
     }
@@ -557,6 +605,7 @@ function tokenize(str, opts = {}) {
       const j = str.indexOf('`', i + 1);
       const e = j === -1 ? str.length : j;
       { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
+      if (expectTag && heredocTagsAsWords) buf += str.slice(i, e + 1); // #5513: the tag is taken literally
       i = e + 1;
       continue;
     }
@@ -588,6 +637,14 @@ function tokenize(str, opts = {}) {
         heredocs = [];
         i = r.end;
       }
+      continue;
+    }
+
+    // #5513: a CR is not a bash metacharacter, so inside a heredoc tag it is part of the word
+    // (a CRLF command's terminator line is `EOF` + CR).
+    if (ch === '\r' && expectTag && hasWord && heredocTagsAsWords) {
+      buf += ch;
+      i++;
       continue;
     }
 
@@ -692,4 +749,4 @@ function tokenize(str, opts = {}) {
 }
 
 
-module.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };
+module.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize, setHeredocReading };

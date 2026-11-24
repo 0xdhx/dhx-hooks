@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build dhx/dhx-key-read-guard.js from GSD's gsd-secret-read-guard.js (1.14.0).
+"""Build dhx/dhx-key-read-guard.js from GSD's gsd-secret-read-guard.js (the release TAG below).
 
 The source is the gsd-core fork's release TAG, not the live ~/.claude/hooks copy: the live
 file moves with every /gsd:update (1.15.0 on 2026-09-29 broke the old live-file read), while
@@ -9,8 +9,9 @@ installed byte stream of that release (sha asserted below).
 Re-sync after a GSD update: diff the new GSD guard against the vendored parser, then bump
 TAG + EXPECT_SHA and re-run `python3 scripts/vendor-dhx-key-read-guard.py`; the probe
 (tests/probes/probe-dhx-key-read-guard.js) must stay green. An anchor that no longer
-matches exactly once aborts the build rather than guessing. Do NOT re-sync to 1.15.0 blind:
-its #4639 `--env-file` exemption is exactly the door the container scan below closes.
+matches exactly once aborts the build rather than guessing. GSD carries a #4639 `--env-file`
+exemption from 1.15.0 on; it is exactly the door the container scan below closes, so the build cuts
+it (search `#4639`) and a re-sync must keep it cut.
 
 Most replacements must match EXACTLY once (asserted), so the delta against the vendored
 source stays small and auditable; the section swaps (D, E, F, I) slice between two anchors.
@@ -25,13 +26,17 @@ K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
                (dhx/ hooks are live for every session the moment they are written)
+
+The 2026-11-22 re-sync's design calls (two landings, tokenizer contract, upstream extras dropped,
+replay bar) were operator-decided; their brief, pass and resolution:
+presteer-evidence: reports/2026-11-22-presteer-key-guard-resync-evidence/presteer-release-1.json
 """
 import argparse, hashlib, pathlib, subprocess
 
 FORK = pathlib.Path.home() / 'repos/gsd-core-fork'
-TAG = 'v1.14.0'
+TAG = 'v1.19.0'
 DST = pathlib.Path(__file__).resolve().parent.parent / 'dhx' / 'dhx-key-read-guard.js'
-EXPECT_SHA = '486ca81ea2e44050'
+EXPECT_SHA = '48bf0a185be5be4b'
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--src')
@@ -77,7 +82,7 @@ HEADER = f"""#!/usr/bin/env node
 //
 // PROVENANCE — VENDORED, DETACHED. The Bash operand parser (tokenize, substitutions,
 // heredocs, eval / bash -c / xargs / source handling, Grep glob analysis) is copied from
-// GSD's hooks/gsd-secret-read-guard.js (gsd-hook-version 1.14.0, sha256 {sha[:16]}…),
+// GSD's hooks/gsd-secret-read-guard.js (gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…),
 // with lib/hook-exit.js and lib/filename-classification.js inlined. /gsd:update does NOT
 // touch this file: a GSD parser fix must be hand-synced here — rebuild with
 // `python3 scripts/vendor-dhx-key-read-guard.py` (it asserts the source sha). GSD's own guard keeps running beside
@@ -92,7 +97,7 @@ HEADER = f"""#!/usr/bin/env node
 // CONTAINER RUNTIMES (dhx addition, 2026-09-29 — hooks docs/decisions.md row of that date).
 // docker / docker.exe / docker-compose / podman / podman-compose / nerdctl open a file for the
 // agent and the container can print it back RENAMED (`-v <dotenv>:/s … cat /s`), which no
-// text guard sees; GSD 1.15.0 (#4639) also exempts the `--env-file` value by design. In a
+// text guard sees; GSD 1.15.0+ (#4639) also exempts the `--env-file` value, which this build cuts. In a
 // runtime segment EVERY operand is scanned (compose takes --env-file before its subcommand):
 // the --env-file and --secret src=/source= values and the HOST side of -v / --volume /
 // --mount source=|src= are denied when they name a dotenv-class file (the GSD predicate,
@@ -391,7 +396,22 @@ function grepGlobSelectsSecret(grepPath, glob) {
 }
 
 """
-OPERANDS = r"""// ---------------------------------------------------------------------------
+OPERANDS = r"""// `@file` (curl -d), `--flag=value`, `-Xvalue` → the operand that names the file. Upstream
+// v1.14.0's helper, kept by dhx when GSD 1.19.0 folded it into operandNamesSecret (#5046): the
+// operand loop below scans every cluster suffix itself, a superset of upstream's bundled-flag read.
+function normalizeOperand(text) {
+  let v = text;
+  if (v.startsWith('@')) v = v.slice(1);
+  if (v.startsWith('--')) {
+    const eq = v.indexOf('=');
+    if (eq !== -1) v = v.slice(eq + 1);
+  } else if (/^-[A-Za-z]./.test(v)) {
+    v = v.slice(2);
+  }
+  return v;
+}
+
+// ---------------------------------------------------------------------------
 // Operand roles (dhx, 2026-10-09 — hooks docs/decisions.md row of that date)
 // ---------------------------------------------------------------------------
 // Which operands of a command are NOT files it reads: a grep-family PATTERN, a git message,
@@ -873,8 +893,11 @@ out = out[:f0] + GLOB_FN + out[f1:]
 out = once(out, "  return alts.some(globAltSelectsSecret) ? 'secret-read' : null;",
            "  return alts.some((a) => globAltSelectsKey(a, glob.toLowerCase())) ? 'key-read' : null;", 'classify')
 # H: operand loop with exemptions
-out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n    for (const w of operands) {\n"
-                "      if (namesSecret(normalizeOperand(w.text))) return w.text;\n    }\n",
+out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n"
+                "    const nameOnly = nameOnlyOperandIndices(base, operands);\n"
+                "    for (let k = 0; k < operands.length; k++) {\n"
+                "      if (nameOnly.has(k)) continue;\n"
+                "      if (operandNamesSecret(operands[k].text)) return operands[k].text;\n    }\n",
            "    // `file -f <list>` reads <list> and echoes each line as a file name.\n"
            "    if (base === 'file') {\n"
            "      for (let i = 0; i < operands.length; i++) {\n"
@@ -898,6 +921,10 @@ out = once(out, "    if (NON_READING_COMMANDS.has(base)) continue;\n\n    for (c
            "    // message or a pathspec name; a key-use operand is checked for configured secrets only.\n"
            "    const roles = operandRoles(base, operands);\n"
            "    const skip = roles.skip;\n"
+           "    // GSD #4856's name-only positions (git rm --cached / check-ignore / ls-files pathspecs, a\n"
+           "    // one-source cp/mv destination): names or writes, never reads. Its #4639 container branch\n"
+           "    // is removed below, so an --env-file value is still checked.\n"
+           "    for (const i of nameOnlyOperandIndices(base, operands)) skip.add(i);\n"
            "    if (containerSkip) for (const i of containerSkip) skip.add(i);\n"
            "    for (let i = 0; i < operands.length; i++) {\n"
            "      if (skip.has(i)) continue;\n"
@@ -1175,9 +1202,56 @@ out = once(out, "    const { base, operands } = cmd;\n    const heredocs = hered
            "        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);\n"
            "      }\n"
            "    }\n", 'container-hook')
-out = once(out, "    const hit = findSecretRead(command, 0);\n    if (hit !== null) emitBlock('secret-read', tool, hit);\n",
-           "    const hit = findKeyRead(command, 0);\n    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);\n",
+out = once(out, "    const hit = findSecretRead(command, 0) || findSecretReadUnderOtherReadings(command);\n"
+                "    if (hit !== null) emitBlock('secret-read', tool, hit);\n"
+                "    const spawn = findDebuggerCliSpawn(command, 0);\n"
+                "    if (spawn !== null) emitBlock('debugger-cli-spawn', tool, spawn);\n",
+           "    const hit = findKeyRead(command, 0) || findKeyReadUnderOtherReadings(command);\n"
+           "    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);\n",
            'container-emit')
+# GSD #5214's gsd-debugger CLI spawn scan is GSD's agent policy, enforced by GSD's own guard, which
+# runs beside this one (hooks docs/decisions.md 2026-11-22 re-sync row, F3): its section is cut whole.
+d0 = out.index("// ---------------------------------------------------------------------------\n// gsd-debugger CLI spawn scan (#5214)\n")
+d1 = out.index("// A shell interpreter's script comes from `-c`", d0)
+out = out[:d0] + out[d1:]
+# GSD #4639 exempts the container --env-file value; the container scan above checks it, so the
+# exemption's constants and its nameOnlyOperandIndices branch go (dhx keeps CONTAINER_RUNTIMES).
+out = once(out, "const CONTAINER_RUNTIMES = new Set(['docker', 'docker-compose', 'podman', 'nerdctl']);\n"
+                "const ENV_FILE_FLAG_RE = /^--env-file(=|$)/;\n",
+           "// dhx: GSD's #4639 --env-file exemption is NOT carried — the container-runtime scan (dhx\n"
+           "// header) checks every runtime operand, the --env-file value included. CONTAINER_RUNTIMES is\n"
+           "// declared by that scan.\n", 'env-file-consts')
+out = once(out, "  if (CONTAINER_RUNTIMES.has(base)) return envFileValueIndices(operands);\n", "", 'env-file-branch')
+v0 = out.index("// #4639: the `--env-file` word, plus the next operand for the bare flag\n")
+v1 = out.index("// True when `text` is a listed long option", v0)
+out = out[:v0] + out[v1:]
+# #5513's other heredoc readings toggle two tokenizer-module flags; the tokenizer lives in
+# dhx/lib/shell-tokenize.js (transform L), so the guard sets them through its exported setter.
+out = once(out, """    heredocBodiesSkippedInSpans = bodiesSkipped;
+    heredocTagsAsWords = tagsAsWords;
+    try {
+      const hit = findSecretRead(command, 0);
+      if (hit) return hit;
+    } finally {
+      heredocBodiesSkippedInSpans = true;
+      heredocTagsAsWords = true;
+    }
+""", """    setHeredocReading(bodiesSkipped, tagsAsWords);
+    try {
+      const hit = findSecretRead(command, 0);
+      if (hit) return hit;
+    } finally {
+      setHeredocReading(true, true);
+    }
+""", 'heredoc-reading-setter-call')
+out = once(out, "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\n",
+           "let heredocBodiesSkippedInSpans = true;\nlet heredocTagsAsWords = true;\n"
+           "// dhx: the key-read guard's findKeyReadUnderOtherReadings switches readings through this; every\n"
+           "// other consumer keeps bash 5's (both true).\n"
+           "function setHeredocReading(bodiesSkipped, tagsAsWords) {\n"
+           "  heredocBodiesSkippedInSpans = bodiesSkipped;\n"
+           "  heredocTagsAsWords = tagsAsWords;\n"
+           "}\n", 'heredoc-reading-setter')
 # comments that name removed GSD symbols — rewrite to the key vocabulary
 out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so `.ENV*` and\n"
                 "  // `*.ENV` select the secret namespace on case-insensitive filesystems.\n"
@@ -1523,7 +1597,7 @@ function findParenClose(str, i) {
       i = j === -1 ? str.length : j + 1;
       continue;
     }
-    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+    if (heredocBodiesSkippedInSpans && ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
       const tag = readHeredocTag(str, i + 2);
       heredocTags.push(tag);
       i = tag.end;
@@ -1685,7 +1759,7 @@ function scanParenClose(str, i, heredocTags) {
         continue;
       }
     }
-    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+    if (heredocBodiesSkippedInSpans && ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
       const tag = readHeredocTag(str, i + 2);
       heredocTags.push(tag);
       i = tag.end;
@@ -1960,7 +2034,7 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 'use strict';
 
 """
-TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
+TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize, setHeredocReading };\n'
 TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
                '\n// Node compile cache for the ./lib modules below (the deny re-evaluator is most of the\n' +
                '// per-call compile work): best effort, never fatal. hooks docs/decisions.md 2026-10-07.\n' +
@@ -1973,7 +2047,7 @@ TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/l
                '  while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);\n' +
                '  if (!/^\\/proc(?:\\/|$)/.test(fs.realpathSync(anc))) require(\'module\').enableCompileCache(ccDir);\n' +
                '} catch { /* an older node, or an unwritable cache: compile as before */ }\n' +
-               'const { tokenize } = require(\'./lib/shell-tokenize.js\');\n' +
+               'const { tokenize, setHeredocReading } = require(\'./lib/shell-tokenize.js\');\n' +
                '// The deny re-evaluator (see header) runs on the same tokenizer.\n' +
                'const denyRules = require(\'./lib/deny-rules.js\');\n' +
                '// Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).\n' +
