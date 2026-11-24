@@ -292,6 +292,58 @@ expect('.gitkeep in a secret dir is not protected everywhere', sbash('cat other/
 expect('Grep tool glob secrets/ in a repo holding none', grep(path.join(repo, 'data'), '**/secrets/**'), 'allow');
 
 // ---------------------------------------------------------------------------
+// FILLED VALUES (docs/decisions.md 2026-11-24 row; vendor transform K13; brief
+// 2026-11-24-key-read-guard-misses-a-protected-path-reached-through-parameter-expansion). A word bash
+// fills in by parameter expansion is judged by its value: a default, an alternate, an assignment earlier
+// in the same command, and a filled input-redirect target. Shell ground truth for each shape:
+// scripts/shell-oracle/oracle.js argv (2026-11-24). Control: every BLOCK cell here exits 0 on the pre-fix
+// build (DHX_KEY_GUARD_HOOK=<main c05ce698's guard>), recorded in that decisions row.
+// ---------------------------------------------------------------------------
+console.log('--- filled values: must BLOCK ---');
+const FP = 'docker/secrets/openai_api_key';
+const FK = '~/.ssh/work_key';
+const KEYTXT = /protected credential/;
+for (const [v, re, cls] of [[FP, S, 'secret'], [FK, KEYTXT, 'key']]) {
+  expect(`${cls}: cat \${x:-<v>} (default, x unset)`, sbash(`cat \${x:-${v}}`), 'block', re);
+  expect(`${cls}: cat \${x-<v>} (default)`, sbash(`cat \${x-${v}}`), 'block', re);
+  expect(`${cls}: cat \${x:+<v>} (alternate, x may be set)`, sbash(`cat \${x:+${v}}`), 'block', re);
+  expect(`${cls}: cat "\${x:-<v>}" (quoted default)`, sbash(`cat "\${x:-${v}}"`), 'block', re);
+  expect(`${cls}: x=<v>; cat $x (assignment then use)`, sbash(`x=${v}; cat $x`), 'block', re);
+  expect(`${cls}: x=<v>; cat "\${x}"`, sbash(`x=${v}; cat "\${x}"`), 'block', re);
+}
+expect('key: default holding a leading $HOME', bash('cat ${x:-$HOME/.ssh/work_key}'), 'block', KEYTXT);
+expect('alternate with x set non-empty', sbash(`x=1; cat \${x:+${FP}}`), 'block', S);
+expect('`+` alternate with x set empty (set is enough)', sbash(`x=; cat \${x+${FP}}`), 'block', S);
+expect('export x=<v>; cat $x', sbash(`export x=${FP}; cat $x`), 'block', S);
+expect('a filled basename under the secret dir', sbash('x=openai_api_key; cat docker/secrets/$x'), 'block', S);
+expect('a filled .ssh directory name (tar of the whole dir)', bash('x=.ssh; tar czf /tmp/k.tgz ~/$x'), 'block');
+expect('docker run --env-file $x (container text)', sbash(`x=${FP}; docker run --env-file $x alpine env`), 'block', /hands/);
+expect('redirect: cat < $x', sbash(`x=${FK}; cat < $x`), 'block', KEYTXT);
+expect('redirect: cat 0< $x', sbash(`x=${FK}; cat 0< $x`), 'block', KEYTXT);
+expect('redirect: cat < ${x:-<secret>}', sbash(`cat < \${x:-${FP}}`), 'block', S);
+expect('redirect with no command: echo "$(< $x)"', sbash(`x=${FK}; echo "$(< $x)"`), 'block', KEYTXT);
+expect('redirect feeding a loop: done < $x', sbash(`x=${FK}; while read -r l; do echo "$l"; done < $x`), 'block', KEYTXT);
+
+console.log('--- filled values: must ALLOW ---');
+expect('a default naming an ordinary file', sbash('cat ${x:-README.md}'), 'allow');
+expect('an assignment of an ordinary file', sbash('x=README.md; cat $x'), 'allow');
+expect('a reference with no computable value', sbash('cat $UNSET_NAME'), 'allow');
+expect('`:+` alternate with x set empty (bash gives nothing)', sbash(`x=; cat \${x:+${FP}}`), 'allow');
+expect('an alternate in a word nothing reads', sbash(`echo \${x:+${FP}}`), 'allow');
+expect('ls a filled secret path (a name, not a read)', sbash(`x=${FP}; ls -l $x`), 'allow');
+expect('stat a filled secret path', sbash(`x=${FP}; stat $x`), 'allow');
+expect('a filled key USED with ssh -i', bash(`x=${FK}; ssh -i $x host true`), 'allow');
+expect('a filled grep PATTERN naming a secret', sbash('x=openai_api_key; grep -rn $x docs/'), 'allow');
+expect('a prefix assignment is not the command\'s own $x', sbash(`x=${FP} cat $x`), 'allow');
+expect('echo a filled secret NAME', sbash('x=openai_api_key; echo $x'), 'allow');
+expect('redirect: an ordinary filled target', sbash('x=README.md; cat < $x'), 'allow');
+expect('redirect: an unset target', sbash('cat < $UNSET_NAME'), 'allow');
+expect('redirect: a filled target that splits (ambiguous redirect)', sbash(`x="${FK} b"; cat < $x`), 'allow');
+expect('redirect: a here-string is data', sbash(`x=${FK}; cat <<< $x`), 'allow');
+expect('redirect: a descriptor duplication', sbash(`x=${FK}; cat <&3`), 'allow');
+expect('redirect: an output target', sbash(`x=${FP}; printf x > $x.bak`), 'allow');
+
+// ---------------------------------------------------------------------------
 // Operand roles (docs/decisions.md 2026-10-09 row). An operand the guard leaves unchecked must
 // be a pattern, a message, a pathspec name or a key being USED — never a file the program
 // reads. The "RED" cells are allowed by 4c9d49cb, and each one printed or copied a plain file

@@ -2406,5 +2406,29 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
   ok(`${id} ${tag} ${s}: ${wantUnk ? 'unknown' : `the known ${want}`}`, !!rec && rec.words && unk === wantUnk && (want === null || rec.words[2] === want), JSON.stringify(rec));
 }
 
+// KEY-GUARD OPTIONS altValues / srcWords / readTargets (2026-11-24; EXTRACTOR OPTIONS; docs/decisions.md row of
+// that date). Off — every other consumer — nothing changes: the alternate stays unknown, no `src`, no `reads`.
+{
+  const K = { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true };
+  const cmd = (s, o) => sc.extractCommands(s, o).commands.find((c) => c.words[0] === 'cat');
+  const alt = (s) => { const r = sc.extractCommands(s, K).commands.filter((c) => c.words[0] === 'cat'); return r.map((c) => c.words.slice(1).join(' ')); };
+  ok('altValues off: ${x:+w} stays unknown', (() => { const c = cmd('cat ${x:+w}', { fillTopLevel: true }); return c && c.unknown && c.unknown.includes(1); })());
+  ok('altValues: ${x:+w} with x never assigned gives w and nothing', JSON.stringify(alt('cat ${x:+w}').sort()) === JSON.stringify(['', 'w']), JSON.stringify(alt('cat ${x:+w}')));
+  ok('altValues: x=1 → ${x:+w} gives w only', JSON.stringify(alt('x=1; cat ${x:+w}')) === JSON.stringify(['w']), JSON.stringify(alt('x=1; cat ${x:+w}')));
+  ok('altValues: x= → ${x:+w} gives nothing, ${x+w} gives w', JSON.stringify(alt('x=; cat ${x:+w}')) === JSON.stringify(['']) && JSON.stringify(alt('x=; cat ${x+w}')) === JSON.stringify(['w']));
+  ok('altValues: an alternate whose default holds a nested reference stays unknown', (() => { const c = cmd('cat ${x:+${y:-w}}', K); return c && c.unknown && c.unknown.includes(1); })());
+  const f = cmd('x=a; cat $x', K);
+  ok('srcWords: a filled command carries its words as written', f && JSON.stringify(f.words) === '["cat","a"]' && JSON.stringify(f.src) === '["cat","$x"]', JSON.stringify(f));
+  ok('srcWords: an unfilled command carries no src', (() => { const c = cmd('cat a', K); return c && c.src === undefined; })());
+  ok('srcWords off: no src', (() => { const c = cmd('x=a; cat $x', { fillTopLevel: true }); return c && c.src === undefined; })());
+  const reads = (s) => (sc.extractCommands(s, K).reads || []).map((r) => `${r.op} ${r.src}→${r.vals.join('|')}`);
+  ok('readTargets: a filled `<` target', JSON.stringify(reads('x=a; cat < $x')) === JSON.stringify(['< $x→a']), JSON.stringify(reads('x=a; cat < $x')));
+  ok('readTargets: a redirect with no command inside $( )', reads('x=a; echo "$(< $x)"').some((r) => r.endsWith('→a')), JSON.stringify(reads('x=a; echo "$(< $x)"')));
+  ok('readTargets: a target that splits adds nothing (ambiguous redirect)', reads('x="a b"; cat < $x').length === 0, JSON.stringify(reads('x="a b"; cat < $x')));
+  ok('readTargets: a here-string, `<>`, an output and an unfilled target add nothing',
+    ['x=a; cat <<< $x', 'x=a; exec 3<> $x', 'x=a; cat > $x', 'cat < a', 'cat < $U'].every((s) => reads(s).length === 0));
+  ok('readTargets off: no reads key', sc.extractCommands('x=a; cat < $x', { fillTopLevel: true }).reads === undefined);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
