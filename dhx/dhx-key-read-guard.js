@@ -106,6 +106,23 @@
 // wrapper's directory option (`env -C`, `sudo -D`) is not a step; a cd inside a subshell is kept
 // for the rest of the command (a false deny, never a miss); CDPATH is not read.
 //
+// WORDS NO PROGRAM OPENS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
+// K18). The operand loop read every word of a segment it did not list as non-reading as a file, so a
+// `case` subject and pattern, a loop's list word and a grep name filter's value were judged as reads, and
+// under the name test anywhere every such pattern that could match a protected name refused
+// (`case "$X" in *[!a-z0-9._-]*)`, `for f in m*; do echo "$f"; done`, `grep -rn x --include=*.toml* src`).
+// A `case WORD in` head is skipped. A `for` / `select NAME in` header's name and `in` are skipped, and
+// its list words keep every test unless each word at this command level holding the variable's name is
+// a plain operand of a test (`test`, `[`, `[[`) or of a command printing names (echo, printf without -v,
+// ls, stat, basename, dirname, realpath, touch, rm, chmod, chown, mkdir) at the top level with no pipe
+// and every output redirect to /dev/null; any `${!`, eval, source, declare-family or set keeps them.
+// A grep-family `--include=` / `--exclude=` / `--exclude-dir=` with its value attached is skipped where
+// GNU grep, GNU grep under POSIXLY_CORRECT and ugrep all read it as that option; where only the POSIX
+// reading takes it as a positional it is a file named by the whole word, judged by the directory tests
+// (a value holding `/` gets the ordinary check). A separate value word, an abbreviated option name and a
+// word holding an expansion stay checked. Residual: a shell function the command did not define (one
+// inherited from the environment) that reads the loop variable by name is not seen.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -433,7 +450,7 @@ function namesKey(tok, bare) {
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
   if (!key && !sec) return bare === true && patternNamesProtected(tok);
-  const frags = tok.split(/[\s"'`()=;,<>]+/);
+  const frags = wordFragments(tok);
   if (tok.includes('[=')) frags.push(...tok.split(/[\s"'`();,<>]+/));
   for (const frag of frags) {
     if (frag === '') continue;
@@ -547,6 +564,40 @@ const MAX_CD_DIRS = 32;
 let cdDirs = null;
 function dirsNow() { return cdDirs || [hookCwd]; }
 
+// A word's fragments as the name tests read them, cut at `sep` everywhere except inside a bracket expression
+// bash reads (dhx/lib/bash-bracket.js parseBracket): in bash `=` and `,` are ordinary word characters, and the
+// metacharacters `;` `(` `)` `<` `>` and blanks can reach a word only quoted, where inside `[…]` they are literal
+// members, so no character in a bracket ever ends the pattern (`k[e=]y`, `k[e,]y`, `k["e;"]y` are one glob each,
+// close round 2). A bracket the parser cannot read (an equivalence class, an unknown class name) keeps the rest of
+// the word whole, so the glob test's own throw denies. Only `[` positions before the word's last `]` are parsed.
+function splitOutsideBrackets(tok, sep) {
+  const cps = Array.from(tok);
+  let lastClose = -1;
+  for (let k = cps.length - 1; k >= 0; k--) if (cps[k] === ']') { lastClose = k; break; }
+  const out = [];
+  let cur = '';
+  for (let i = 0; i < cps.length; i++) {
+    const ch = cps[i];
+    if (ch === '[' && i < lastClose) {
+      let b;
+      try { b = parseBracket(cps, i); } catch { cur += cps.slice(i).join(''); break; }
+      if (b !== null) { cur += cps.slice(i, b.end).join(''); i = b.end - 1; continue; }
+    }
+    if (sep.test(ch)) { if (cur !== '') out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur !== '') out.push(cur);
+  return out;
+}
+// The fragments namesKey and its siblings test: the plain split, plus, for a word holding a bracket, the
+// bracket-aware one (a union: the plain fragments still deny what they denied).
+const FRAG_SEP_RE = /[\s"'`()=;,<>]/;
+function wordFragments(tok) {
+  const frags = tok.split(/[\s"'`()=;,<>]+/);
+  if (tok.includes('[') && tok.includes(']')) frags.push(...splitOutsideBrackets(tok, FRAG_SEP_RE));
+  return frags;
+}
+
 // A lower bound on the characters a pattern consumes, in one linear pass: every character outside the span
 // from its first `[` to its last `]` that is not a `*` (an escape counts its escaped character only), and
 // one for that span. A pattern consuming more characters than a name has cannot match it, so the
@@ -633,7 +684,7 @@ function dirsSelectSecret(f) {
 // A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
 // dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere. Fragments split as namesKey splits them, the part after a `:` too.
 function patternNamesProtected(tok) {
-  for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
+  for (const whole of wordFragments(tok)) {
     if (whole === '') continue;
     const colon = whole.lastIndexOf(':');
     for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {
@@ -710,7 +761,9 @@ function componentSelects(a) {
 }
 function patternGate(command) {
   if (!/[*?[]/.test(command)) return false;
-  for (const w of command.split(/[\s"'`()=;,<>|&]+/)) {
+  const words = command.split(/[\s"'`()=;,<>|&]+/);
+  if (command.includes(']')) words.push(...splitOutsideBrackets(command, /[\s"'`()=;,<>|&]/));
+  for (const w of words) {
     if (!/[*?[]/.test(w)) continue;
     for (const seg of w.split(/[\\/]+/)) {
       if (seg === '' || !/[*?[]/.test(seg) || /^[*?]+$/.test(seg)) continue;
@@ -1110,10 +1163,13 @@ function rgConfigInPlay(operands) {
 // { skip: Set<index> never checked, keyUse: Map<index, string[]> checked for the configured-
 // secret class only }. Any internal error exempts nothing.
 function operandRoles(base, operands) {
-  const none = () => ({ skip: new Set(), keyUse: new Map() });
+  const none = () => ({ skip: new Set(), keyUse: new Map(), asFile: new Set() });
   const roles = none();
   try {
-    if (GREP_FAMILY.has(base)) roles.skip = intersect(GREP_MODELS.map((sp) => patternSkips(operands, sp)));
+    if (GREP_FAMILY.has(base)) {
+      roles.skip = intersect(GREP_MODELS.map((sp) => patternSkips(operands, sp)));
+      grepFilterRoles(operands, roles);
+    }
     else if (base === 'rg') { if (!rgConfigInPlay(operands)) roles.skip = patternSkips(operands, RG); }
     // ag (not installed; grammar unchecked) reads its first argument as the query when no
     // argument is an option. ack gets nothing: ~/.ackrc, a project .ackrc and ACK_OPTIONS can
@@ -1130,7 +1186,7 @@ function operandRoles(base, operands) {
 // The configured-secret half of namesKey, for operands the key class may pass (key use).
 function namesConfiguredSecret(tok) {
   if (typeof tok !== 'string' || tok === '' || !secretPrefilter(tok)) return false;
-  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+  for (const frag of wordFragments(tok)) {
     if (frag === '') continue;
     const colon = frag.lastIndexOf(':');
     const tail = colon === -1 ? null : frag.slice(colon + 1);
@@ -2135,6 +2191,11 @@ function scanCommand(command, depth, reading) {
     if (!cmd) continue;
     const { base, operands } = cmd;
     const heredocs = heredocsBySeg.get(s) || [];
+    // K18: a `case` subject and pattern are matched, never opened (redirects were checked above, and
+    // a substitution in them is scanned as its own command).
+    const clause = listClause(words);
+    if (clause !== null && clause.kind === 'case') continue;
+    let loopQuiet;
 
     // Container runtimes: every operand, before the ordinary checks (see header). Mount
     // values are then checked on their host side only (scanContainerSegment), and an exec
@@ -2227,12 +2288,24 @@ function scanCommand(command, depth, reading) {
     // GSD #4856's name-only positions (git rm --cached / check-ignore / ls-files pathspecs, a
     // one-source cp/mv destination): names or writes, never reads. Its #4639 container branch
     // is removed below, so an --env-file value is still checked, and so are its #5884 grep / rg /
-    // jq / xargs branches: operandRoles reads grep-family and rg patterns with those tools' own
-    // grammars, and a jq program, an --exclude value or a negated rg glob stays checked.
+    // jq / xargs branches: operandRoles reads grep-family and rg patterns, and a grep name filter's
+    // attached value (K18), with those tools' own grammars; a jq program, a separate filter value
+    // and an rg glob stay checked.
     for (const i of nameOnlyOperandIndices(base, operands)) skip.add(i);
     if (containerSkip) for (const i of containerSkip) skip.add(i);
     for (let i = 0; i < operands.length; i++) {
       if (skip.has(i)) continue;
+      // K18: a loop's name and `in` are not files; its list words are checked unless every use of the
+      // loop variable opens nothing (the FILLED VALUES pass also reads the body through it).
+      if (clause !== null && clause.head.has(operands[i])) continue;
+      if (clause !== null && clause.list.has(operands[i])) {
+        if (loopQuiet === undefined) loopQuiet = loopVarOpensNothing(clause.name, tokens, s, depth);
+        if (loopQuiet) continue;
+      }
+      if (roles.asFile.has(i)) {
+        if (filterWordAsFile(operands[i])) return secretRead(operands[i].text);
+        continue;
+      }
       if (roles.keyUse.has(i)) {
         if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return secretRead(operands[i].text);
         continue;
@@ -2509,6 +2582,130 @@ function filledValueRead(command) {
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Words no program opens (dhx, 2026-11-25 — see header; vendor transform K18)
+// ---------------------------------------------------------------------------
+
+// A reserved word as bash reads it: unquoted, with no quoted fragment (K12 `frags`).
+function bareKeyword(w, kw) {
+  return !!w && w.quoted === 'none' && !w.frags && w.text === kw;
+}
+
+// The clause a segment opens behind its leading reserved words: `case WORD in [PATTERN]` ({ kind: 'case' }),
+// `for` / `select NAME in WORDS` ({ kind: 'loop', name, head: the words through `in`, list: the list words }),
+// or null.
+function listClause(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  const w = words[i];
+  if (bareKeyword(w, 'case') && bareKeyword(words[i + 2], 'in')) return { kind: 'case' };
+  const v = words[i + 1];
+  if ((bareKeyword(w, 'for') || bareKeyword(w, 'select')) && v && v.quoted === 'none' && !v.frags
+      && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v.text) && bareKeyword(words[i + 2], 'in')) {
+    return { kind: 'loop', name: v.text, head: new Set(words.slice(0, i + 3)), list: new Set(words.slice(i + 3)) };
+  }
+  return null;
+}
+
+// Commands an operand of which names no file they open: tests print nothing; the rest print names (or, given
+// -v, report them), so their output must reach the conversation alone. NON_READING_COMMANDS less `file` (its -f
+// reads a list) and the cd / export builtins (a later command reads through them).
+const LOOP_TESTS = new Set(['test', '[', '[[']);
+const LOOP_PRINTS = new Set(['echo', 'printf', 'ls', 'stat', 'basename', 'dirname', 'realpath', 'touch', 'rm', 'chmod',
+  'chown', 'mkdir']);
+// Commands that can reach a variable without its name written in the command, or hand it to one that does.
+const LOOP_OPAQUE = new Set(['eval', 'source', '.', 'declare', 'typeset', 'local', 'export', 'readonly', 'set']);
+
+// Output stays in the conversation: the top command level (no substitution, `bash -c` or eval body), no pipe,
+// and every output redirect to /dev/null.
+function outputStaysInConversation(tokens, depth) {
+  if (depth !== 0) return false;
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.kind === 'sep' && (t.text === '|' || t.text === '|&')) return false;
+    if (t.kind === 'op' && !t.read && !t.dup && t.text.includes('>')) {
+      const target = tokens[k + 1];
+      if (!target || target.kind !== 'word' || target.text !== '/dev/null') return false;
+    }
+  }
+  return true;
+}
+
+// True when every use of loop variable `name` in this command level opens nothing: each word holding the name
+// (in its text, a substitution or a process substitution) is a plain operand of a LOOP_TESTS command, or of a
+// LOOP_PRINTS one whose output stays in the conversation (printf without -v). Any other holder — a redirect
+// target, a heredoc, an assignment, a wrapper, a command name, a substitution, any other command — keeps the
+// list word's checks, and so does any `${!` or LOOP_OPAQUE command at this level.
+function loopVarOpensNothing(name, tokens, loopSeg, depth) {
+  const ref = new RegExp('(?:^|[^A-Za-z0-9_])' + name + '(?![A-Za-z0-9_])');
+  const subsOf = (t) => [...(Array.isArray(t.subs) ? t.subs : []), ...(typeof t.procsub === 'string' ? [t.procsub] : [])];
+  const holds = (t) => ref.test(t.text) || subsOf(t).some((s) => ref.test(s));
+  const bySeg = new Map();
+  for (const t of tokens) {
+    if (t.text.includes('${!') || subsOf(t).some((s) => s.includes('${!'))) return false;
+    if (t.kind === 'heredoc') { if (holds(t)) return false; continue; }
+    if (t.kind === 'sep') continue;
+    if (!bySeg.has(t.seg)) bySeg.set(t.seg, []);
+    bySeg.get(t.seg).push(t);
+  }
+  const quiet = outputStaysInConversation(tokens, depth);
+  for (const [seg, segTokens] of bySeg) {
+    const words = [];
+    for (let k = 0; k < segTokens.length; k++) {
+      const t = segTokens[k];
+      if (t.kind === 'op') {
+        if (t.dup) continue;
+        const target = segTokens[k + 1];
+        if (target && target.kind === 'word') { k++; if (holds(target)) return false; }
+        continue;
+      }
+      words.push(t);
+    }
+    let i = 0;
+    while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+    const cmd = resolveCommand(words.slice(i));
+    if (cmd !== null && LOOP_OPAQUE.has(cmd.base)) return false;
+    if (seg === loopSeg || !words.some(holds)) continue;
+    if (cmd === null || words.slice(0, words.length - cmd.operands.length).some(holds)) return false;
+    if (cmd.operands.some((o) => subsOf(o).some((s) => ref.test(s)))) return false;
+    if (LOOP_TESTS.has(cmd.base)) continue;
+    if (LOOP_PRINTS.has(cmd.base) && quiet && !(cmd.base === 'printf' && cmd.operands.some((o) => /^-[A-Za-z]*v/.test(o.text)))) continue;
+    return false;
+  }
+  return true;
+}
+
+// A grep-family NAME FILTER (`--include=GLOB`, `--exclude=GLOB`, `--exclude-dir=GLOB`, the value attached): grep
+// matches names against the glob and opens only the files its operands reach. A separate value word
+// (`--include *.toml`) stays checked: bash may expand it into more words, the second a file grep reads.
+const GREP_FILTERS = new Set(['--include', '--exclude', '--exclude-dir']);
+function filterWords(operands, sp) {
+  const r = getoptScan(operands, 0, sp);
+  const at = new Set();
+  for (const o of r.opts) if (GREP_FILTERS.has(o.name) && o.val && o.val.at === o.at) at.add(o.at);
+  return { at, pos: new Set(r.pos) };
+}
+// GREP_MODELS is [GNU, GNU under POSIXLY_CORRECT, ugrep]. A filter word GNU and ugrep both read as one is
+// skipped when the POSIX model reads it so too; when the POSIX model reads it as a positional (it follows the
+// pattern), it is a FILE named by the whole word and is judged as one (filterWordAsFile). A word holding an
+// expansion or a substitution stays checked: an unquoted one splits.
+function grepFilterRoles(operands, roles) {
+  const [gnu, posix, ugrep] = GREP_MODELS.map((sp) => filterWords(operands, sp));
+  for (const i of gnu.at) {
+    const w = operands[i];
+    if (!ugrep.at.has(i) || w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length) || w.procsub !== undefined) continue;
+    if (posix.at.has(i)) roles.skip.add(i);
+    else if (posix.pos.has(i)) roles.asFile.add(i);
+  }
+}
+// The file `--include=<glob>` names, for the POSIX reading: its whole basename begins `--`, so only the directory
+// tests can select it; a value holding a `/` gets the ordinary check.
+function filterWordAsFile(w) {
+  if (w.text.includes('/')) return namesKey(normalizeOperand(w.text), w.globBare === true);
+  if (dirsSelectSecret(w.text)) { secretHit = true; return true; }
+  return false;
 }
 
 // The PreToolUse entry. Tests load the scanners in-process (module.exports
