@@ -387,6 +387,27 @@ expect('K19: cat ~/.a\\<newline>ws/credentials (a line continuation)', bash('cat
 expect('K19: cat openai_api_k""ey from repo/other (a configured secret name)', sbash('cat openai_api_k""ey', path.join(repo, 'other')), 'block', S);
 expect('K19: cat ~/.a""ws/config (not a protected file)', bash('cat ~/.a""ws/config'), 'allow');
 expect('K19: cat ~/.s""sh/i""d_ed25519.pub (a public key)', bash('cat ~/.s""sh/i""d_ed25519.pub'), 'allow');
+// A wrapper's directory option (K20, brief 2026-11-24-key-read-guard-ignores-a-wrappers-directory-option): `env -C D`
+// and `sudo -D D` run their command in D, so its operands are judged from D, for that command only.
+expect('K20: env -C <secret dir> cat *', sbash('env -C docker/secrets cat *'), 'block', S);
+expect('K20: env --chdir=<secret dir> cat openai_api_ke?', sbash('env --chdir=docker/secrets cat openai_api_ke?'), 'block', S);
+expect('K20: env --chdir=<secret dir> cat * (attached long value)', sbash('env --chdir=docker/secrets cat *'), 'block', S);
+expect('K20: env -C<secret dir> cat * (attached short value)', sbash('env -Cdocker/secrets cat *'), 'block', S);
+expect('K20: env -iC <secret dir> cat * (in a short cluster)', sbash('env -iC docker/secrets cat *'), 'block', S);
+expect('K20: env --ch=<secret dir> cat * (an abbreviated long option)', sbash('env --ch=docker/secrets cat *'), 'block', S);
+expect('K20: sudo -D <secret dir> cat *', sbash('sudo -D docker/secrets cat *'), 'block', S);
+expect('K20: sudo --chdir <secret dir> cat *', sbash('sudo --chdir docker/secrets cat *'), 'block', S);
+expect('K20: sudo -u root -D<secret dir> cat * (after another valued option)', sbash('sudo -u root -Ddocker/secrets cat *'), 'block', S);
+expect('K20: sudo -D docker env -C secrets cat * (stacked wrappers step in turn)', sbash('sudo -D docker env -C secrets cat *'), 'block', S);
+expect("K20: env -C <secret dir> bash -c 'cat *' (the body runs in the dir)", sbash("env -C docker/secrets bash -c 'cat *'"), 'block', S);
+expect('K20: env -C ~/.ssh cat * (the key class)', bash('env -C ~/.ssh cat *'), 'block', K);
+expect('K20: run0 -D <secret dir> cat * (not looked through: the dir word is a read operand)', sbash('run0 -D docker/secrets cat *'), 'block', S);
+expect('K20: systemd-run --working-directory=<secret dir> cat * (likewise)', sbash('systemd-run --working-directory=docker/secrets cat *'), 'block', S);
+expect('K20: env -C <secret dir> ls', sbash('env -C docker/secrets ls'), 'allow');
+expect('K20: env -C <secret dir> stat -c %a *', sbash('env -C docker/secrets stat -c %a *'), 'allow');
+expect('K20: env -C <secret dir> true; cat * (the wrapper moves no shell)', sbash('env -C docker/secrets true; cat *'), 'allow');
+expect('K20: sudo -D <secret dir> true && cat * (likewise across &&)', sbash('sudo -D docker/secrets true && cat *'), 'allow');
+expect('K20: env -C other cat * (a dir holding no secret)', sbash('env -C other cat *'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -774,6 +795,14 @@ const NO_DEQUOTED_GATE = ["  return bashPrefilterText(command.replace(GATE_QUOTI
 const QUOTES_ONLY_GATE = ["const GATE_QUOTING_RE = /\\\\\\n|\\$(?=['\"])|['\"\\\\]/g;", "const GATE_QUOTING_RE = /['\"]/g;"];
 expectMutant('negative control: without the dequoted gate, cat ~/.a""ws/cre""dentials passes', mutant('no-dequoted-gate', [NO_DEQUOTED_GATE]), bash('cat ~/.a""ws/cre""dentials'), 'allow');
 expectMutant('negative control: with only quotes removed at the gate, cat ~/.a\\ws/credentials passes', mutant('quotes-only-gate', [QUOTES_ONLY_GATE]), bash('cat ~/.a\\ws/credentials'), 'allow');
+// K20 negative controls: the wrapper step decides its cells, the put-back the next command's, and the step alone
+// (the name test removed) refuses the brief's mostly-literal cell.
+const NO_WRAPPER_STEP = ['    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w); }\n', ''];
+const NO_WRAPPER_PUT_BACK = ['    if (wrapRestore !== undefined) { cdDirs = wrapRestore; wrapRestore = undefined; }\n', ''];
+expectMutant('negative control: without the wrapper step, env -C <secret dir> cat * passes', mutant('no-wrapper-step', [NO_WRAPPER_STEP]), sbash('env -C docker/secrets cat *'), 'allow');
+expectMutant('negative control: without the put-back, env -C <secret dir> true; cat * is refused', mutant('no-wrapper-put-back', [NO_WRAPPER_PUT_BACK]), sbash('env -C docker/secrets true; cat *'), 'block', S);
+expectMutant('the wrapper step alone refuses env --chdir=<secret dir> cat openai_api_ke? (no name test)', mutant('step-no-name-test', [NO_NAME_TEST]), sbash('env --chdir=docker/secrets cat openai_api_ke?'), 'block', S);
+expectMutant('negative control: with neither the step nor the name test, env --chdir=<secret dir> cat openai_api_ke? passes', mutant('no-step-no-name-test', [NO_NAME_TEST, NO_WRAPPER_STEP]), sbash('env --chdir=docker/secrets cat openai_api_ke?'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

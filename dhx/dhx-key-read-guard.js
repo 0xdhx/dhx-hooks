@@ -101,10 +101,9 @@
 // literal `cd` / `pushd` target, in order, never removed), a pattern matched component by component
 // against the secret dirs, their entries and the secret files, or a key glob under `.ssh` / `.aws` —
 // then the NAME test anywhere: a pattern selecting a protected name is refused from any cwd, as a
-// literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (the open
-// brief 2026-11-24-key-read-guard-misses-a-protected-path-reached-through-parameter-expansion); a
-// wrapper's directory option (`env -C`, `sudo -D`) is not a step; a cd inside a subshell is kept
-// for the rest of the command (a false deny, never a miss); CDPATH is not read.
+// literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (filed:
+// docs/prompts/2026-11-25-key-read-guard-takes-no-directory-step-for-a-variable-target-prompt.md); a cd
+// inside a subshell is kept for the rest of the command (a false deny, never a miss); CDPATH is not read.
 //
 // WORDS NO PROGRAM OPENS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K18). The operand loop read every word of a segment it did not list as non-reading as a file, so a
@@ -131,6 +130,17 @@
 // quote and each backslash-newline removed: a superset of the raw-text gate, so it only admits more calls.
 // Residuals (filed 2026-11-25 as docs/prompts/ items): a command substitution splitting the word (`.a$()ws`)
 // still skips the gate, which the analyzer would refuse, and a brace group building it (`.a{w,}s`) skips both.
+//
+// A WRAPPER'S DIRECTORY OPTION (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
+// K20). `env -C D CMD` and `sudo -D D CMD` run CMD in D, but the wrapper walk consumed the option's value and
+// dropped it, so `env -C docker/secrets cat *` read every secret with exit 0 where `cd docker/secrets && cat *`
+// is refused. The directory option of a wrapper in the WRAPPERS table (`env -C` / `--chdir`, `sudo -D` /
+// `--chdir`, separate or attached, in a short cluster or as an unambiguous long prefix) now steps the
+// directory set as a `cd` to that value would, for the wrapped command's segment only: the set is put back
+// before the next segment, since the wrapper moves no shell (`env -C docker/secrets true; cat *` stays
+// allowed). A redirect in that segment is opened by the shell, so it is judged before the step. run0 and
+// systemd-run are not looked through, so their directory value is already judged as a read operand.
+// Residual: a value holding an expansion takes no step, as a `cd` to one does (the same filed prompt).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -735,6 +745,10 @@ function stepDirs(operands) {
     w = o;
     break;
   }
+  stepDirTo(w);
+}
+// One step to word `w` (null: the home directory), as a cd to it takes.
+function stepDirTo(w) {
   if (w !== null && (w.text === '-' || w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) return;
   const t = w === null || w.text === '~' ? os.homedir() : expandHome(w.text);
   const next = new Set(dirsNow());
@@ -750,6 +764,54 @@ function stepDirs(operands) {
     } else next.add(abs);
   }
   cdDirs = [...next];
+}
+
+// A wrapper's directory option (K20): the WRAPPERS entries that run their command in another directory, with
+// the short letter and the long name of that option (env(1) -C / --chdir, sudo(8) -D / --chdir).
+const WRAPPER_CHDIR = new Map([['env', { short: 'C', long: '--chdir' }], ['sudo', { short: 'D', long: '--chdir' }]]);
+// The directory words the leading wrappers of `words` hand their command, in order, walked as resolveCommand walks
+// them: a separate value is its own word (a pattern target selects as a cd's does); an attached one (`-Cdir`,
+// `--chdir=dir`) is the rest of the word, which bash never expands as a pattern. A long option is matched by any
+// prefix of three or more characters, as getopt_long matches it (an ambiguous one errors and runs nothing).
+function wrapperChdirs(words) {
+  const steps = [];
+  let idx = 0;
+  while (idx < words.length && ASSIGNMENT_RE.test(words[idx].text)) idx++;
+  while (idx < words.length) {
+    const name = lastSegment(words[idx].text).toLowerCase();
+    const spec = WRAPPERS.get(name);
+    if (!spec) break;
+    const end = skipWrapperArgs(words, idx + 1, spec);
+    const cd = WRAPPER_CHDIR.get(name);
+    for (let k = idx + 1; cd && k < end; k++) {
+      const w = words[k];
+      const t = w.text;
+      if (t === '--') break;
+      if (t.length < 2 || !t.startsWith('-')) continue;
+      const width = wrapperOptionWidth(t, spec);
+      const attached = (v) => ({ text: v, subs: w.subs, globBare: false });
+      if (t.startsWith('--')) {
+        const eq = t.indexOf('=');
+        const opt = eq === -1 ? t : t.slice(0, eq);
+        if (opt.length > 2 && cd.long.startsWith(opt) && !(spec.flags || []).includes(opt)) {
+          if (eq !== -1) steps.push(attached(t.slice(eq + 1)));
+          else if (width === 2 && k + 1 < end) steps.push(words[k + 1]);
+        }
+      } else {
+        for (let i = 1; i < t.length; i++) {
+          if (t[i] === cd.short) {
+            if (i < t.length - 1) steps.push(attached(t.slice(i + 1)));
+            else if (k + 1 < end) steps.push(words[k + 1]);
+            break;
+          }
+          if ((spec.short || '').includes(t[i])) break;
+        }
+      }
+      k += width - 1;
+    }
+    idx = end;
+  }
+  return steps.filter((w) => w.text !== '');
 }
 
 // The Bash gate's cwd half: inside a secret dir, /run/secrets, .ssh or .aws always; in an ancestor of a
@@ -2182,7 +2244,11 @@ function scanCommand(command, depth, reading) {
     }
   }
 
+  // K20: the directory set before a wrapper's directory option stepped it, put back after that segment.
+  let wrapRestore;
+  try {
   for (let s = 0; s <= maxSeg; s++) {
+    if (wrapRestore !== undefined) { cdDirs = wrapRestore; wrapRestore = undefined; }
     const segTokens = bySeg.get(s);
     if (!segTokens) continue;
 
@@ -2208,6 +2274,10 @@ function scanCommand(command, depth, reading) {
     const cmd = resolveCommand(words);
     if (!cmd) continue;
     const { base, operands } = cmd;
+    // K20: a wrapper's directory option steps the set for this segment only (redirects were judged above:
+    // the shell opens them where it stands).
+    const wrapSteps = wrapperChdirs(words);
+    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w); }
     const heredocs = heredocsBySeg.get(s) || [];
     // K18: a `case` subject and pattern are matched, never opened (redirects were checked above, and
     // a substitution in them is scanned as its own command).
@@ -2339,6 +2409,9 @@ function scanCommand(command, depth, reading) {
       const produced = producedKeyName(w.subs, reading);
       if (produced) return secretRead(produced);
     }
+  }
+  } finally {
+    if (wrapRestore !== undefined) cdDirs = wrapRestore;
   }
   // No secret read found; a `$'…'` word with no value to check still denies.
   return unreadable;
