@@ -727,6 +727,24 @@
       "file": "hooks/subhold.ts",
       "old": "maxPings: 45,",
       "new": "maxPings: 12,"
+    },
+    {
+      "name": "hand-back probe on when unset",
+      "file": "hooks/register.ts",
+      "old": "const hbAt = hbOffsets(hbRaw)",
+      "new": "const hbAt = hbOffsets(hbRaw ?? '200,400')"
+    },
+    {
+      "name": "hand-back drop ignores the tool-use id",
+      "file": "hooks/handback.ts",
+      "old": "return n.toolUseId !== null && n.toolUseId.startsWith('toolu_plugin_') ? n : undefined",
+      "new": "return n"
+    },
+    {
+      "name": "hand-back gate sends while listed",
+      "file": "hooks/handback.ts",
+      "old": "return t >= until ? 'cutoff' : 'wait'",
+      "new": "return 'cutoff'"
     }
   ]
 }
