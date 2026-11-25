@@ -2514,6 +2514,22 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
     JSON.stringify(pairs.map(([a, b]) => [pick(a, FT), pick(b, FT)])));
 }
 
+// ENV - (2026-11-25, brief 2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers, AC-2):
+// GNU env reads a lone `-` before its NAME=v operands, or right after `--`, as -i; after a NAME=v it is the command.
+{
+  const OPTS = [{}, { fillTopLevel: true }, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, provenance: true }];
+  const top = (c, o) => JSON.stringify(sc.extractCommands(c, o).commands.map((x) => x.words));
+  const R = JSON.stringify([['git', 'reset', '--hard']]);
+  const fix = ['env - git reset --hard', 'env -u A - git reset --hard', 'env -- - git reset --hard', 'env -i - git reset --hard', 'env - X=1 git reset --hard'];
+  ok('WW1 FIX env - (and -u A -, -- -, -i -, - X=1) reads the command after it, as GNU env runs it', fix.every((c) => OPTS.every((o) => top(c, o) === R)),
+    JSON.stringify(fix.map((c) => top(c, {}))));
+  ok('WW2 PIN env X=1 - git reset --hard runs a command named - (GNU env), as before', OPTS.every((o) => top('env X=1 - git reset --hard', o) === JSON.stringify([['-', 'git', 'reset', '--hard']])),
+    top('env X=1 - git reset --hard', {}));
+  ok('WW3 PIN GNU env reads no option after a lone -: env - -u X / env - -- run a program named -u / --',
+    OPTS.every((o) => top('env - -u X git reset --hard', o) === JSON.stringify([['-u', 'X', 'git', 'reset', '--hard']]) && top('env - -- git reset --hard', o) === JSON.stringify([['--', 'git', 'reset', '--hard']])),
+    JSON.stringify([top('env - -u X git reset --hard', {}), top('env - -- git reset --hard', {})]));
+}
+
 // PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled,
 // AC-1): bash globs an unquoted command-name word before it runs it, so `/usr/bin/g[i]t` runs /usr/bin/git. Under the
 // git guard's options some record (an alternative form included) must read the head as git; a quoted or escaped

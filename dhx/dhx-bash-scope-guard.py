@@ -55,8 +55,9 @@ time (`eval "$X"`) is not walked: under rule B or C a recursive rm or a
 `git push` in its text is denied; rule A lets it through.
 WRAPPER OPTIONS (2026-11-24, brief 2026-11-07-extractor-keeps-evals-double-dash-…). The walk strips five
 wrappers, `command`, `builtin`, `nohup`, `exec` and `env`, and with each its own option words as bash and
-coreutils read them: `command -p`, `exec -c` / `-l` / `-a NAME`, `env -i` / `-u NAME` / `--unset=NAME` and
-env's `NAME=v` operands, then one `--` (`command -- rm -rf src` is judged as `rm -rf src`). Any other option
+coreutils read them: `command -p`, `exec -c` / `-l` / `-a NAME`, `env -i` / `-` / `-u NAME` / `--unset=NAME` and
+env's `NAME=v` operands, then one `--` (`command -- rm -rf src` is judged as `rm -rf src`; env's `-` also right
+after it, 2026-11-25). Any other option
 word ends the strip and the command is judged from it (`command -v`, `env -C`: as before). A cd verb behind
 `env` or `nohup` anywhere in the chain, with or without option words (`env cd`, `command -- env cd`, `nohup cd`),
 is a program's cd, which cannot move this shell: it takes no step (a ruled departure from never-less-strict for the
@@ -66,8 +67,33 @@ without the option words takes (`builtin -- cd /tmp` moves as `builtin cd /tmp` 
 top-level `exec` bash runs nothing more unless `execfail` is set): a ruled departure from never-less-strict, so the
 plain form's residuals (a cd in a pipe or in the background, a cd that fails, `execfail`) hold for these forms too
 (docs/decisions.md 2026-11-24, "A cd past command / builtin / exec option words").
-Every other wrapper (sudo, nice, timeout, setsid …) is a stated residual,
-.planning/backlog/2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers.md.
+WRAPPED COMMANDS (2026-11-25, brief 2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers).
+Every other wrapper (sudo, nice, timeout, setsid, `time -p`, `env -`, `env -v` … every one the shared extractor
+unwraps, with its option words) is read from the extractor's top-level record (via [], `Tops`): the segment's own
+words from where the record's words start are judged beside the walk's own reading, and the segment is refused if
+either reading refuses (`sudo rm -rf src` is judged as `rm -rf src`; `timeout 5 rm -rf src` keeps its `-rf`). No
+wrapper list is added here: `strip_wrappers` and the timeout arm stay the walk's own second reading, and every
+other wrapper is the extractor's. Pairing (`Tops`): records in order, each once; exact when the segment's words from
+some position equal the record's (a word holding `$(` or a backtick stands for the spliced word); a record passed
+over that itself ends in the matched words is the segment's own (its words expanded: `echo {a,b} rm -rf src`); a
+segment holding a brace expansion or a `$` that matched nothing takes the next record when their words agree up to
+that word (`sudo rm -rf src/{a,b}`, `sudo rm -rf $'src'`). A segment no record pairs is judged as before. Work:
+only a command with a judged word (rm, git, dhx-commit, a cd verb) after another word of its simple command
+(JUDGED_AFTER, one scan of the text) pairs at all; the first walk runs before the extractor, so such a command is
+walked again with the records when one starts past a segment's first word with a judged word, and the walk is
+latched as done to the deadline parent only after that; on an input-caused cut the same test counts as a wrapper
+(`wrapper_text`), so a recursive rm there is refused unjudged. A cd verb a record shows behind a wrapper where the
+walk's own word 0 is not a cd verb (`timeout 5 cd /tmp`, which the timeout arm reads as this shell's cd) is a
+program's cd: bash runs it in a child (`timeout: failed to run command 'cd'`), so the model also keeps the
+directories from before it, the step the live guard took staying a candidate beside them (never less strict: a
+CDPATH or pushd-stack step the old model does not take may reach a repo), and Dirs.old keeps the pre-change
+reading. A `time -p` prefix is no program (bash runs `time -p cd DIR` in this shell); the walk reads it as
+before, taking no step for it (a stated residual, as on the pre-change guard; a bare `time cd DIR` steps). Stated over-refusals: a record that
+over-reads its wrapper refuses where bash runs no rm (`exec -x rm …`, `env X=1 -- rm …`, `sudo -l rm …`). Stated
+residuals: a pairing that takes another segment's record, when the segment's own record differs inside the matched
+words or when the walk reads a line no record stands for as a segment (a `<<\\EOF` heredoc body line): an
+over-refusal or a missed wrapped rm, never a lost one; and a wrapped command name written with a backslash or quotes
+(`sudo \\rm …`), which JUDGED_AFTER does not see.
 
 CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
 per shell scope, candidate cwds, candidate OLDPWDs and the pushd stack (one
@@ -158,8 +184,8 @@ cut at 3.5 s after the wrapper's first line. Every deny reason is relayed to
 the parent the moment the analysis finds it, so a cut never loses one. On a cut
 the INPUT caused (as guard_deadline.classify rules it), the guard also denies,
 unjudged, a recursive `rm` in a command holding a wrapper (`$( )`, backticks,
-`bash -c`, `eval`, `xargs`, `find -exec`, `trap`, a stdin shell …; or any recursive `rm` when the
-top-level walk itself was cut) in every repo, and such a `git push` only where
+`bash -c`, `eval`, `xargs`, `find -exec`, `trap`, a stdin shell …; a judged command after another word, read
+from a top-level record (WRAPPED COMMANDS); or any recursive `rm` when the top-level walk itself was cut) in every repo, and such a `git push` only where
 `push_main` is configured. Any other cut is the HOST's and keeps only the
 denies already found: fail-open, as a CC timeout is.
 
@@ -1432,7 +1458,7 @@ def strip_wrappers(ws):
     `skipped` when any option word or `--` was passed over, `external` when env or nohup was stripped (its cd is a program's)."""
     skipped = external = False
     while ws and ws[0] in WRAPPERS:
-        w, ws, i = ws[0], ws[1:], 0
+        w, ws, i, dash = ws[0], ws[1:], 0, False
         n = len(ws)
         if w == "command":
             while i < n and re.fullmatch(r"-p+", ws[i]):
@@ -1447,14 +1473,19 @@ def strip_wrappers(ws):
             while i < n:
                 if ws[i] in ("-i", "--ignore-environment"):
                     i += 1
+                elif ws[i] == "-" and i + 1 < n:  # POSIX -i; GNU env reads no option after it
+                    i, dash = i + 1, True
+                    break
                 elif ws[i] in ("-u", "--unset"):
                     i += 2
                 elif re.fullmatch(r"-u.+|--unset=.+", ws[i], re.S):
                     i += 1
                 else:
                     break
-        if i < n and ws[i] == "--":
+        if i < n and ws[i] == "--" and not dash:
             i += 1
+            if w == "env" and i + 1 < n and ws[i] == "-":
+                i += 1
         if w == "env":
             while i < n and ENV_OPERAND.match(ws[i]):
                 i += 1
@@ -1464,11 +1495,101 @@ def strip_wrappers(ws):
     return ws, skipped, external
 
 
-def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
+SUBST_IN_WORD = re.compile(r"\$\(|`")
+SPLICED = ("spliced",)  # a word holding a command substitution: the walk keeps its text, the extractor splices it
+# A walk word whose record word may differ: brace expansion, or a `$` (a reference, or ANSI-C / locale quoting, which
+# the walk's own reader leaves as `$NAME`).
+EXPANDS = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# The words whose command the walk judges (rm_targets, git_words, the cd model): a record starting with one of them
+# behind a wrapper is the only kind that can change a verdict.
+JUDGED_HEADS = ("rm", "git", "dhx-commit") + DIR_VERBS
+# One of them after another word of the same simple command: only then may a record start past a segment's first
+# word with a command the walk judges (one C-speed scan of the text; no match, no pairing work).
+JUDGED_AFTER = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?(?:rm|git|dhx-commit|cd|pushd|popd|dirs)(?=$|[\s;&|()<>])")
+
+
+class Tops:
+    """WRAPPED COMMANDS (header): which tail of a walk segment's words the shared extractor's top-level record for
+    it starts at. Records (via [], a keyword-only record dropped) are taken in order, each at most once.
+
+    Exact: a segment's words from some position k on equal a record's, a word holding `$(` or a backtick standing
+    for the record's spliced word; the smallest k wins (k = 0: the segment is the record itself, no wrapper). A
+    record passed over on the way that itself ends in the matched words is the segment's own record (its words were
+    expanded: `echo {a,b} rm -rf src`), so the segment takes that one instead. Expanded: a segment holding a word bash
+    expands (EXPANDS) that matched nothing takes the next record when the record's first word is a word of the
+    segment and the words agree from there up to the first expanding word (`sudo rm -rf src/{a,b}`).
+    Cost: each tail hashed once (right to left), each record passed over checked once (a set of its tail hashes),
+    one comparison per pairing: linear in the input."""
+
+    def __init__(self, commands):
+        self.recs, self.tails, self.at, self.p = [], [], {}, 0
+        for c in commands or ():
+            if c.get("via"):
+                continue
+            ws, subst = c.get("words") or [], set(c.get("subst") or ())
+            if not ws or ws[0] in KEYWORDS:
+                continue
+            key = tuple(SPLICED if i in subst else w for i, w in enumerate(ws))
+            hs = self._hashes(key)
+            self.at.setdefault(hs[0], []).append(len(self.recs))
+            self.recs.append(key)
+            self.tails.append(frozenset(hs[1:-1]))
+
+    @staticmethod
+    def _hashes(key):
+        h, out = 0, [0] * (len(key) + 1)
+        for i in range(len(key) - 1, -1, -1):
+            h = hash((key[i], h))
+            out[i] = h
+        return out
+
+    def _own(self, ws, key, q):
+        """k for the segment read against record q by its words up to the first expanding word, or None."""
+        rec = self.recs[q]
+        if rec[0] not in key:
+            return None
+        k = key.index(rec[0])
+        j = 0
+        while k + j < len(key) and j < len(rec) and key[k + j] == rec[j]:
+            j += 1
+        if (k + j == len(key) and j == len(rec)) or (k + j < len(key) and EXPANDS.search(ws[k + j])):
+            return k
+        return None
+
+    def match(self, ws):
+        """→ k (the record's first word in ws), or None; consumes the record it pairs."""
+        if not self.recs or not ws or self.p >= len(self.recs):
+            return None
+        key = tuple(SPLICED if SUBST_IN_WORD.search(w) else w for w in ws)
+        hs = self._hashes(key)
+        for k in range(len(key)):
+            idxs = self.at.get(hs[k])
+            if not idxs:
+                continue
+            j = bisect.bisect_left(idxs, self.p)
+            if j < len(idxs) and self.recs[idxs[j]] == key[k:]:
+                q = idxs[j]
+                for r in range(self.p, q):
+                    if hs[k] in self.tails[r]:  # the segment's own record, its words expanded
+                        self.p = r + 1
+                        return self._own(ws, key, r)
+                self.p = q + 1
+                return k
+        if any(EXPANDS.search(w) for w in ws):
+            k = self._own(ws, key, self.p)
+            if k is not None:
+                self.p += 1
+            return k
+        return None
+
+
+def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=(), tops=None):
     """Rules A/B/C over the top-level simple commands, in order, each judged in every directory the cd
     model leaves (CD MODEL in the header). `cdpath`: the extractor's CDPATH table, once it has run.
-    → (reasons, env)."""
+    `tops`: a Tops over the extractor's records, once it has run (WRAPPED COMMANDS in the header).
+    → (reasons, env); env.heads: each segment's words as matched, in order."""
     env = Env(cwd if cwd else UNKNOWN)
+    env.heads = []
     reasons = Reasons()
     dirs, over, frames = Dirs((env.cwd,)), None, []
     facts = facts_text(cmd, commands) if MODEL[0] else cmd
@@ -1498,11 +1619,20 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
                     env.loop_vars.add(w)
             continue
         ws = strip_prefix_words(ws, env)
+        env.heads.append(ws)
+        k = tops.match(ws) if tops else None
+        tail = ws[k:] if k else None  # the command the extractor reads behind a wrapper (WRAPPED COMMANDS)
         ws, skipped, external = strip_wrappers(ws)
+        # The record starts with a cd verb the walk's own word 0 is not: a program's cd (WRAPPED COMMANDS).
+        program_cd = bool(tail) and tail[0] in DIR_VERBS and not (ws and ws[0] in DIR_VERBS)
         if ws and ws[0] == "timeout":
             ws = [w for w in ws[1:] if not w.startswith("-")][1:]
+        if tail is not None and (program_cd or tail == ws):
+            tail = None
         if not ws:
-            continue
+            ws, tail = tail, None
+            if not ws:
+                continue
         if ws[0] in DIR_VERBS and external:
             continue  # a program's cd moves no directory of this shell (WRAPPER OPTIONS in the header)
         if ws[0] in DIR_VERBS:
@@ -1523,9 +1653,19 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
             if not MODEL[0]:  # the first pass: the pre-change model's step alone
                 dirs = Dirs(_merge([live(d) for d in dirs.old]))
                 continue
+            before = dirs
             dirs, why = safe_step(dirs, vals, live, lambda: cdpath_entries(env, cdpath, facts), homes,
                                   lambda: oldpwd_of(env, oldpwd, facts), not dirstack)
             over = over or why
+            if program_cd:
+                # A program's cd moves nothing; the step the live guard took stays a candidate beside it
+                # (WRAPPED COMMANDS in the header: never less strict).
+                u = Dirs(_merge(before.cwds, dirs.cwds), _merge(before.prevs, dirs.prevs),
+                         _stack_union(before.stack, dirs.stack), dirs.old)
+                if u.too_many():
+                    over = over or "too many"
+                else:
+                    dirs = u
             continue
         if ws[0] in SOURCE_VERBS and len(ws) > 1:
             env.sourced.append(ws[1])
@@ -1534,14 +1674,22 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
             ws = strip_prefix_words(ws[1:], env)
             if not ws:
                 continue
-        rmt = rm_targets(ws)
-        gw = git_words(ws, env)
-        if over and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
-            reasons.append(OVER_TEXT[over].format(where=""))
+        readings = [ws] if tail is None else [ws, tail]  # the walk's words and the record's, refused if either is
+        found = reasons if tail is None else []  # two readings: each reason once
+        for r in readings:
+            rmt = rm_targets(r)
+            gw = git_words(r, env)
+            if over and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
+                found.append(OVER_TEXT[over].format(where=""))
+                break
         for d in dirs.judged():
             env.cwd = d
-            top_one(ws, env, cfg_for, pend_by_top, reasons)
+            for r in readings:
+                top_one(r, env, cfg_for, pend_by_top, found)
         env.cwd = dirs.old[0]
+        if found is not reasons:
+            for r in dict.fromkeys(found):
+                reasons.append(r)
     return reasons, env
 
 
@@ -1879,7 +2027,7 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
             reasons.append(r)
     # The extractor's step budget stopped it short: what it never reached is unjudged, as at a deadline cut.
     if any(o.get("reason") == STEP_BUDGET for o in ex.get("opaque") or []):
-        reasons += overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),
+        reasons += overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), wrapper_text(cmd),
                                 env.base_cwd, True, "its analysis passed the extractor's step budget on this input")
     # A body built at run time (`eval "$X"`, a head from a substitution) is never walked.
     # Rules B and C fail closed on what they cannot see; rule A fails open.
@@ -1910,38 +2058,72 @@ DIR_TEXT = re.compile(r"(?:^|[^\w.-])(?:cd|pushd|popd|dirs)(?:$|[^\w.-])")
 def analyze(cmd, cwd):
     """TWO PASSES. First the pre-change analysis alone (Dirs.old, no cd model), every reason relayed to the
     deadline parent as it is found; then the analysis with the cd model. A deadline cut or an error in the
-    second pass can never lose a reason of the first."""
+    second pass can never lose a reason of the first. Then, only when the text may hold one, the same two passes
+    again with the commands the extractor reads behind a wrapper (WRAPPED COMMANDS in the header): after every
+    reason the passes before them find, so their work can never delay one past the deadline."""
     cfg_for = Configs()
+    maybe = bool(JUDGED_AFTER.search(cmd))
     MODEL[0] = False
     try:
-        head, ex = analyze_once(cmd, cwd, cfg_for, NOT_EXTRACTED, True)
+        head, ex, heads = analyze_once(cmd, cwd, cfg_for, NOT_EXTRACTED, True, maybe)
     finally:
         MODEL[0] = True
-    if not DIR_TEXT.search(cmd) and not any((c.get("words") or [""])[0] in DIR_VERBS
-                                             for c in ((ex or {}).get("commands") or ())):
-        return head  # no cd verb anywhere: the second pass would walk the same directories
+    cd = DIR_TEXT.search(cmd) or any((c.get("words") or [""])[0] in DIR_VERBS
+                                     for c in ((ex or {}).get("commands") or ()))
+    full = model_pass(cmd, cwd, cfg_for, ex, False) if cd else []
+    extra = []
+    if maybe and ex is not None:
+        t = Tops(ex["commands"])
+        if any(k and os.path.basename(h[k]) in JUDGED_HEADS for h in heads for k in (t.match(h),)):
+            MODEL[0] = False
+            try:
+                extra, _, _ = analyze_once(cmd, cwd, cfg_for, ex, False, maybe, True)
+            except Exception as e:  # noqa: BLE001 — the wrapped readings' own error; every reason above stands
+                extra = [unanalyzed(cmd, e)] if RECURSIVE_RM_TEXT.search(cmd) or PUSH_TEXT.search(cmd) else []
+            finally:
+                MODEL[0] = True
+            if LATCH:
+                LATCH(WALKED)
+            if cd:
+                extra += model_pass(cmd, cwd, cfg_for, ex, True)
+        elif LATCH:
+            LATCH(WALKED)
+    elif maybe and LATCH:
+        LATCH(WALKED)
+    return head + full + [r for r in dict.fromkeys(extra) if r not in head and r not in full]
+
+
+def unanalyzed(cmd, e):
+    return (f"dhx-bash-scope-guard could not analyze this command's directory changes ({type(e).__name__}: "
+            f"{e}); split it into simpler calls.")
+
+
+def model_pass(cmd, cwd, cfg_for, ex, wrapped):
+    """The cd model's pass (MODEL[0] True): its error is classified, never lost."""
     WORK[0] = 0
     try:
-        full, _ = analyze_once(cmd, cwd, cfg_for, ex, False)
+        full, _, _ = analyze_once(cmd, cwd, cfg_for, ex, False, wrapped, wrapped)
     except Exception as e:  # noqa: BLE001 — the cd model's pass; the first pass's reasons stand
-        full = []
-        if RECURSIVE_RM_TEXT.search(cmd) or PUSH_TEXT.search(cmd):
-            full = [f"dhx-bash-scope-guard could not analyze this command's directory changes ({type(e).__name__}: "
-                    f"{e}); split it into simpler calls."]
-    return head + full
+        full = [unanalyzed(cmd, e)] if RECURSIVE_RM_TEXT.search(cmd) or PUSH_TEXT.search(cmd) else []
+    return full
 
 
-def analyze_once(cmd, cwd, cfg_for, ex, first):
-    """One pass (MODEL[0] says which) → (reasons, the extractor's output, reused by the second pass)."""
+def analyze_once(cmd, cwd, cfg_for, ex, first, maybe=False, wrapped=False):
+    """One pass (MODEL[0] says which) → (reasons, the extractor's output, reused by later passes, the walk's
+    segment heads). `wrapped`: the walks pair the extractor's records (WRAPPED COMMANDS in the header)."""
     pend_by_top = {}
-    cmds = (ex.get("commands") or ()) if isinstance(ex, dict) else ()  # the second pass has them already
-    reasons, env = walk(cmd, cwd, cfg_for, pend_by_top, None, cmds)
-    if first and LATCH:
+    cmds = (ex.get("commands") or ()) if isinstance(ex, dict) else ()  # later passes have them already
+    tops = (lambda: Tops(ex["commands"])) if wrapped else (lambda: None)  # noqa: E731
+    reasons, env = walk(cmd, cwd, cfg_for, pend_by_top, None, cmds, tops())
+    heads = env.heads
+    # The walk counts as done for the deadline parent only once a wrapped command it may judge has been read
+    # (analyze): a cut before that is the walk's own, and refuses a recursive rm unjudged.
+    if first and LATCH and not maybe:
         LATCH(WALKED)
     if ex is NOT_EXTRACTED:
         ex = extract(cmd)
     if ex is None:
-        return reasons, ex
+        return reasons, ex, heads
     seed = inner_commits(ex, cmd, env, cfg_for)
     if seed or (MODEL[0] and ex.get("cdpath") and (any(isinstance(e, str) for e in ex["cdpath"])
                                                     or written(facts_text(cmd, ex.get("commands") or ()), "CDPATH"))):
@@ -1949,9 +2131,8 @@ def analyze_once(cmd, cwd, cfg_for, ex, first):
         # table may add directories to a top-level cd: walk again with both.
         pend_by_top = seed
         reasons, env = walk(cmd, cwd, cfg_for, pend_by_top, ex.get("cdpath") if MODEL[0] else None,
-                            ex.get("commands") or ())
-    return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top), ex
-
+                            ex.get("commands") or (), tops())
+    return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top), ex, heads
 
 WALKED = "W"
 STEP_BUDGET = "step budget"  # the reason on the extractor's opaque entry when its budget stops it
@@ -1961,6 +2142,12 @@ WRAPPER_TEXT = re.compile(
     r"\$\(|`|[<>]\(|\$\{?(SHELL|BASH)\b|(^|[^A-Za-z0-9_.-])"
     r"(bash|sh|dash|zsh|ksh|mksh|busybox|eval|xargs|find|trap|env|exec|source|sudo|su|timeout|nohup|parallel)"
     r"($|[^A-Za-z0-9_.-])")
+
+
+def wrapper_text(cmd):
+    """A wrapper the extractor reads inside, or a command the walk judges after another word (JUDGED_AFTER: read
+    from the extractor's top-level record, WRAPPED COMMANDS in the header): what a cut leaves unjudged."""
+    return WRAPPER_TEXT.search(cmd) or JUDGED_AFTER.search(cmd)
 
 
 def judge(cmd, cwd):
@@ -1995,7 +2182,7 @@ def push_main_configured(cwd):
 
 def overrun_reasons(cmd, cwd, walked, oc):
     """The deny an input-caused cut adds (DEADLINE in the header)."""
-    return overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),
+    return overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), wrapper_text(cmd),
                         cwd, walked, cut_text(oc))
 
 
@@ -2058,7 +2245,7 @@ def _large_child(latch):
     if not rm and not push:
         latch("F")
         return
-    latch(f"T wrapper {1 if WRAPPER_TEXT.search(cmd) else 0}")
+    latch(f"T wrapper {1 if wrapper_text(cmd) else 0}")
     _child(cmd, cwd, latch)
 
 

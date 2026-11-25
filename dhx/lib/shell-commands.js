@@ -1068,6 +1068,8 @@ function stripPrefixes(words, acc = {}) {
     let chdir;
     // Every directory flag: the word holding it, where in it the directory starts, the directory as a word.
     const chdirs = [];
+    // env: a lone `-` before any NAME=v operand (also right after `--`) is POSIX for -i (GNU env reads it there).
+    let envAssigned = false, envDash = false;
     const take = (flag, v, idx, at) => {
       if (v === undefined) return;
       if (capture[flag] === 'out') (acc.outs ||= []).push(v);
@@ -1075,8 +1077,10 @@ function stripPrefixes(words, acc = {}) {
     };
     while (n < t.length) {
       const x = t[n];
+      if (envDash && x.startsWith('-')) break;   // GNU env reads no option after a lone `-`: this is the command
       if (x === '--') {
         n++;
+        if (head === 'env' && t[n] === '-' && n + 1 < t.length) n++;
         if (positional && !tookPositional && n + 1 < t.length && positional(t[n])) { tookPositional = true; n++; }
         break;
       }
@@ -1097,6 +1101,7 @@ function stripPrefixes(words, acc = {}) {
           return { words: [], body: x.slice(2), bodyWord: { text: x.slice(2), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, 2)}`, bodyRest: head === 'env' ? w.slice(n + 1) : undefined, pathAssign };
         }
       }
+      if (head === 'env' && x === '-' && !envAssigned && n + 1 < t.length) { n++; envDash = true; continue; }
       if (x.startsWith('-') && x !== '-') {
         if (head === 'command' && /^-[pvV]+$/.test(x) && /[vV]/.test(x)) return { words: [], lookup: true, pathAssign };
         if (!x.startsWith('--') && x.length > 2) {
@@ -1123,6 +1128,7 @@ function stripPrefixes(words, acc = {}) {
       }
       if (head === 'env' && ASSIGNMENT_RE.test(x)) {
         if (PATH_ASSIGNMENT_RE.test(x)) pathAssign = true;
+        envAssigned = true;
         n++;
         continue;
       }

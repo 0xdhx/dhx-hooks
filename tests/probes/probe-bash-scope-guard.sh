@@ -907,9 +907,9 @@ _expect deny  "WO-S12 FIX rule A behind command --" /tmp 'command -- rm -rf "$ZZ
 _expect deny  "WO-S13 FIX a cd behind builtin -- moves the model: from outside the repo into it" "$T" "builtin -- cd $R; rm -rf src"
 _expect allow "WO-S14 FIX a cd behind builtin -- takes its plain form's step (denied before: the repo stayed a candidate)" "$R" 'builtin -- cd /tmp; rm -rf src'
 _expect allow "WO-S15 PIN command -v / -V / -pv look rm up and run nothing" "$R" 'command -v rm -rf src; command -V rm -rf src; command -pv rm -rf src'
-_expect allow "WO-S16 PIN exec -x is an invalid option and runs nothing" "$R" 'exec -x rm -rf src'
+_expect deny  "WO-S16 PIN exec -x is an invalid option and runs nothing: refused since 2026-11-25 (over-refusal: the extractor's record reads rm past -x)" "$R" 'exec -x rm -rf src'
 _expect allow "WO-S17 PIN env -C is not skipped (as before)" "$R" 'env -C /tmp rm -rf src'
-_expect allow "WO-S18 PIN env NAME=v -- runs a command named --" "$R" 'env X=1 -- rm -rf src'
+_expect deny  "WO-S18 PIN env NAME=v -- runs a command named --: refused since 2026-11-25 (over-refusal: the extractor's record reads rm past --)" "$R" 'env X=1 -- rm -rf src'
 _expect allow "WO-S19 PIN an artifact behind command -- stays allowed" "$R" 'command -- rm -rf build; env -i rm -rf build'
 _expect deny  "WO-S20 PIN a cd behind env -i / nohup -- runs in a program and moves nothing (the models disagree after pushd; popd)" "$R" 'pushd /tmp; popd; env -i cd /tmp; nohup -- cd /tmp; rm -rf src'
 _expect allow "WO-S21 FIX a cd behind builtin -- after pushd; popd takes its plain form's step" "$R" 'pushd /tmp; popd; builtin -- cd /tmp; rm -rf src'
@@ -943,6 +943,69 @@ _expect deny  "WO-S45 PIN env NAME=v pushd && rm takes no step (as before: a NAM
 _expect allow "WO-S46 FIX env cd into the repo from outside moves nothing, as bash (refused before; ruled departure)" "$T" "env cd $R; rm -rf src"
 _expect allow "WO-S47 FIX nohup cd - after leaving the repo moves nothing (refused before; ruled departure)" "$R" 'cd /tmp; nohup cd -; rm -rf src'
 _expect allow "WO-S48 FIX command env cd back into the repo after leaving it moves nothing (refused before; ruled departure)" "$R" "cd /tmp; command env cd $R; rm -rf src"
+
+# WRAPPED COMMANDS (2026-11-25, brief 2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers):
+# the walk judges the shared extractor's top-level record for a segment beside its own words, so a recursive rm
+# behind any wrapper the extractor unwraps is judged (AC-1, AC-2); a cd the record shows behind a program wrapper
+# moves nothing, the live guard's step kept beside it (AC-3). Item 11 and the program-wrapper-cd brief re-run
+# WW-S1..WW-S40 when they land.
+_expect deny  "WW-S1 FIX sudo before an unset-var rm (rule A; allowed before)" /tmp 'sudo rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WW-S2 FIX timeout 5 before an unset-var rm (rule A)" /tmp 'timeout 5 rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WW-S3 FIX nice before an unset-var rm (rule A)" /tmp 'nice rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WW-S4 FIX setsid before an unset-var rm (rule A)" /tmp 'setsid rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WW-S5 FIX time -p before an unset-var rm (rule A)" /tmp 'time -p rm -rf "$ZZ_PROBE_UNSET"/x'
+_expect deny  "WW-S6 FIX sudo before a loop-variable rm (rule A; item 11 widens this to 17 values)" /tmp 'for d in a0 a1 src; do sudo rm -rf "$d"; done'
+_expect deny  "WW-S7 FIX sudo before a substitution target (rule A)" /tmp 'sudo rm -rf "$(cat pathfile)"/y'
+_expect deny  "WW-S8 FIX sudo rm -rf src (rule B; allowed before)" "$R" 'sudo rm -rf src'
+_expect deny  "WW-S9 FIX timeout 5 rm -rf src (the timeout arm dropped -rf)" "$R" 'timeout 5 rm -rf src'
+_expect deny  "WW-S10 FIX timeout -s KILL 5 rm -rf src" "$R" 'timeout -s KILL 5 rm -rf src'
+_expect deny  "WW-S11 FIX nice -n 5 rm -rf src" "$R" 'nice -n 5 rm -rf src'
+_expect deny  "WW-S12 FIX setsid rm -rf src" "$R" 'setsid rm -rf src'
+_expect deny  "WW-S13 FIX stdbuf / ionice / flock / taskset chain" "$R" 'stdbuf -o0 ionice -c3 flock /tmp/l taskset 1 rm -rf src'
+_expect deny  "WW-S14 FIX sudo -u root -- rm -rf src" "$R" 'sudo -u root -- rm -rf src'
+_expect deny  "WW-S15 FIX timeout --foreground -- 5 / nice -- forms" "$R" 'nice -- timeout --foreground 5 rm -rf src'
+_expect deny  "WW-S16 FIX systemd-run --user rm -rf src (the unit's directory is not a scratch root either)" "$R" 'systemd-run --user rm -rf src'
+_expect deny  "WW-S17 FIX env - rm -rf src (POSIX -i; the extractor missed it too)" "$R" 'env - rm -rf src'
+_expect deny  "WW-S18 FIX env -- - and env -u A - (GNU env reads - there)" "$R" 'env -- - rm -rf src; env -u A - rm -rf src'
+_expect deny  "WW-S19 FIX env -v rm -rf src (an option word the walk's strip stops at)" "$R" 'env -v rm -rf src'
+_expect deny  "WW-S20 FIX a wrapped rm inside if / a function body / a pipeline" "$R" 'if sudo rm -rf src; then :; fi'
+_expect deny  "WW-S21 FIX a wrapped rm in a backgrounded pipeline" "$R" 'echo ok | timeout 5 rm -rf src &'
+_expect deny  "WW-S22 FIX timeout 5 cd /tmp; rm -rf src: timeout cannot run cd, bash runs the rm in the repo (AC-3)" "$R" 'timeout 5 cd /tmp; rm -rf src'
+_expect deny  "WW-S23 FIX timeout 5 pushd /tmp; rm -rf src (AC-3)" "$R" 'timeout 5 pushd /tmp; rm -rf src'
+_expect deny  "WW-S24 PIN pushd /tmp; popd; env cd /tmp; rm -rf src (f81e96cc)" "$R" 'pushd /tmp; popd; env cd /tmp; rm -rf src'
+_expect deny  "WW-S25 PIN sudo cd /tmp; rm -rf src" "$R" 'sudo cd /tmp; rm -rf src'
+_expect deny  "WW-S26 PIN nice / setsid / nohup / env -i cd" "$R" 'setsid cd /tmp; nice cd /tmp; nohup cd /tmp; env -i cd /tmp; rm -rf src'
+_expect deny  "WW-S27 PIN timeout -k 1 5 cd /tmp; rm -rf src" "$R" 'timeout -k 1 5 cd /tmp; rm -rf src'
+_expect deny  "WW-S28 PIN timeout cd into the repo from outside: the live guard's step stays a candidate (never less strict)" "$T" "timeout 5 cd $R; rm -rf src"
+mkdir -p "$R/sub/src"
+_expect deny  "WW-S29 PIN timeout cd through CDPATH into the repo: the model's step stays a candidate (refused before)" "$T" "CDPATH=$R; timeout 5 cd sub; rm -rf src"
+_expect deny  "WW-S30 PIN timeout popd back into the repo: the model's step stays a candidate (refused before)" "$T" "pushd $R; pushd $T; timeout 5 popd; rm -rf src"
+rm -rf "$R/sub"
+_expect allow "WW-S31 PIN rm -rf build behind sudo / timeout / nice (an artifact)" "$R" 'sudo rm -rf build; timeout 5 rm -rf build; nice -n 5 rm -rf build/x'
+_expect allow "WW-S32 PIN echo rm -rf src is no rm, beside a wrapped artifact rm" "$R" 'echo rm -rf src; sudo rm -rf build'
+_expect allow "WW-S33 PIN echo src | xargs rm -rf (its operand arrives at run time)" "$R" 'echo src | xargs rm -rf'
+_expect allow "WW-S34 PIN cd /tmp then a wrapped rm runs in /tmp" "$R" 'cd /tmp; sudo rm -rf src'
+_expect allow "WW-S35 PIN builtin / command / time / { } cd moves the shell" "$R" 'builtin cd /tmp; command cd /tmp; time cd /tmp; { cd /tmp; rm -rf src; }'
+_expect allow "WW-S36 PIN a scratch target behind sudo" /tmp 'X=/tmp/y; sudo rm -rf "$X"/z'
+_expect allow "WW-S37 PIN env X=1 - rm: GNU env runs a command named - there" "$R" 'env X=1 - rm -rf src'
+reset_repo; echo w >> "$R/src/a.py"; G -C "$R" commit -am code
+_expect deny  "WW-S38 FIX timeout 60 git push origin main (rule C; allowed before)" "$R" 'timeout 60 git push origin main'
+_expect deny  "WW-S39 FIX sudo git push behind nice" "$R" 'nice sudo git push origin main'
+reset_repo; echo w >> "$R/src/a.py"
+_expect deny  "WW-S40 FIX a commit predicted behind a wrapper reaches the push" "$R" 'nice git commit -am x && git push origin main'
+reset_repo
+_expect allow "WW-S41 PIN a passed-over record ending in the matched words is the segment's own (brace-expanded echo)" "$R" 'echo {a,b} rm -rf src; cd /tmp; rm -rf src'
+_expect deny  "WW-S42 FIX the expanded echo does not take the later sudo's record" "$T" "cd /tmp; echo {a,b} rm -rf src; cd $R; sudo rm -rf src"
+_expect deny  "WW-S43 FIX sudo before a brace-expanded target (bash: rm -rf src/a src/b)" "$R" 'sudo rm -rf src/{a,b}'
+_expect deny  "WW-S44 FIX sudo before an ANSI-C quoted target" "$R" "sudo rm -rf \$'src'"
+_expect deny  "WW-S45 FIX sudo in a loop over a brace list" "$R" 'for d in {a,b}; do sudo rm -rf src/$d; done'
+_expect allow "WW-S46 PIN env - stops env's options: env - -u X / env - -- run a program named -u / --" "$R" 'env - -u X rm -rf src; env - -- rm -rf src'
+_expect deny  "WW-S47 PIN sudo -l lists and runs nothing: refused (stated over-refusal, the record reads rm)" "$R" 'sudo -l rm -rf src'
+_expect deny  "WW-S48 PIN a heredoc body line ending in a later command's words takes that record (stated over-refusal; bash runs the rm in /tmp)" "$R" $'cat <<\\EOF\nsudo rm -rf src\nEOF\ncd /tmp && rm -rf src'
+_expect allow "WW-S49 PIN a heredoc body line takes a later wrapped rm's record, which then goes unjudged (stated residual, as on the pre-change guard)" "$T" "cat <<\\EOF
+nice rm -rf src
+EOF
+cd $R; sudo rm -rf src"
 
 echo
 echo "$PASSED passed, $FAILED failed"

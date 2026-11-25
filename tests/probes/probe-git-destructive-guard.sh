@@ -4668,6 +4668,15 @@ _assert_allow "ED-G13: PIN eval -x is an invalid option and runs nothing"
 _run_in "$_D/shared" "trap -- - EXIT"
 _assert_allow "ED-G14: PIN trap -- - EXIT resets the signal"
 
+# ENV - (2026-11-25, brief 2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers, AC-2):
+# GNU env reads a lone `-` before its NAME=v operands as -i, so the command after it runs.
+_run_in "$_D/shared" 'env - git reset --hard'
+_assert_block "WW-G1: FIX env - git reset --hard (allowed before: the command was read as -)"
+_run_in "$_D/shared" 'env -u A - git reset --hard'
+_assert_block "WW-G2: FIX env -u A - git reset --hard"
+_run_in "$_D/shared" 'env X=1 - git reset --hard'
+_assert_allow "WW-G3: PIN env X=1 - git reset --hard runs a command named - (GNU env)"
+
 # PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled, AC-1).
 # bash globs an unquoted command-name word against the filesystem before it runs it: `/usr/bin/g[i]t` is /usr/bin/git on
 # any host with git there (ground truth reports/2026-11-04-presteer-extractor-brace-expansion-evidence/ground-truth/gt-glob.out).
