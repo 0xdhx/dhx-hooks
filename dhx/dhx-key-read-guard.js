@@ -101,9 +101,10 @@
 // literal `cd` / `pushd` target, in order, never removed), a pattern matched component by component
 // against the secret dirs, their entries and the secret files, or a key glob under `.ssh` / `.aws` —
 // then the NAME test anywhere: a pattern selecting a protected name is refused from any cwd, as a
-// literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (filed:
-// docs/prompts/2026-11-25-key-read-guard-takes-no-directory-step-for-a-variable-target-prompt.md); a cd
-// inside a subshell is kept for the rest of the command (a false deny, never a miss); CDPATH is not read.
+// literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: `cd -` adds nothing
+// (the set already holds every directory the command stood in); a target held in a variable or a substitution
+// steps only where K24 can show its value; a cd inside a subshell is kept for the rest of the command (a false
+// deny, never a miss); CDPATH is not read.
 //
 // WORDS NO PROGRAM OPENS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K18). The operand loop read every word of a segment it did not list as non-reading as a file, so a
@@ -181,8 +182,22 @@
 // `~/.aws/{config,cli}` stay allowed. The same pattern test covers `.ssh` (2026-11-25, its own commit): a directory
 // component selecting `.ssh` over a bare `*` (`cat ~/.s?h/*`), and a last component selecting `.ssh` or `.aws` as
 // the whole directory (`grep -r x ~/.s?h`), as the literal names are; a component selecting every dot-name of its
-// length (`.*`, `.[!.]*`) is not taken alone. Not read (stated): a directory held in a variable the FILLED VALUES pass
-// cannot fill, and a substitution printing part of a component (`.a$(echo w)s`).
+// length (`.*`, `.[!.]*`) is not taken alone. Not read (stated): a directory held in a variable K24 cannot show
+// the value of, and a substitution printing part of a component (`.a$(echo w)s`).
+//
+// A DIRECTORY TARGET HELD IN A VARIABLE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
+// transform K24). The directory set stepped only for a literal target, so `d=docker/secrets; cd $d && cat *`,
+// `env -C $d cat *`, `sudo -D "$d" cat *`, `cd "$PWD/docker/secrets" && cat *`, `cd ~user/…/docker/secrets &&
+// cat *` and `cd "$(echo docker/secrets)" && cat *` read every secret in the dir with exit 0. A cd / pushd or
+// wrapper directory target holding an expansion now steps to each value it can be shown to hold: every cd / pushd
+// target the shared extractor fills in the call (the FILLED VALUES extraction, wrapper directories included, taken
+// together: a false deny, never a miss); `$PWD` / `${PWD}` and `$OLDPWD` read as each directory in the set, and
+// `$HOME` as the home directory, followed by a literal rest; the operands of a substitution whose command is a
+// name producer (echo, printf, ls, find, realpath, readlink, basename, dirname, as producedKeyName reads them) or
+// `pwd`, written into the word where bash splices its output. Tilde words resolve as bash's do: `~+` and `~-` as
+// each directory in the set, `~name` as that user's home from /etc/passwd (an unknown name stays literal). Not
+// read (stated): a value no rule shows (an unassigned variable, `$(git rev-parse --show-toplevel)`, `$(cat f)`)
+// takes no step; an `$OLDPWD` inherited from before the call is unknown; a user only NSS knows stays literal.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -432,7 +447,28 @@ const KEY_PROBES = [
 // ---------------------------------------------------------------------------
 
 function expandHome(p) {
-  return typeof p === 'string' && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
+  if (typeof p !== 'string' || p[0] !== '~') return p;
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  // K24: `~+` / `~-` are $PWD / $OLDPWD, read as each directory in the set (a path relative to it); `~name` is
+  // that user's home (bash's getpwnam: read from /etc/passwd), an unknown name stays literal as bash leaves it.
+  const m = /^~([^/]*)(?=\/|$)/.exec(p);
+  if (m === null || m[1] === '') return p;
+  if (m[1] === '+' || m[1] === '-') return '.' + p.slice(m[0].length);
+  const home = userHome(m[1]);
+  return home === null ? p : home + p.slice(m[0].length);
+}
+let _passwd = null;
+function userHome(name) {
+  if (_passwd === null) {
+    _passwd = new Map();
+    let text = '';
+    try { text = fs.readFileSync('/etc/passwd', 'utf8'); } catch { text = ''; }
+    for (const line of text.split('\n')) {
+      const f = line.split(':');
+      if (f.length >= 7 && f[0] !== '' && f[5].startsWith('/') && !_passwd.has(f[0])) _passwd.set(f[0], f[5]);
+    }
+  }
+  return _passwd.has(name) ? _passwd.get(name) : null;
 }
 
 let _config = null;
@@ -898,21 +934,26 @@ function patternNamesProtected(tok) {
   return false;
 }
 
-// A `cd` / `pushd` step: its literal target, resolved against every directory in the set, joins it. A
-// pattern target adds the secret dirs and .ssh / .aws it selects; a reference, a substitution, `-` and a
-// pushd `+N` / `-N` add nothing (the set keeps what it holds).
-function stepDirs(operands) {
+// A `cd` / `pushd` step: its target, resolved against every directory in the set, joins it. A pattern target
+// adds the secret dirs and .ssh / .aws it selects; a target holding an expansion adds each value K24 shows it
+// holds; `-` and a pushd `+N` / `-N` add nothing (the set keeps what it holds).
+function stepDirs(operands, reading) {
   let w = null;
   for (const o of operands) {
     if (o.text === '--' || /^-[LPe@n]+$/.test(o.text) || /^[+-]\d+$/.test(o.text)) continue;
     w = o;
     break;
   }
-  stepDirTo(w);
+  stepDirTo(w, reading);
 }
-// One step to word `w` (null: the home directory), as a cd to it takes.
-function stepDirTo(w) {
-  if (w !== null && (w.text === '-' || w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) return;
+// One step to word `w` (null: the home directory), as a cd to it takes. A target holding an expansion steps to
+// each value heldDirTargets shows it holds (K24; `held`: a value, never expanded again).
+function stepDirTo(w, reading, held) {
+  if (w !== null && w.text === '-') return;
+  if (w !== null && (w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) {
+    if (held !== true) for (const v of heldDirTargets(w, reading)) stepDirTo(v, reading, true);
+    return;
+  }
   const t = w === null || w.text === '~' ? os.homedir() : expandHome(w.text);
   const next = new Set(dirsNow());
   for (const d of dirsNow()) {
@@ -927,6 +968,92 @@ function stepDirTo(w) {
     } else next.add(abs);
   }
   cdDirs = [...next];
+}
+
+// A directory target held in a variable or built by a substitution (K24). The extraction the FILLED VALUES pass
+// reads, one per call text (the pass and the directory step share it).
+let _filledFor = null;
+let _filledEx = null;
+function filledExtraction(command) {
+  if (_filledFor !== command) { _filledEx = extractCommands(command, { ...FILLED_OPTIONS }); _filledFor = command; }
+  return _filledEx;
+}
+// The target word of a `cd` / `pushd` operand list, past its options (as stepDirs takes it), or null for none.
+function cdTargetWord(operands) {
+  for (const o of operands) {
+    if (o.text === '--' || /^-[LPe@n]+$/.test(o.text) || /^[+-]\d+$/.test(o.text)) continue;
+    return o;
+  }
+  return null;
+}
+// Every cd / pushd target the shared extractor fills in this call (a wrapper's directory option is read there
+// as a cd), taken together: the step cannot tell which filled command a written target is, so it takes them all.
+function filledDirTargets() {
+  if (typeof bashCommandText !== 'string' || !bashCommandText.includes('$')) return [];
+  const out = [];
+  for (const c of filledExtraction(bashCommandText).commands) {
+    if (!Array.isArray(c.src) || !Array.isArray(c.words) || (c.words[0] !== 'cd' && c.words[0] !== 'pushd')) continue;
+    const globs = new Set(c.globs || []);
+    const w = cdTargetWord(c.words.slice(1).map((text, i) => ({ text, globBare: globs.has(i + 1) })));
+    if (w === null || w.text === '' || w.text === '-' || w.text.includes('`')) continue;
+    // A filled value still holding `$PWD` / `$OLDPWD` / `$HOME` (`d=$PWD/x; cd $d`) is read as the variable rule reads it.
+    const v = w.text.includes('$') ? dirVarTarget(w) : w;
+    if (v !== null) out.push(v);
+  }
+  return out;
+}
+// The words a substitution's command can print as a directory: a name producer's operands (producedKeyName's
+// set), `.` for `pwd` (the directory the command stands in), or null when its output is unknown.
+function substitutionDirs(sub, reading) {
+  const words = [];
+  for (const t of tokenizeCharged(sub, reading).tokens) {
+    if (t.kind === 'sep') break;
+    if (t.kind === 'word') words.push(t);
+  }
+  const cmd = resolveCommand(words);
+  if (!cmd) return null;
+  if (cmd.base === 'pwd') return [{ text: '.', globBare: false }];
+  if (!NAME_PRODUCERS.has(cmd.base)) return null;
+  const out = [];
+  for (const w of cmd.operands) {
+    if (w.text.startsWith('-') || w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length)) continue;
+    out.push({ text: w.text, globBare: w.globBare === true });
+  }
+  return out.length ? out : null;
+}
+const HELD_DIR_VAR_RE = /^\$(?:(PWD|OLDPWD|HOME)|\{(PWD|OLDPWD|HOME)\})(?=\/|$)/;
+// `$PWD` / `${PWD}` and `$OLDPWD` (each directory in the set, as `~+` / `~-` are) or `$HOME` followed by a literal
+// rest, as the path it names; null for any other word.
+function dirVarTarget(w) {
+  const m = HELD_DIR_VAR_RE.exec(w.text);
+  if (m === null || w.text.slice(m[0].length).includes('$')) return null;
+  return { text: ((m[1] || m[2]) === 'HOME' ? '~' : '.') + w.text.slice(m[0].length), globBare: w.globBare === true };
+}
+// The literal words a target holding an expansion can be shown to stand for, or [] (no step).
+function heldDirTargets(w, reading) {
+  const t = w.text;
+  const subs = Array.isArray(w.subs) ? w.subs : [];
+  if (t.includes('`')) return [];
+  if (subs.length === 0) {
+    const v = dirVarTarget(w);
+    return v !== null ? [v] : filledDirTargets();
+  }
+  // Substitutions only: each spliced where bash puts its output (`"$(echo docker)/secrets"`).
+  if (t.includes('$') || !Array.isArray(w.subPos) || w.subPos.length !== subs.length) return [];
+  let made = [{ text: '', globBare: w.globBare === true }];
+  let at = 0;
+  for (let i = 0; i < subs.length; i++) {
+    const pos = w.subPos[i] && w.subPos[i].at;
+    if (typeof pos !== 'number' || pos < at || pos > t.length) return [];
+    const vals = substitutionDirs(subs[i], reading);
+    if (vals === null) return [];
+    const lit = t.slice(at, pos);
+    at = pos;
+    const next = [];
+    for (const a of made) for (const v of vals) if (next.length < MAX_CD_DIRS) next.push({ text: a.text + lit + v.text, globBare: a.globBare || v.globBare });
+    made = next;
+  }
+  return made.map((a) => ({ text: a.text + t.slice(at), globBare: a.globBare })).filter((a) => a.text !== '');
 }
 
 // A wrapper's directory option (K20): the WRAPPERS entries that run their command in another directory, with
@@ -952,7 +1079,8 @@ function wrapperChdirs(words) {
       if (t === '--') break;
       if (t.length < 2 || !t.startsWith('-')) continue;
       const width = wrapperOptionWidth(t, spec);
-      const attached = (v) => ({ text: v, subs: w.subs, globBare: false });
+      const attached = (v) => ({ text: v, subs: w.subs, globBare: false,
+        subPos: (w.subPos || []).map((p) => ({ ...p, at: p.at - (t.length - v.length) })) });
       if (t.startsWith('--')) {
         const eq = t.indexOf('=');
         const opt = eq === -1 ? t : t.slice(0, eq);
@@ -974,7 +1102,7 @@ function wrapperChdirs(words) {
     }
     idx = end;
   }
-  return steps.filter((w) => w.text !== '');
+  return steps.filter((w) => w.text !== '' || (Array.isArray(w.subs) && w.subs.length > 0));
 }
 
 // The Bash gate's cwd half: inside a secret dir, /run/secrets, .ssh or .aws always; in an ancestor of a
@@ -2779,7 +2907,7 @@ function scanCommand(command, depth, reading) {
     // K20: a wrapper's directory option steps the set for this segment only (redirects were judged above:
     // the shell opens them where it stands).
     const wrapSteps = wrapperChdirs(words);
-    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w); }
+    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w, reading); }
     const heredocs = heredocsBySeg.get(s) || [];
     // K18: a `case` subject and pattern are matched, never opened (redirects were checked above, and
     // a substitution in them is scanned as its own command).
@@ -2859,7 +2987,7 @@ function scanCommand(command, depth, reading) {
       }
     }
 
-    if (base === 'cd' || base === 'pushd') stepDirs(operands);
+    if (base === 'cd' || base === 'pushd') stepDirs(operands, reading);
     if (NON_READING_COMMANDS.has(base)) continue;
     // ssh-add / ssh-keygen USE a key: the key class passes, a configured secret does not.
     if (KEY_USE_COMMANDS.has(base)) {
@@ -3159,7 +3287,7 @@ const FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcW
 // FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
 function filledValueRead(command) {
   if (!command.includes('$')) return null;
-  const ex = extractCommands(command, { ...FILLED_OPTIONS });
+  const ex = filledExtraction(command);
   for (const r of ex.reads || []) {
     if (namesKeyOperand(r.src)) continue;
     for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };

@@ -483,6 +483,42 @@ expect('K23: cat ~/.s?h/*.pub', bash('cat ~/.s?h/*.pub'), 'allow');
 expect('K23: grep -r x .??? ~/.aws/config (every dot-name of its length: not taken as .ssh / .aws)', bash('grep -r x .??? ~/.aws/config'), 'allow');
 expect('K23: cat credentials from repo (not in .aws)', sbash('cat credentials'), 'allow');
 expect('K23: ls ~/.a?s/credentials (a listing reads nothing)', bash('ls ~/.a?s/credentials'), 'allow');
+// A directory target held in a variable or built by a substitution (K24, prompt 2026-11-25-key-read-guard-takes-no-
+// directory-step-for-a-variable-target; the `$PWD`, `~user` and `$(echo …)` rows added by the operator). Every BLOCK
+// cell exits 0 on a068b860's build (HEAD's before K24): the set stepped only for a literal target.
+// `~user`: the home /etc/passwd gives the probe's own user (root's when it has no entry), as the guard reads it.
+const tildeUser = (() => {
+  const me = os.userInfo().username;
+  let rows = [];
+  try { rows = fs.readFileSync('/etc/passwd', 'utf8').split('\n').map((l) => l.split(':')); } catch { rows = []; }
+  const row = rows.find((f) => f.length >= 7 && f[0] === me && f[5].startsWith('/')) || rows.find((f) => f[0] === 'root') || ['root', '', '', '', '', '/root'];
+  return { name: row[0], rel: path.relative(row[5], repo) };
+})();
+expect('K24: d=<secret dir>; cd $d && cat *', sbash('d=docker/secrets; cd $d && cat *'), 'block', S);
+expect('K24: d=<secret dir>; env -C $d cat *', sbash('d=docker/secrets; env -C $d cat *'), 'block', S);
+expect('K24: d=<secret dir>; sudo -D "$d" cat *', sbash('d=docker/secrets; sudo -D "$d" cat *'), 'block', S);
+expect('K24: cd "$PWD/<secret dir>" && cat *', sbash('cd "$PWD/docker/secrets" && cat *'), 'block', S);
+expect('K24: cd ~<user>/<path>/<secret dir> && cat *', sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'block', S);
+expect('K24: cd "$(echo <secret dir>)" && cat *', sbash('cd "$(echo docker/secrets)" && cat *'), 'block', S);
+expect('K24: cd "${PWD}/<secret dir>" && cat *', sbash('cd "${PWD}/docker/secrets" && cat *'), 'block', S);
+expect('K24: cd ~+/<secret dir> && cat * (~+ is $PWD)', sbash('cd ~+/docker/secrets && cat *'), 'block', S);
+expect('K24: cd "$(pwd)/<secret dir>" && cat *', sbash('cd "$(pwd)/docker/secrets" && cat *'), 'block', S);
+expect('K24: cd "$(echo docker)/secrets" && cat * (the output spliced into the word)', sbash('cd "$(echo docker)/secrets" && cat *'), 'block', S);
+expect('K24: cd $(ls -d docker/secret?) && cat * (a pattern operand selects the dir)', sbash('cd $(ls -d docker/secret?) && cat *'), 'block', S);
+expect('K24: env -C "$(echo <secret dir>)" cat *', sbash('env -C "$(echo docker/secrets)" cat *'), 'block', S);
+expect('K24: d=docker; cd "$d/secrets" && cat * (a value inside the word)', sbash('d=docker; cd "$d/secrets" && cat *'), 'block', S);
+expect('K24: d=<secret dir>; pushd $d; cat *', sbash('d=docker/secrets; pushd $d; cat *'), 'block', S);
+expect('K24: d=<secret dir>; bash -c "cd $d && cat *" (the value reaches a body)', sbash('d=docker/secrets; bash -c "cd $d && cat *"'), 'block', S);
+expect('K24: d=~/.aws; cd $d && cat * (the key class, with K23)', bash('d=~/.aws; cd $d && cat *'), 'block', K);
+expect('K24: cd $HOME/.aws && cat *', bash('cd $HOME/.aws && cat *'), 'block', K);
+expect('K24: d=$PWD/<secret dir>; cd $d && cat * (a filled value holding $PWD)', sbash('d=$PWD/docker/secrets; cd $d && cat *'), 'block', S);
+expect('K24: d=docker/other; cd $d && cat * (a dir holding no secret)', sbash('d=docker/other; cd $d && cat *'), 'allow');
+expect('K24: cd "$(echo docker/other)" && cat *', sbash('cd "$(echo docker/other)" && cat *'), 'allow');
+expect('K24: cd "$PWD/docker/other" && cat *', sbash('cd "$PWD/docker/other" && cat *'), 'allow');
+expect('K24: cd ~nosuchuser/x && cat * (an unknown user stays literal)', sbash('cd ~nosuchuser/x && cat *'), 'allow');
+expect('K24: d=<secret dir>; cd $d && ls', sbash('d=docker/secrets; cd $d && ls'), 'allow');
+expect('K24: d=<secret dir>; env -C $d true; cat * (the wrapper moves no shell)', sbash('d=docker/secrets; env -C $d true; cat *'), 'allow');
+expect('K24: cd "$(git rev-parse --show-toplevel)" && cat * (an unknown output takes no step)', sbash('cd "$(git rev-parse --show-toplevel)" && cat *'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -846,7 +882,7 @@ expectMutant('a translator throw on a key glob denies', mutant('keyglob', [THROW
 expectMutant('a translator throw on a secret glob denies', mutant('secglob', [THROW_SECRET_GLOB]), sbash('cat docker/secrets/zz[a-b]'), 'block', S);
 expectMutant('negative control: the key-glob throw under a catch answering "no" passes', mutant('keyglob-old', [THROW_KEY_GLOB, KEY_GLOB_CATCH_FALSE]), bash('cat ~/.ssh/zz[a-b]'), 'allow');
 // K17 negative controls: each rule is the thing that decides its cell.
-const NO_CD_STEP = ["    if (base === 'cd' || base === 'pushd') stepDirs(operands);\n", ''];
+const NO_CD_STEP = ["    if (base === 'cd' || base === 'pushd') stepDirs(operands, reading);\n", ''];
 const NO_NAME_TEST = ['      if (alts.some(patternSelectsSecretName)) { secretHit = true; return true; }\n', ''];
 const NO_BRACKET_SPLIT = ["  if (tok.includes('[') && tok.includes(']')) frags.push(...splitOutsideBrackets(tok, FRAG_SEP_RE));\n", ''];
 const NO_GATE_BRACKET_SPLIT = ["  if (command.includes(']')) words.push(...splitOutsideBrackets(command, /[\\s\"'`()=;,<>|&]/));\n", ''];
@@ -872,7 +908,7 @@ expectMutant('negative control: without the dequoted gate, cat ~/.a""ws/cre""den
 expectMutant('negative control: with only quotes removed at the gate, cat ~/.a\\ws/credentials passes', mutant('quotes-only-gate', [QUOTES_ONLY_GATE]), bash('cat ~/.a\\ws/credentials'), 'allow');
 // K20 negative controls: the wrapper step decides its cells, the put-back the next command's, and the step alone
 // (the name test removed) refuses the brief's mostly-literal cell.
-const NO_WRAPPER_STEP = ['    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w); }\n', ''];
+const NO_WRAPPER_STEP = ['    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w, reading); }\n', ''];
 const NO_WRAPPER_PUT_BACK = ['    if (wrapRestore !== undefined) { cdDirs = wrapRestore; wrapRestore = undefined; }\n', ''];
 expectMutant('negative control: without the wrapper step, env -C <secret dir> cat * passes', mutant('no-wrapper-step', [NO_WRAPPER_STEP]), sbash('env -C docker/secrets cat *'), 'allow');
 expectMutant('negative control: without the put-back, env -C <secret dir> true; cat * is refused', mutant('no-wrapper-put-back', [NO_WRAPPER_PUT_BACK]), sbash('env -C docker/secrets true; cat *'), 'block', S);
@@ -921,6 +957,23 @@ expectMutant('negative control: without the whole-directory test, grep -r x ~/.s
 expectMutant('negative control: without the every-dot-name test there, grep -r x .??? ~/.aws/config is refused', mutant('no-whole-dir-wildcard', [NO_WHOLE_DIR_WILDCARD]), bash('grep -r x .??? ~/.aws/config'), 'block', K);
 expectMutant('negative control: without the every-dot-name test, cat .*/* ~/.aws/config is refused', mutant('no-dot-wildcard', [NO_DOT_WILDCARD]), bash('cat .*/* ~/.aws/config'), 'block', K);
 expectMutant('negative control: without the leading-dot rule, cat */credentials ~/.aws/config is refused', mutant('no-dot-rule', [NO_DOT_RULE]), bash('cat */credentials ~/.aws/config'), 'block', K);
+
+// K24 negative controls: each way a held target is shown decides its cell.
+const NO_HELD_STEP = ['    if (held !== true) for (const v of heldDirTargets(w, reading)) stepDirTo(v, reading, true);\n', ''];
+const NO_FILLED_DIRS = ['    return v !== null ? [v] : filledDirTargets();\n', '    return v !== null ? [v] : [];\n'];
+const NO_DIR_VARS = ["  if (m === null || w.text.slice(m[0].length).includes('$')) return null;\n", '  return null;\n'];
+// (the replacement holds no `$`: String.prototype.replace reads `$'` in it as a pattern)
+const NO_FILLED_DIR_VARS = ['? dirVarTarget(w) : w;\n', '? null : w;\n'];
+const NO_SUBST_DIRS = ['    const vals = substitutionDirs(subs[i], reading);\n', '    const vals = null;\n'];
+const NO_USER_HOME = ['  const home = userHome(m[1]);\n', '  const home = null;\n'];
+const NO_WRAP_SUBS = ["  return steps.filter((w) => w.text !== '' || (Array.isArray(w.subs) && w.subs.length > 0));\n", "  return steps.filter((w) => w.text !== '');\n"];
+expectMutant('negative control: without the held step, d=<secret dir>; cd $d && cat * passes', mutant('no-held-step', [NO_HELD_STEP]), sbash('d=docker/secrets; cd $d && cat *'), 'allow');
+expectMutant('negative control: without the filled targets, d=<secret dir>; env -C $d cat * passes', mutant('no-filled-dirs', [NO_FILLED_DIRS]), sbash('d=docker/secrets; env -C $d cat *'), 'allow');
+expectMutant('negative control: without $PWD, cd "$PWD/<secret dir>" && cat * passes', mutant('no-dir-vars', [NO_DIR_VARS]), sbash('cd "$PWD/docker/secrets" && cat *'), 'allow');
+expectMutant('negative control: without the variable rule on a filled value, d=$PWD/<secret dir>; cd $d && cat * passes', mutant('no-filled-dir-vars', [NO_FILLED_DIR_VARS]), sbash('d=$PWD/docker/secrets; cd $d && cat *'), 'allow');
+expectMutant('negative control: without the substitution reading, cd "$(echo <secret dir>)" && cat * passes', mutant('no-subst-dirs', [NO_SUBST_DIRS]), sbash('cd "$(echo docker/secrets)" && cat *'), 'allow');
+expectMutant('negative control: without the user lookup, cd ~<user>/… && cat * passes', mutant('no-user-home', [NO_USER_HOME]), sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'allow');
+expectMutant('negative control: dropping a substitution-only wrapper value, env -C "$(echo <secret dir>)" cat * passes', mutant('no-wrap-subs', [NO_WRAP_SUBS]), sbash('env -C "$(echo docker/secrets)" cat *'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
