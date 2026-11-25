@@ -1006,6 +1006,14 @@ _expect allow "WW-S49 PIN a heredoc body line takes a later wrapped rm's record,
 nice rm -rf src
 EOF
 cd $R; sudo rm -rf src"
+_expect allow "WW-S50 PIN noglob / nocorrect are zsh-only: bash runs a command by that name, no rm (AC-2: not affected)" "$R" 'noglob rm -rf src; nocorrect rm -rf src'
+_expect deny  "WW-S50b PIN a noglob the text defines as a function runs the rm: judged" "$R" 'noglob() { "$@"; }; noglob rm -rf src'
+_expect allow "WW-S50c PIN another function the text defines leaves noglob a plain command name (not judged)" "$R" 'f() { :; }; noglob rm -rf src'
+_expect deny  "WW-S51 FIX pkexec rm -rf src" "$R" 'pkexec rm -rf src'
+_expect deny  "WW-S52 FIX nsenter -t 1 -m rm -rf src" "$R" 'nsenter -t 1 -m rm -rf src'
+_expect deny  "WW-S53 FIX unshare -r rm -rf src" "$R" 'unshare -r rm -rf src'
+_expect deny  "WW-S54 FIX busybox rm -rf src" "$R" 'busybox rm -rf src'
+_expect deny  "WW-S55 FIX bwrap --dev-bind / / rm -rf src" "$R" 'bwrap --dev-bind / / rm -rf src'
 
 echo
 echo "$PASSED passed, $FAILED failed"

@@ -73,7 +73,8 @@ unwraps, with its option words) is read from the extractor's top-level record (v
 words from where the record's words start are judged beside the walk's own reading, and the segment is refused if
 either reading refuses (`sudo rm -rf src` is judged as `rm -rf src`; `timeout 5 rm -rf src` keeps its `-rf`). No
 wrapper list is added here: `strip_wrappers` and the timeout arm stay the walk's own second reading, and every
-other wrapper is the extractor's. Pairing (`Tops`): records in order, each once; exact when the segment's words from
+other wrapper is the extractor's, except zsh's `noglob` / `nocorrect` (bash runs a command by that name: its
+record is paired, never judged, unless the text defines the name). Pairing (`Tops`): records in order, each once; exact when the segment's words from
 some position equal the record's (a word holding `$(` or a backtick stands for the spliced word); a record passed
 over that itself ends in the matched words is the segment's own (its words expanded: `echo {a,b} rm -rf src`); a
 segment holding a brace expansion or a `$` that matched nothing takes the next record when their words agree up to
@@ -1503,6 +1504,10 @@ EXPANDS = re.compile(r"\$|\{[^{}]*(?:,|\.\.)[^{}]*\}")
 # The words whose command the walk judges (rm_targets, git_words, the cd model): a record starting with one of them
 # behind a wrapper is the only kind that can change a verdict.
 JUDGED_HEADS = ("rm", "git", "dhx-commit") + DIR_VERBS
+# zsh-only precommand modifiers the extractor unwraps: bash runs a command by that name, so the record behind one is
+# paired (keeping the order) but never judged (the brief's AC-2: recorded as not affected), unless the text defines
+# the name as a function or alias (`noglob() { "$@"; }` runs the rm).
+ZSH_ONLY = ("noglob", "nocorrect")
 # One of them after another word of the same simple command: only then may a record start past a segment's first
 # word with a command the walk judges (one C-speed scan of the text; no match, no pairing work).
 JUDGED_AFTER = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?(?:rm|git|dhx-commit|cd|pushd|popd|dirs)(?=$|[\s;&|()<>])")
@@ -1590,6 +1595,8 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=(), tops=None):
     → (reasons, env); env.heads: each segment's words as matched, in order."""
     env = Env(cwd if cwd else UNKNOWN)
     env.heads = []
+    memo = []
+    defined = lambda: memo[0] if memo else memo.append(_defined(cmd)) or memo[0]  # noqa: E731
     reasons = Reasons()
     dirs, over, frames = Dirs((env.cwd,)), None, []
     facts = facts_text(cmd, commands) if MODEL[0] else cmd
@@ -1621,6 +1628,8 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=(), tops=None):
         ws = strip_prefix_words(ws, env)
         env.heads.append(ws)
         k = tops.match(ws) if tops else None
+        if k and ws[0] in ZSH_ONLY and ws[0] not in defined():
+            k = None
         tail = ws[k:] if k else None  # the command the extractor reads behind a wrapper (WRAPPED COMMANDS)
         ws, skipped, external = strip_wrappers(ws)
         # The record starts with a cd verb the walk's own word 0 is not: a program's cd (WRAPPED COMMANDS).
