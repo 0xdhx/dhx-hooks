@@ -80,7 +80,8 @@ over that itself ends in the matched words is the segment's own (its words expan
 segment holding a brace expansion or a `$` that matched nothing takes the next record when their words agree up to
 that word (`sudo rm -rf src/{a,b}`, `sudo rm -rf $'src'`). A segment no record pairs is judged as before. Work:
 only a command with a judged word (rm, git, dhx-commit, a cd verb) after another word of its simple command
-(JUDGED_AFTER, one scan of the text) pairs at all; the first walk runs before the extractor, so such a command is
+(JUDGED_AFTER, one scan of the text; the name bare or after one backslash, `sudo \\rm`) pairs at all; the first
+walk runs before the extractor, so such a command is
 walked again with the records when one starts past a segment's first word with a judged word, and the walk is
 latched as done to the deadline parent only after that; on an input-caused cut the same test counts as a wrapper
 (`wrapper_text`), so a recursive rm there is refused unjudged. A cd verb a record shows behind a wrapper where the
@@ -96,8 +97,9 @@ behind it is refused as unresolvable, under `-d` / `--same-dir` too (a stated ov
 over-reads its wrapper refuses where bash runs no rm (`exec -x rm …`, `env X=1 -- rm …`, `sudo -l rm …`). Stated
 residuals: a pairing that takes another segment's record, when the segment's own record differs inside the matched
 words or when the walk reads a line no record stands for as a segment (a `<<\\EOF` heredoc body line): an
-over-refusal or a missed wrapped rm, never a lost one; and a wrapped command name written with a backslash or quotes
-(`sudo \\rm …`), which JUDGED_AFTER does not see.
+over-refusal or a missed wrapped rm, never a lost one; and a wrapped command name written in quotes or with a
+backslash inside it (`sudo 'rm' …`, `sudo r\\m …`): the wrapper's pre-filter skips such a command (the bare form
+too), and when something else in the text passes it, JUDGED_AFTER does not see the name.
 
 CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
 per shell scope, candidate cwds, candidate OLDPWDs and the pushd stack (one
@@ -1513,7 +1515,7 @@ JUDGED_HEADS = ("rm", "git", "dhx-commit") + DIR_VERBS
 ZSH_ONLY = ("noglob", "nocorrect")
 # One of them after another word of the same simple command: only then may a record start past a segment's first
 # word with a command the walk judges (one C-speed scan of the text; no match, no pairing work).
-JUDGED_AFTER = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?(?:rm|git|dhx-commit|cd|pushd|popd|dirs)(?=$|[\s;&|()<>])")
+JUDGED_AFTER = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?\\?(?:rm|git|dhx-commit|cd|pushd|popd|dirs)(?=$|[\s;&|()<>])")
 
 
 class Tops:
