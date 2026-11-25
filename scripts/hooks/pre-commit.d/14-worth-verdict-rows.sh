@@ -14,7 +14,8 @@
 # basename is absent from its class root — .planning/backlog/, .planning/todos/ or
 # reports/skills/<skill>/, each searched recursively — in EVERY parent: HEAD and, during a merge,
 # each MERGE_HEAD sha, or at a one-step merge's pre-merge-commit (no MERGE_HEAD yet) the heads
-# git exports as GITHEAD_<oid> (gated on HOOK_EVENT; see the parents block). Moves, closes, reopens
+# git exports as GITHEAD_<oid> (gated on HOOK_EVENT, never under --ordinary-commit; see Mode and
+# the parents block). Moves, closes, reopens
 # and edits of filed items are therefore never judged, and a merge that brings in items the other
 # parent already filed judges none of them.
 #
@@ -66,8 +67,27 @@
 #   - python3 absent -> warn + exit 0 (fail-OPEN; never brick the repo).
 #   - a staged blob that cannot be read, or a violation -> exit 1 (fail-CLOSED).
 # Escape hatch: `git commit --no-verify`.
+#
+# Mode: run with no argument by the pre-commit.d dispatcher, which assigns HOOK_EVENT from the hook
+# name git invoked. A pre-commit-framework entry runs this leaf DIRECTLY, so HOOK_EVENT and
+# GITHEAD_<oid> can only be inherited there, and an inherited pair on a plain commit widened the
+# parents and passed an item only another branch filed (reproduced on Statforge's wiring,
+# 2026-11-25). The framework entry therefore passes the static argument --ordinary-commit: the leaf
+# ignores HOOK_EVENT and the GITHEAD_<oid> fallback, and still reads a real MERGE_HEAD (a merge
+# concluded with `git commit`). It is the same argument in 13-backlog-recurrence-link.sh; the
+# installer writes it. Any other argument exits 2 — a mistyped mode must not fall back silently.
+# Limit: a framework repo that also installs the pre-merge-commit hook type runs this entry there
+# too, still as an ordinary commit — a one-step merge of a filed item is refused (loud).
 
 set -uo pipefail
+
+ordinary_commit=""
+for arg in "$@"; do
+  case "$arg" in
+    --ordinary-commit) ordinary_commit=1 ;;
+    *) echo "14-worth-verdict-rows.sh: unknown argument '$arg' (known: --ordinary-commit)" >&2; exit 2 ;;
+  esac
+done
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$REPO_ROOT" || exit 0
@@ -92,12 +112,15 @@ fi
 # overwrites an inherited variable of that name; 20-backlog-freshness.sh reads the same signal. Any
 # env var reaches every hook, so these are read ONLY when the dispatcher was invoked as
 # pre-merge-commit: HOOK_EVENT is assigned from its $0, never inherited, and a dispatcher run by its
-# own path reads pre-commit and fails closed. Not GIT_REFLOG_ACTION: git keeps an inherited value
-# there, so a caller's stale "merge <x>" hides the real head, and a pull names no revision in it
-# (measured, git 2.55). A name that does not resolve to a commit adds nothing; a MERGE_HEAD file,
-# when present, wins. Residual: a GITHEAD_<oid> exported into a real merge widens that merge locally.
+# own path reads pre-commit and fails closed. A framework entry has no dispatcher to assign it, so it
+# runs with --ordinary-commit and this block never fires (see Mode). Not GIT_REFLOG_ACTION: git keeps
+# an inherited value there, so a caller's stale "merge <x>" hides the real head, and a pull names no
+# revision in it (measured, git 2.55). A name that does not resolve to a commit adds nothing; a
+# MERGE_HEAD file, when present, wins. Residual: a GITHEAD_<oid> exported into a real merge widens
+# that merge locally.
 # (.planning/backlog/2026-11-24-recurrence-and-worth-leaves-refuse-a-one-step-merge-at-pre-merge-commit.md)
 pmc_event="${HOOK_EVENT:-}"
+[ -z "$ordinary_commit" ] || pmc_event=ordinary-commit
 if [ "$pmc_event" = pre-merge-commit ] && ! { [ -n "$MH" ] && [ -f "$MH" ]; }; then
   for pmc_var in $(compgen -v GITHEAD_); do
     [[ $pmc_var =~ ^GITHEAD_([0-9a-f]{40}|[0-9a-f]{64})$ ]] || continue
