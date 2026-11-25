@@ -89,7 +89,10 @@ program's cd: bash runs it in a child (`timeout: failed to run command 'cd'`), s
 directories from before it, the step the live guard took staying a candidate beside them (never less strict: a
 CDPATH or pushd-stack step the old model does not take may reach a repo), and Dirs.old keeps the pre-change
 reading. A `time -p` prefix is no program (bash runs `time -p cd DIR` in this shell); the walk reads it as
-before, taking no step for it (a stated residual, as on the pre-change guard; a bare `time cd DIR` steps). Stated over-refusals: a record that
+before, taking no step for it (a stated residual, as on the pre-change guard; a bare `time cd DIR` steps). A record behind a word systemd-run is also judged from an
+unknown directory (the unit runs in the service manager's directory unless an option names one), so a relative target
+behind it is refused as unresolvable, under `-d` / `--same-dir` too (a stated over-refusal); a body behind it
+(`systemd-run bash -c …`) is judged in the shell's directory only (a stated residual). Stated over-refusals: a record that
 over-reads its wrapper refuses where bash runs no rm (`exec -x rm …`, `env X=1 -- rm …`, `sudo -l rm …`). Stated
 residuals: a pairing that takes another segment's record, when the segment's own record differs inside the matched
 words or when the walk reads a line no record stands for as a segment (a `<<\\EOF` heredoc body line): an
@@ -1631,6 +1634,9 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=(), tops=None):
         if k and ws[0] in ZSH_ONLY and ws[0] not in defined():
             k = None
         tail = ws[k:] if k else None  # the command the extractor reads behind a wrapper (WRAPPED COMMANDS)
+        # A word systemd-run before the record: the unit may run in the service manager's directory, so the record is
+        # also judged from an unknown one (beside the shell's: `-d` / `--same-dir` run it here).
+        unit = bool(tail) and any(os.path.basename(w) == "systemd-run" for w in ws[:k])
         ws, skipped, external = strip_wrappers(ws)
         # The record starts with a cd verb the walk's own word 0 is not: a program's cd (WRAPPED COMMANDS).
         program_cd = bool(tail) and tail[0] in DIR_VERBS and not (ws and ws[0] in DIR_VERBS)
@@ -1695,6 +1701,9 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=(), tops=None):
             env.cwd = d
             for r in readings:
                 top_one(r, env, cfg_for, pend_by_top, found)
+        if unit and tail is not None:
+            env.cwd = UNKNOWN
+            top_one(tail, env, cfg_for, pend_by_top, found)
         env.cwd = dirs.old[0]
         if found is not reasons:
             for r in dict.fromkeys(found):
