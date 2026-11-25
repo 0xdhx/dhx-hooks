@@ -1,5 +1,5 @@
 #!/bin/bash
-# probe-v1-1-1-gate.sh — 5-gate verifier for v1.1.1 legacy ~/.claude/read-once/
+# probe-v1-1-1-gate.sh — 4-gate verifier for v1.1.1 legacy ~/.claude/read-once/
 #                        readback retirement (Phase 7 closure doctrine artifact).
 #
 # RUNTIME: ~2s
@@ -9,20 +9,21 @@
 # settings.json restoration, legacy writer firing) is currently active.
 # Provides on-demand re-verifiability for any future doubt.
 #
-# Five gates (all read-only):
+# Four gates (all read-only), numbered as first shipped:
 #   1. >1 week post `bc45a2e` (epoch 1777222640 = 2026-04-26 11:57:20 CDT)
-#   2. `bash scripts/verify-hooks.sh` reports green (exit 0)
 #   3. legacy ~/.claude/read-once/reads.jsonl mtime older than eldest CC
 #      `bin/claude` process start time (NOT just >2h — HP-017 evidence row
 #      proved 9.5h delayed restoration)
-#   4. no `pgrep -f "bin/claude"` process predates bc45a2e's commit time
+#   4. no live `bin/claude` process predates bc45a2e's commit time
 #   5. zero `read-once/(hook|compact).sh` references in ~/.ccs/shared/settings.json
 #      AND <repo>/config/settings.json (D-22 jq filter from `bc45a2e`)
+# 2026-11-25: Gate 2 (the hook-wiring report exits green) removed — it judged how far a hook
+# rollout had got, not the candidate, and blocked activation in both directions; see git.
 #
 # Convention A exit semantics:
-#   0 = all 5 gates green
+#   0 = all 4 gates green
 #   1 = any gate failed (fail-closed default)
-#   2 = indeterminate (jq/git/pgrep missing, settings.json unparseable, ps unreadable)
+#   2 = indeterminate (jq/git missing, settings.json unparseable, ps unusable)
 #
 # Backs:
 #   - .planning/REQUIREMENTS.md LEGACY-01
@@ -44,9 +45,7 @@
 #   bash tests/probes/probe-v1-1-1-gate.sh
 #   echo $?  # 0/1/2 per Convention A
 
-# SAFE_FOR_LIVE: yes   (read-only: git rev-parse/log, stat, pgrep, ps,
-#                       jq -e against settings.json, bash scripts/verify-hooks.sh
-#                       which is also read-only by design)
+# SAFE_FOR_LIVE: yes   (read-only: git log, stat, ps, jq -e against settings.json)
 set -uo pipefail        # D-25 doctrine: NO errexit in probes; rc=$? capture instead
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -79,8 +78,10 @@ SEVEN_DAYS=604800
 #
 # Honors DHX_PROBE_PGREP_FAKE_OUTPUT (canned newline-separated PID list) and
 # DHX_PROBE_PS_LSTART_OVERRIDE (canned lstart string) for companion-test
-# injection. Nothing in tests/ or scripts/ exercised either var as of 2026-09-18.
+# injection (tests/test-probe-v1-1-1-gate.sh Tests 2 and 5).
 # Return: 0 = one or more lines emitted; 1 = no CC procs; 2 = ps unusable.
+# A failing `ps` is 2, never 1: an unreadable process table is not an empty one,
+# and reading it as empty passed Gates 3 and 4 on no evidence.
 cc_proc_snapshot() {
   local pid lstart
   if [[ -n "${DHX_PROBE_PGREP_FAKE_OUTPUT-}" ]]; then
@@ -99,8 +100,9 @@ cc_proc_snapshot() {
   # so pid is $1 and lstart is $2..$6 whatever the command line holds. The awk
   # program's own argv carries `bin\/claude`, not `bin/claude`, so it cannot
   # match itself; $1 != own-pid drops this probe's own process tree anyway.
-  local out
-  out="$(ps -eo pid=,lstart=,args= 2>/dev/null \
+  local table out
+  table="$(ps -eo pid=,lstart=,args= 2>/dev/null)" || return 2
+  out="$(printf '%s\n' "$table" \
     | awk -v self="$$" '/bin\/claude/ && $1 != self { printf "%s\t%s %s %s %s %s\n", $1, $2, $3, $4, $5, $6 }')"
   [[ -z "$out" ]] && return 1
   printf '%s\n' "$out"
@@ -142,7 +144,7 @@ eldest_cc_epoch() {
 }
 
 # ============================================================
-# Gates 1-5
+# Gates 1, 3, 4, 5 (Gate 2 removed 2026-11-25)
 # ============================================================
 
 # ----- Gate 1: > 1 week post bc45a2e --------------------------------------
@@ -163,21 +165,6 @@ else
     echo "Gate 1 GREEN: $((ELAPSED / 86400))d elapsed since bc45a2e"
     PASS=$((PASS+1))
   fi
-fi
-
-# ----- Gate 2: verify-hooks.sh exits green --------------------------------
-if [[ -n "${DHX_PROBE_VERIFY_HOOKS_RC-}" ]]; then
-  vh_rc="$DHX_PROBE_VERIFY_HOOKS_RC"
-else
-  bash "$REPO/scripts/verify-hooks.sh" >/dev/null 2>&1
-  vh_rc=$?
-fi
-if [[ "$vh_rc" -eq 0 ]]; then
-  echo "Gate 2 GREEN: verify-hooks.sh exited 0"
-  PASS=$((PASS+1))
-else
-  echo "Gate 2 RED: verify-hooks.sh exited $vh_rc"
-  FAIL=$((FAIL+1))
 fi
 
 # ----- Gate 3: legacy mtime older than eldest CC process ------------------
@@ -223,12 +210,14 @@ fi
 # ----- Gate 4: no live bin/claude proc predates bc45a2e -------------------
 gate4_snap="$(cc_proc_snapshot)"; gate4_snap_rc=$?
 
-if [[ "$gate4_snap_rc" -eq 1 || -z "$gate4_snap" ]]; then
-  echo "Gate 4 GREEN: no live bin/claude procs in the process-table snapshot"
-  PASS=$((PASS+1))
-elif [[ "$gate4_snap_rc" -ne 0 ]]; then
+# rc 2 is tested FIRST: an unreadable table also leaves the snapshot empty, and reading
+# that emptiness as "no live procs" was a GREEN on no evidence.
+if [[ "$gate4_snap_rc" -ne 0 && "$gate4_snap_rc" -ne 1 ]]; then
   echo "Gate 4 INDETERMINATE: process-table snapshot unreadable (rc=$gate4_snap_rc)"
   INDETERMINATE=$((INDETERMINATE+1))
+elif [[ "$gate4_snap_rc" -eq 1 || -z "$gate4_snap" ]]; then
+  echo "Gate 4 GREEN: no live bin/claude procs in the process-table snapshot"
+  PASS=$((PASS+1))
 else
   gate4_failed_pid=""
   gate4_failed_epoch=""

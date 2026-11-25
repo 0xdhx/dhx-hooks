@@ -77,18 +77,6 @@ EOF
   fi
 }
 
-# ----- Test 4: Gate 2 RED — verify-hooks.sh non-zero rc -------------------
-test_04_gate2_red() {
-  echo "Test 4: Gate 2 (verify-hooks) red → exit 1"
-  local rc
-  rc=$(DHX_PROBE_VERIFY_HOOKS_RC=1 run_probe)
-  if [[ "$rc" -eq 1 ]]; then
-    PASS=$((PASS+1)); echo "  PASS: 4a: probe exits 1 on injected verify-hooks rc=1"
-  else
-    FAIL=$((FAIL+1)); echo "  FAIL: 4a: expected exit 1, got $rc"
-  fi
-}
-
 # ----- Test 5: Gate 3 RED — legacy mtime newer than eldest CC -------------
 # D-21 (cross-AI review 2026-05-05): Inject DHX_PROBE_PGREP_FAKE_OUTPUT +
 # DHX_PROBE_PS_LSTART_OVERRIDE so probe Gate 3 deterministically takes the
@@ -169,21 +157,27 @@ EOF
   fi
 }
 
-# ----- Test 9: Indeterminate — pgrep returns system error ------------------
-test_09_indeterminate_missing_pgrep() {
-  echo "Test 9: Indeterminate (pgrep returns rc=2 — system error) → exit 2"
-  # Plant a fake pgrep in empty-bin that exits 2 (system error class).
-  cat > "$FIXTURES_DIR/empty-bin/pgrep" <<'EOF'
+# ----- Test 9: Indeterminate — ps fails -----------------------------------
+# The probe reads the process table with ONE `ps` call (2026-09-18 snapshot). A failing
+# `ps` must read as INDETERMINATE (Gate 4), never as "no live CC procs" (a vacuous GREEN).
+test_09_indeterminate_ps_fails() {
+  echo "Test 9: Indeterminate (ps exits 2) → exit 2"
+  # Plant a fake ps in empty-bin that exits 2.
+  cat > "$FIXTURES_DIR/empty-bin/ps" <<'EOF'
 #!/bin/sh
 exit 2
 EOF
-  chmod +x "$FIXTURES_DIR/empty-bin/pgrep"
+  chmod +x "$FIXTURES_DIR/empty-bin/ps"
   local rc
-  rc=$( PATH="$FIXTURES_DIR/empty-bin:$PATH" run_probe )
-  # Cleanup so subsequent tests don't see the fake pgrep
-  rm -f "$FIXTURES_DIR/empty-bin/pgrep"
+  # An absent legacy file sends Gate 3 GREEN without reading ps, so Gate 4 is the only
+  # gate that can turn the fake ps into the INDETERMINATE (else the result rides on
+  # whether this machine still holds ~/.claude/read-once/reads.jsonl).
+  rc=$( DHX_PROBE_LEGACY_FILE="$FIXTURES_DIR/absent-reads.jsonl" \
+        PATH="$FIXTURES_DIR/empty-bin:$PATH" run_probe )
+  # Cleanup so subsequent tests don't see the fake ps
+  rm -f "$FIXTURES_DIR/empty-bin/ps"
   if [[ "$rc" -eq 2 ]]; then
-    PASS=$((PASS+1)); echo "  PASS: 9a: probe exits 2 when pgrep returns system-error rc"
+    PASS=$((PASS+1)); echo "  PASS: 9a: probe exits 2 when ps fails"
   else
     FAIL=$((FAIL+1)); echo "  FAIL: 9a: expected exit 2, got $rc"
   fi
@@ -196,11 +190,10 @@ echo ""
 test_01_gate1_red; echo ""
 test_02_gate4_red; echo ""
 test_03_gate5_red; echo ""
-test_04_gate2_red; echo ""
 test_05_gate3_red; echo ""
 test_06_indeterminate_unparseable_settings; echo ""
 test_07_indeterminate_missing_settings; echo ""
 test_08_indeterminate_bc45a2e_drift; echo ""
-test_09_indeterminate_missing_pgrep; echo ""
+test_09_indeterminate_ps_fails; echo ""
 
 print_results

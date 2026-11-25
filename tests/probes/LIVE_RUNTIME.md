@@ -83,11 +83,11 @@ only guarantee is that a `/dhx:sym gsd-update` cannot flip a verdict in it. It i
 **not** a guarantee that a probe's verdict is a pure function of the repository, and
 nothing here has ever promised that. Two things a hermetic probe may legitimately do:
 
-- **Read live configuration.** `probe-v1-1-1-gate.sh` reads live state in four of its
-  five gates (a git-log epoch, `verify-hooks.sh`, `~/.claude/read-once/reads.jsonl`, and
-  the process table via `pgrep`). It is correctly tiered: no gsd-core install flips any
+- **Read live configuration.** `probe-v1-1-1-gate.sh` reads live state in three of its
+  four gates (a git-log epoch, `~/.claude/read-once/reads.jsonl`, and the process table via
+  one `ps` snapshot). It is correctly tiered: no gsd-core install flips any
   of them. Every one of those gates carries a runnable seam
-  (`DHX_PROBE_VERIFY_HOOKS_RC` and friends) — the seams exist for callers that need
+  (`DHX_PROBE_LEGACY_FILE` and friends) — the seams exist for callers that need
   determinism, and are deliberately **not** defaulted, because a probe that stubs out
   every live read asserts nothing about the machine while still reporting green.
 - **Assert on an absolute path.** `scripts/verify-hooks.sh` checks that `~/.claude/hooks/*`
