@@ -408,6 +408,31 @@ expect('K20: env -C <secret dir> stat -c %a *', sbash('env -C docker/secrets sta
 expect('K20: env -C <secret dir> true; cat * (the wrapper moves no shell)', sbash('env -C docker/secrets true; cat *'), 'allow');
 expect('K20: sudo -D <secret dir> true && cat * (likewise across &&)', sbash('sudo -D docker/secrets true && cat *'), 'allow');
 expect('K20: env -C other cat * (a dir holding no secret)', sbash('env -C other cat *'), 'allow');
+// Brace expansion (K21, prompt 2026-11-25-key-read-guard-misses-a-protected-name-built-by-brace-expansion): bash
+// brace-expands a word before it opens anything (shell oracle argv: `cat ~/.a{w,}s/credentials` runs
+// `cat ~/.aws/credentials ~/.as/credentials`). The first three BLOCK cells are the prompt's rows, rc 0 on d8b456d9.
+const TOO_COMPLEX = /nested deep enough to overflow the parser/;
+expect('K21: cat ~/.a{w,}s/credentials', bash('cat ~/.a{w,}s/credentials'), 'block', K);
+expect('K21: cat ~/.s{s,}h/i{d,}_ed25519', bash('cat ~/.s{s,}h/i{d,}_ed25519'), 'block', K);
+expect('K21: cat open{a,}i_api_key from repo/other', sbash('cat open{a,}i_api_key', path.join(repo, 'other')), 'block', S);
+expect('K21: cat ~/.ssh/{id_rsa,config} (a group of whole names)', bash('cat ~/.ssh/{id_rsa,config}'), 'block', K);
+expect('K21: cat ~/.ssh/id_ed2551{8..9} (a sequence)', bash('cat ~/.ssh/id_ed2551{8..9}'), 'block', K);
+expect('K21: cat ~/.a{"w",}s/credentials (a quoted alternative)', bash('cat ~/.a{"w",}s/credentials'), 'block', K);
+expect('K21: grep {x,~/.ssh/id_rsa} (the group moves the key out of the pattern position)', bash('grep {x,~/.ssh/id_rsa}'), 'block', K);
+expect('K21: {cat,~/.ssh/id_rsa} (a command name built by a group)', bash('{cat,~/.ssh/id_rsa}'), 'block', K);
+expect('K21: cat ~/.s{s,}h/* (a key glob through a group)', bash('cat ~/.s{s,}h/*'), 'block', K);
+expect('K21: echo ~/.a{w,}s/credentials | xargs cat', bash('echo ~/.a{w,}s/credentials | xargs cat'), 'block', K);
+expect("K21: bash -c 'cat ~/.a{w,}s/credentials' (a body)", bash("bash -c 'cat ~/.a{w,}s/credentials'"), 'block', K);
+expect('K21: cat ~/.ssh/i{a..z}{a..z}{a..z}_rsa (past the budget, could spell .ssh)', bash('cat ~/.ssh/i{a..z}{a..z}{a..z}_rsa'), 'block', TOO_COMPLEX);
+expect('K21: cat ~/.aws/{config,cli} (builds no protected name)', bash('cat ~/.aws/{config,cli}'), 'allow');
+expect('K21: cat ~/.ssh/{id_rsa,config}.pub', bash('cat ~/.ssh/{id_rsa,config}.pub'), 'allow');
+expect('K21: cat ~/.a\\{w,}s/credentials (an escaped brace is no group)', bash('cat ~/.a\\{w,}s/credentials'), 'allow');
+expect('K21: cat ~/.a"{w,}"s/credentials (a quoted group)', bash('cat ~/.a"{w,}"s/credentials'), 'allow');
+expect('K21: cat ~/.a{"w,"x,y}s/credentials (a quoted comma separates nothing: bash opens ~/.aw,xs/…, ~/.ays/…)', bash('cat ~/.a{"w,"x,y}s/credentials'), 'allow');
+expect('K21: case x in a) :;; ~/.s{s,}h/id_rsa) :;; esac (a case pattern is not expanded)', bash('case x in a) :;; ~/.s{s,}h/id_rsa) :;; esac'), 'allow');
+expect('K21: cat < ~/.a{w,}s/credentials (two words: an ambiguous redirect opens nothing)', bash('cat < ~/.a{w,}s/credentials'), 'allow');
+expect('K21: X=~/.a{w,}s/credentials env (a leading assignment is not expanded)', bash('X=~/.a{w,}s/credentials env'), 'allow');
+expect("K21: printf 'x%.0s' {1..262144}; ls ~/.ssh (past the budget, spells nothing)", bash("printf 'x%.0s' {1..262144}; ls ~/.ssh"), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -803,6 +828,18 @@ expectMutant('negative control: without the wrapper step, env -C <secret dir> ca
 expectMutant('negative control: without the put-back, env -C <secret dir> true; cat * is refused', mutant('no-wrapper-put-back', [NO_WRAPPER_PUT_BACK]), sbash('env -C docker/secrets true; cat *'), 'block', S);
 expectMutant('the wrapper step alone refuses env --chdir=<secret dir> cat openai_api_ke? (no name test)', mutant('step-no-name-test', [NO_NAME_TEST]), sbash('env --chdir=docker/secrets cat openai_api_ke?'), 'block', S);
 expectMutant('negative control: with neither the step nor the name test, env --chdir=<secret dir> cat openai_api_ke? passes', mutant('no-step-no-name-test', [NO_NAME_TEST, NO_WRAPPER_STEP]), sbash('env --chdir=docker/secrets cat openai_api_ke?'), 'allow');
+// K21 negative controls: the scan's expansion and the gate's each decide a cell, and so do the case-pattern
+// bookkeeping, the quoting mask and the spelling test past the budget.
+const NO_BRACE_SCAN = ["  if (reading !== 'dash') braceSegments(bySeg, sepAfter, maxSeg);\n", ''];
+const NO_BRACE_GATE = ['  return gateWords(command) || braceGate(command);\n', '  return gateWords(command);\n'];
+const NO_CASE_ARMS = ['    if (CASE_ARM_ENDS.has(end)) pattern = true;\n', ''];
+const NO_BRACE_MASK = ['    for (const [from, to] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = 49;\n', ''];
+const NO_SPELL_TEST = ['    if (braceCouldSpell(w.text)) throw SCAN_BUDGET_SPENT;\n    return null;\n', '    throw SCAN_BUDGET_SPENT;\n'];
+expectMutant('negative control: without the scan\'s expansion, cat ~/.s{s,}h/i{d,}_ed25519 passes', mutant('no-brace-scan', [NO_BRACE_SCAN]), bash('cat ~/.s{s,}h/i{d,}_ed25519'), 'allow');
+expectMutant('negative control: without the brace gate, cat open{a,}i_api_key from repo/other is never parsed', mutant('no-brace-gate', [NO_BRACE_GATE]), sbash('cat open{a,}i_api_key', path.join(repo, 'other')), 'allow');
+expectMutant('negative control: with no case arm tracked, a case pattern after ;; is refused', mutant('no-case-arms', [NO_CASE_ARMS]), bash('case x in a) :;; ~/.s{s,}h/id_rsa) :;; esac'), 'block', K);
+expectMutant('negative control: with no quoting mask, a quoted comma splits the group and the call is refused', mutant('no-brace-mask', [NO_BRACE_MASK]), bash('cat ~/.a{"w,"x,y}s/credentials'), 'block', K);
+expectMutant('negative control: with no spelling test past the budget, printf … {1..262144} is refused', mutant('no-spell-test', [NO_SPELL_TEST]), bash("printf 'x%.0s' {1..262144}; ls ~/.ssh"), 'block', TOO_COMPLEX);
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

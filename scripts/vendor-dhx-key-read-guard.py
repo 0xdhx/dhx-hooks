@@ -45,6 +45,7 @@ whose variable only reaches tests and names printed to the conversation, a grep-
 K19 runs bashPrefilter a second time on the command with its quoting characters removed (`'`, `"`, `\\`, a `$`
 opening a quote, a backslash-newline), so a protected word split by quote removal (`.a""ws`) reaches the analyzer.
 K20 steps the directory set for a wrapper's directory option (`env -C D`, `sudo -D D`), for the wrapped command only.
+K21 reads a brace word as the words bash makes of it (`~/.a{w,}s` is `~/.aws` and `~/.as`), in the scan and at the gate.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -217,8 +218,8 @@ HEADER = f"""#!/usr/bin/env node
 // `cat ~/.s""sh/i""d_ed25519` read the file with exit 0 while the analyzer, which reads dequoted words, refuses
 // each. A command holding a quoting character is now also gated with every `'`, `"` and `\\`, each `$` opening a
 // quote and each backslash-newline removed: a superset of the raw-text gate, so it only admits more calls.
-// Residuals (filed 2026-11-25 as docs/prompts/ items): a command substitution splitting the word (`.a$()ws`)
-// still skips the gate, which the analyzer would refuse, and a brace group building it (`.a{{w,}}s`) skips both.
+// Residual (filed 2026-11-25 as a docs/prompts/ item): a command substitution splitting the word (`.a$()ws`)
+// still skips the gate, which the analyzer would refuse. A brace group building it is read since K21.
 //
 // A WRAPPER'S DIRECTORY OPTION (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K20). `env -C D CMD` and `sudo -D D CMD` run CMD in D, but the wrapper walk consumed the option's value and
@@ -230,6 +231,20 @@ HEADER = f"""#!/usr/bin/env node
 // allowed). A redirect in that segment is opened by the shell, so it is judged before the step. run0 and
 // systemd-run are not looked through, so their directory value is already judged as a read operand.
 // Residual: a value holding an expansion takes no step, as a `cd` to one does (the same filed prompt).
+//
+// BRACE EXPANSION (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K21). bash
+// brace-expands a word before tilde expansion and before it opens anything, so a group can build a protected name
+// the text never spells: `cat ~/.a{{w,}}s/credentials`, `cat ~/.s{{s,}}h/i{{d,}}_ed25519` and `cat open{{a,}}i_api_key` read
+// the file with exit 0, past the gate and the analyzer both. The scan now replaces each word holding an unquoted
+// `{{` (the tokenizer's K11 `braceBare`) by the words bash makes of it, before a segment is read: groups with an
+// unquoted comma, sequences (`{{8..9}}`, `{{a..z}}`), nesting, bash's `{{}}` skip and its `${{…}}` level; a quoted or
+// escaped character (the K12 `frags` record) is never syntax. So every rule sees bash's argv: a command name built by
+// a group (`{{cat,~/.ssh/id_rsa}}`) and an operand moved out of a pattern position (`grep {{x,~/.ssh/id_rsa}}`) included.
+// Not expanded, as in bash: leading assignments, a `case` head, a `[[ … ]]` test, a redirect target (two words
+// there are an ambiguous redirect) and a here-string; dash's reading expands nothing. The gate also tests every
+// alternative of each brace chunk of the raw and the dequoted text. Past MAX_BRACE_WORDS words a word that could
+// spell a protected word (it holds a pattern character, or every letter of one is in its text or a sequence)
+// is `command-too-complex`, and any other stays as written (`printf 'x%.0s' {{1..262144}}`).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3266,6 +3281,357 @@ out = once(out, "    const { base, operands } = cmd;\n    const heredocs = hered
            "    const wrapSteps = wrapperChdirs(words);\n"
            "    if (wrapSteps.length) { wrapRestore = cdDirs; for (const w of wrapSteps) stepDirTo(w); }\n"
            "    const heredocs = heredocsBySeg.get(s) || [];\n", 'K20-step')
+# K21: BRACE EXPANSION (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-misses-a-protected-name-built-by-brace-expansion-prompt.md). bash
+# brace-expands a word before it opens anything, so `cat ~/.a{w,}s/credentials` read the AWS key with exit 0: the gate
+# saw no protected word and the analyzer tested the word as written. Each segment's brace words now become the
+# words bash makes of them before the segment is read, and the gate tests every brace alternative.
+BRACEFNS = r"""// Brace expansion (K21): bash brace-expands every word of a simple command but its leading assignments, before
+// tilde expansion and before any file is opened, so a group can build a protected name the text never spells
+// (`cat ~/.a{w,}s/credentials` opens ~/.aws/credentials). The scan reads each such word as the words bash makes of
+// it, and the gate tests the alternatives of every brace group in the text.
+// MAX_BRACE_WORDS and MAX_BRACE_CHARS bound the words one word (or one gate chunk) may make and their total length:
+// past either the words are not built (BRACE_OVER) and the word is judged by the letters it could spell
+// (braceCouldSpell). The length bound keeps a long word's expansion linear: without it a 10 KB gate chunk of
+// dictionary literals built 4,096 words of 10 KB each, 12 s of gate time for one call of the 60-day corpus.
+const MAX_BRACE_WORDS = 4096;
+const MAX_BRACE_CHARS = 65536;
+const BRACE_OVER = Symbol('brace-over');
+// bash's brace_gobbler tables over text `t` whose quoted characters are marked '1' in `m` (a quoted or escaped
+// character is never brace syntax): every unquoted `{` is paired with a stack (a `}` with none open is text).
+// Then, right to left: open[p] is the first `{` at or after p that may start a group (a `${` is skipped whole,
+// it opens a level of its own); close0[p] is the `}` closing a group whose inside starts at p, skipping every
+// nested `{…}` whole, where a level-0 `}` closes only once a level-0 `,` or a `..` not followed by `}` was seen
+// (close1[p]: one was), so `{01},a}` is ONE group. Linear in the text.
+function braceTables(t, m) {
+  const n = t.length;
+  const live = (p, c) => t[p] === c && m[p] !== '1';
+  const match = new Int32Array(n).fill(-1);
+  const st = [];
+  for (let i = 0; i < n; i++) {
+    if (live(i, '{')) st.push(i);
+    else if (live(i, '}') && st.length) match[st.pop()] = i;
+  }
+  const open = new Int32Array(n + 2).fill(-1);
+  const close0 = new Int32Array(n + 2).fill(-1);
+  const close1 = new Int32Array(n + 2).fill(-1);
+  for (let p = n - 1; p >= 0; p--) {
+    if (live(p, '{')) {
+      const q = match[p];
+      close0[p] = q === -1 ? -1 : close0[q + 1];
+      close1[p] = q === -1 ? -1 : close1[q + 1];
+      open[p] = p;
+      continue;
+    }
+    if (live(p, '}')) { close0[p] = close0[p + 1]; close1[p] = p; }
+    else if (live(p, ',') || (live(p, '.') && live(p + 1, '.') && !live(p + 2, '}'))) { close0[p] = close1[p + 1]; close1[p] = close1[p + 1]; }
+    else { close0[p] = close0[p + 1]; close1[p] = close1[p + 1]; }
+    if (live(p, '$') && live(p + 1, '{')) { const q = match[p + 1]; open[p] = q === -1 ? -1 : open[q + 1]; }
+    else open[p] = open[p + 1];
+  }
+  return { open, close0 };
+}
+// A group's inside cut at its level-0 unquoted commas (a `${` opens a level), as [text, mask] pairs.
+function braceParts(t, m) {
+  const parts = [];
+  let level = 0;
+  let last = 0;
+  for (let i = 0; i < t.length; i++) {
+    if (m[i] === '1') continue;
+    const c = t[i];
+    if (c === '$' && t[i + 1] === '{' && m[i + 1] !== '1') { level++; i++; continue; }
+    if (c === ',' && level === 0) { parts.push([t.slice(last, i), m.slice(last, i)]); last = i + 1; continue; }
+    if (c === '{') level++;
+    else if (c === '}' && level) level--;
+  }
+  parts.push([t.slice(last), m.slice(last)]);
+  return parts;
+}
+// A sequence `x..y[..n]` (integers, zero-padded to the longer end when either is written with a leading zero, or
+// single ASCII letters; the step's sign ignored, 0 read as 1) as its words, or null when the inside is not one
+// (the group then stays as written). Counted before it is built: more than `room` words is BRACE_OVER.
+function braceSeqWords(t, m, room) {
+  if (m.includes('1')) return null;
+  const f = t.split('..');
+  if (f.length !== 2 && f.length !== 3) return null;
+  let step = 1;
+  if (f.length === 3) {
+    if (!/^[-+]?\d+$/.test(f[2])) return null;
+    step = Math.abs(Number(f[2])) || 1;
+  }
+  let a;
+  let b;
+  let width = 0;
+  let chars = false;
+  if (/^[-+]?\d+$/.test(f[0]) && /^[-+]?\d+$/.test(f[1])) {
+    a = Number(f[0]);
+    b = Number(f[1]);
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(step)) throw BRACE_OVER;
+    if (/^[-+]?0\d/.test(f[0]) || /^[-+]?0\d/.test(f[1])) width = Math.max(f[0].length, f[1].length);
+  } else if (/^[A-Za-z]$/.test(f[0]) && /^[A-Za-z]$/.test(f[1])) {
+    a = f[0].charCodeAt(0);
+    b = f[1].charCodeAt(0);
+    chars = true;
+  } else return null;
+  const n = Math.floor(Math.abs(b - a) / step) + 1;
+  if (n > room) throw BRACE_OVER;
+  const out = [];
+  const dir = b >= a ? step : -step;
+  for (let k = 0, v = a; k < n; k++, v += dir) {
+    let x = chars ? String.fromCharCode(v) : String(Math.abs(v));
+    if (width) x = x.padStart(width - (v < 0 ? 1 : 0), '0');
+    if (!chars && v < 0) x = '-' + x;
+    out.push([x, '0'.repeat(x.length)]);
+  }
+  return out;
+}
+// The words bash's brace expansion makes of text `t` with quoting mask `m`, as [text, mask] pairs, empty ones kept:
+// the leftmost group (a `{` whose `}` encloses an unquoted comma, or a sequence) is replaced by each of its
+// alternatives, each expanded in turn, and the rest of the text after it is expanded the same way. A `{}` at the
+// start of the text or of a rest is skipped, as bash skips it. Past MAX_BRACE_WORDS words, MAX_BRACE_CHARS
+// characters or 64 nested groups, BRACE_OVER. Differentially checked against bash 5.2 through the shell oracle (decisions.md row of 2026-11-25).
+function braceExpandMasked(t, m, depth) {
+  if (depth > 64) throw BRACE_OVER;
+  const { open, close0 } = braceTables(t, m);
+  let out = [['', '']];
+  let s = 0;
+  for (;;) {
+    const skip = t[s] === '{' && m[s] !== '1' && t[s + 1] === '}' && m[s + 1] !== '1';
+    let o = open[skip ? s + 2 : s];
+    let c = -1;
+    while (o !== -1) {
+      c = close0[o + 1];
+      if (c !== -1) break;
+      o = open[o + 1];
+    }
+    let tack;
+    if (o !== -1) {
+      const it = t.slice(o + 1, c);
+      const im = m.slice(o + 1, c);
+      let comma = false;
+      for (let k = 0; k < it.length && !comma; k++) comma = it[k] === ',' && im[k] !== '1';
+      if (comma) {
+        tack = [];
+        let size = 0;
+        for (const [pt, pm] of braceParts(it, im)) {
+          for (const w of braceExpandMasked(pt, pm, depth + 1)) {
+            tack.push(w);
+            size += w[0].length;
+            if (tack.length > MAX_BRACE_WORDS || size > MAX_BRACE_CHARS) throw BRACE_OVER;
+          }
+        }
+      } else {
+        const seq = braceSeqWords(it, im, Math.floor(MAX_BRACE_WORDS / out.length));
+        if (seq) tack = seq;
+        else if (c + 1 < t.length) tack = [[t.slice(o, c + 1), m.slice(o, c + 1)]];
+        else o = -1;
+      }
+    }
+    let outLen = 0;
+    for (const [x] of out) outLen += x.length;
+    if (o === -1) {
+      const rt = t.slice(s);
+      const rm = m.slice(s);
+      if (outLen + out.length * rt.length > MAX_BRACE_CHARS) throw BRACE_OVER;
+      return out.map(([x, xm]) => [x + rt, xm + rm]);
+    }
+    if (out.length * tack.length > MAX_BRACE_WORDS) throw BRACE_OVER;
+    let tackLen = 0;
+    for (const [a] of tack) tackLen += a.length;
+    if (out.length * tackLen + tack.length * outLen + out.length * tack.length * (o - s) > MAX_BRACE_CHARS) throw BRACE_OVER;
+    const pt = t.slice(s, o);
+    const pm = m.slice(s, o);
+    const next = [];
+    for (const [x, xm] of out) for (const [a, am] of tack) next.push([x + pt + a, xm + pm + am]);
+    out = next;
+    s = c + 1;
+  }
+}
+// Whether text the expansion could not build (BRACE_OVER) may still name a protected file: a pattern character
+// (the pattern tests match by name), or every character of a protected word (`id_`, `.ssh`, `.aws`, a configured
+// secret's name, dir basename or `/run/secrets`; letter case folded) available, from the text itself or from a
+// sequence written in it (an integer one adds digits and `-`, a letter one every character between its ends). The
+// expansion only rearranges the text's characters and adds a sequence's, so a word missing one cannot be formed
+// (`printf 'x%.0s' {1..262144}`).
+const BRACE_SEQ_RE = /\{([-+]?\d+|[A-Za-z])\.\.([-+]?\d+|[A-Za-z])(?:\.\.[-+]?\d+)?\}/g;
+let _spellWords = null;
+function braceCouldSpell(text) {
+  if (/[*?[]/.test(text)) return true;
+  if (_spellWords === null) {
+    const inv = secretInventory();
+    _spellWords = ['id_', '.ssh', '.aws', '/run/secrets', ...inv.names, ...inv.roots.map((r) => path.basename(r)),
+      ...inv.files.map((f) => path.basename(f))].filter((w) => w !== '').map((w) => w.toLowerCase());
+  }
+  const have = new Set(text.toLowerCase());
+  for (const [, a, b] of text.matchAll(BRACE_SEQ_RE)) {
+    if (/\d/.test(a)) { for (const c of '0123456789-') have.add(c); continue; }
+    const lo = Math.min(a.charCodeAt(0), b.charCodeAt(0));
+    const hi = Math.max(a.charCodeAt(0), b.charCodeAt(0));
+    for (let c = lo; c <= hi; c++) have.add(String.fromCharCode(c).toLowerCase());
+  }
+  return _spellWords.some((w) => [...w].every((c) => have.has(c)));
+}
+// A word's quoting mask: '1' for each character of its text inside a quoted fragment (K12 `frags`), else '0'.
+function braceMask(w) {
+  const m = new Uint8Array(w.text.length).fill(48);
+  if (w.frags && Array.isArray(w.frags.list)) {
+    for (const [from, to] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = 49;
+  }
+  return Buffer.from(m).toString('latin1');
+}
+// The tokens bash's brace expansion makes of one word token: null when it stays as written. Each keeps the word's
+// quoting and substitutions (every one of them: which word a substitution lands in is not tracked, so each is
+// read wherever it might be), drops the brace flags so it is never expanded twice, takes `globBare` only when an
+// unquoted pattern character is in it, and carries a `frags` record, so a made word is never read as a reserved
+// word (bash recognizes those before it expands). An empty unquoted word is dropped, as bash drops it. Past the
+// budget, a word that could spell a protected name stops the scan (`command-too-complex`); any other stays as
+// written. The words made are charged to the scan budget.
+function braceTokens(w) {
+  if (w.kind !== 'word' || !w.braceBare || !w.text.includes('{')) return null;
+  let made;
+  try { made = braceExpandMasked(w.text, braceMask(w), 0); } catch (e) {
+    if (e !== BRACE_OVER) throw e;
+    if (braceCouldSpell(w.text)) throw SCAN_BUDGET_SPENT;
+    return null;
+  }
+  if (made.length === 1 && made[0][0] === w.text) return null;
+  let size = 0;
+  for (const [t] of made) size += t.length + 1;
+  chargeScan(size);
+  const { braceBare, braceQuoted, braceEsc, globBare, ...rest } = w;
+  const out = [];
+  for (const [t, m] of made) {
+    if (t === '' && w.quoted === 'none' && !m.includes('1')) continue;
+    const tok = { ...rest, text: t };
+    let glob = false;
+    for (let i = 0; i < t.length && !glob; i++) glob = m[i] === '0' && (t[i] === '*' || t[i] === '?' || t[i] === '[');
+    if (glob && globBare) tok.globBare = true;
+    const list = [];
+    for (let i = 0; i < m.length; i++) {
+      if (m[i] !== '1') continue;
+      let j = i;
+      while (j < m.length && m[j] === '1') j++;
+      list.push([i, j, 'S']);
+      i = j;
+    }
+    Object.defineProperty(tok, 'frags', { value: { of: t, list, raw: null, braced: true } });
+    out.push(tok);
+  }
+  return out;
+}
+// The separators after which a `case` clause's next segment is a pattern.
+const CASE_ARM_ENDS = new Set([';;', ';&', ';;&']);
+// Each segment's brace words replaced by the words bash makes of them, in place in `bySeg`. A `case` pattern is
+// never expanded, as in bash: the segments after a `case WORD in` head or after `;;` / `;&` / `;;&`, up to and
+// including the one ending at `)` (alternatives end at `|`), unless the segment is `esac`.
+function braceSegments(bySeg, sepAfter, maxSeg) {
+  let pattern = false;
+  for (let s = 0; s <= maxSeg; s++) {
+    const list = bySeg.get(s);
+    if (!list) continue;
+    const end = sepAfter.get(s);
+    if (pattern) {
+      const first = list.find((t) => t.kind === 'word');
+      if (!first || !bareKeyword(first, 'esac')) {
+        if (end !== '|') pattern = false;
+        continue;
+      }
+      pattern = false;
+    }
+    const made = braceSegment(list);
+    if (made !== null) bySeg.set(s, made);
+    if (CASE_ARM_ENDS.has(end)) pattern = true;
+    else if (end !== ')') {
+      const clause = listClause(list.filter((t) => t.kind === 'word'));
+      if (clause !== null && clause.kind === 'case') pattern = true;
+    }
+  }
+}
+// One segment's tokens with each brace word replaced by the words bash makes of it, or null when none changes.
+// Never expanded, as in bash: an input or output redirect's target and a here-string (bash expands a redirect
+// target too, but one that makes two words is an "ambiguous redirect" and opens nothing), the leading assignments,
+// and every word of a `case` head or a `[[ … ]]` test.
+function braceSegment(list) {
+  if (!list.some((t) => t.kind === 'word' && t.braceBare)) return null;
+  const words = [];
+  const targets = new Set();
+  for (let k = 0; k < list.length; k++) {
+    const t = list[k];
+    if (t.kind === 'op') {
+      if (!t.dup && list[k + 1] && list[k + 1].kind === 'word') targets.add(list[++k]);
+      continue;
+    }
+    words.push(t);
+  }
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  if (words[i] && words[i].quoted === 'none' && !words[i].frags && words[i].text === '[[') return null;
+  const clause = listClause(words);
+  if (clause !== null && clause.kind === 'case') return null;
+  const asWritten = new Set(targets);
+  while (i < words.length && ASSIGNMENT_RE.test(words[i].text)) asWritten.add(words[i++]);
+  let changed = false;
+  const out = [];
+  for (const t of list) {
+    const made = asWritten.has(t) ? null : braceTokens(t);
+    if (made === null) out.push(t);
+    else { out.push(...made); changed = true; }
+  }
+  return changed ? out : null;
+}
+
+// A gate chunk with each run of plain characters longer than twice the longest gate word cut to its two ends
+// (that many characters each) around a blank. A protected word the expansion forms that the text itself does not
+// hold crosses a group's edge, so it lies within that many characters of one, and a pattern piece cut short
+// selects more names, never fewer: the gate only admits more. Never cut: brace and sequence syntax, `$`, a
+// backslash, pattern characters and digits.
+const BRACE_PLAIN_RUN_RE = /[^{},.$\\*?[\]0-9+-]+/g;
+function braceGateChunk(chunk) {
+  const keep = Math.max(longestProtectedName(), 16);
+  return chunk.replace(BRACE_PLAIN_RUN_RE, (r) => (r.length > 2 * keep + 1 ? r.slice(0, keep) + ' ' + r.slice(-keep) : r));
+}
+// The Bash gate's brace half: the text cut into chunks at blanks and metacharacters outside any `{…}` (so a group
+// holding a quoted blank stays whole in the dequoted text), and each chunk holding a group expanded (braceGateChunk
+// first). Any word an expansion makes passing the gate's word tests (gateWords) passes the call; past the budget, a
+// chunk that could spell a protected word does. Quoting is not read here (the gate tests the raw and the dequoted
+// text), so it expands more groups than bash: it only admits more calls.
+function braceGate(text) {
+  if (!text.includes('{') || !text.includes('}') || !(text.includes(',') || text.includes('..'))) return false;
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (c === '{') depth++;
+    else if (c === '}' && depth) depth--;
+    if (i < text.length && (depth > 0 || !/[\s;|&<>()`]/.test(c))) continue;
+    const whole = text.slice(from, i);
+    from = i + 1;
+    if (!whole.includes('{') || !whole.includes('}')) continue;
+    const chunk = braceGateChunk(whole);
+    let made;
+    try { made = braceExpandMasked(chunk, '0'.repeat(chunk.length), 0); } catch (e) {
+      if (e !== BRACE_OVER) throw e;
+      if (braceCouldSpell(chunk)) return true;
+      continue;
+    }
+    if (made.length === 1 && made[0][0] === chunk) continue;
+    for (const [t] of made) if (gateWords(t)) return true;
+  }
+  return false;
+}
+"""
+out = once(out, "// The Bash gate as main applies it, at `cwd`", BRACEFNS + "// The Bash gate as main applies it, at `cwd`", 'K21-fns')
+out = once(out, "function bashPrefilterText(command) {\n"
+           "  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);\n}\n",
+           "// The gate's word tests (K21: split out of bashPrefilterText so each brace alternative takes them too).\n"
+           "function gateWords(command) {\n"
+           "  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);\n}\n"
+           "function bashPrefilterText(command) {\n"
+           "  return gateWords(command) || braceGate(command);\n}\n", 'K21-gate')
+out = once(out, "  // K20: the directory set before a wrapper's directory option stepped it, put back after that segment.\n",
+           "  // K21: each segment's brace words become the words bash makes of them (dash's reading expands none).\n"
+           "  if (reading !== 'dash') braceSegments(bySeg, sepAfter, maxSeg);\n\n"
+           "  // K20: the directory set before a wrapper's directory option stepped it, put back after that segment.\n", 'K21-scan')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)
