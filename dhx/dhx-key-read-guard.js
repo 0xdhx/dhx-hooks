@@ -178,7 +178,10 @@
 // last component is or selects `credentials` (the gate admits a command holding a substitution and that name).
 // A pattern matches a leading `.` only explicitly, as bash's does with dotglob off (`*/credentials` selects no
 // `.aws`); a command naming dotglob or GLOBIGNORE drops that rule. `~/.aws/config`, `~/.aws/cli/*` and
-// `~/.aws/{config,cli}` stay allowed. Not read (stated): a directory held in a variable the FILLED VALUES pass
+// `~/.aws/{config,cli}` stay allowed. The same pattern test covers `.ssh` (2026-11-25, its own commit): a directory
+// component selecting `.ssh` over a bare `*` (`cat ~/.s?h/*`), and a last component selecting `.ssh` or `.aws` as
+// the whole directory (`grep -r x ~/.s?h`), as the literal names are; a component selecting every dot-name of its
+// length (`.*`, `.[!.]*`) is not taken alone. Not read (stated): a directory held in a variable the FILLED VALUES pass
 // cannot fill, and a substitution printing part of a component (`.a$(echo w)s`).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
@@ -806,10 +809,11 @@ function patternSelectsName(p, name) {
   try { res = [globAltToRegex(p, true), globAltToRegex(foldCase(p))]; } catch { return true; }
   return res.some((re) => re.test(name));
 }
-// A resolved pattern path whose directory component selects `.aws` (`~/.a?s/credentials`, `~/.a*/cred*`): judged
-// as the literal path with that component written `.aws`. A component that selects every dot-name of that length
-// (`.*`, `.??*`, `.[!.]*`, the idioms for all dotfiles) selects `.aws` by wildcards alone, as a bare `*` selects a
-// key: it is not taken as the directory over a bare `*` / `?` leaf (`.*/*`).
+// A resolved pattern path whose directory component selects `.aws` or `.ssh` (`~/.a?s/credentials`, `~/.a*/cred*`,
+// `~/.s?h/*`): judged as the literal path with that component written so. A last component selecting either is the
+// whole directory (`grep -r x ~/.s?h`), as the literal name is. A component that selects every dot-name of that
+// length (`.*`, `.??*`, `.[!.]*`, the idioms for all dotfiles) selects them by wildcards alone, as a bare `*` selects
+// a key: it is not taken as the whole directory, nor as the directory over a bare `*` / `?` leaf (`.*/*`).
 function dotWildcardOnly(p) {
   return patternSelectsName(p, '.qqq');
 }
@@ -817,8 +821,12 @@ function keyDirPatternSelects(abs) {
   for (const a of expandBraces(abs) || [abs]) {
     const ps = a.split('/');
     const n = ps.length;
+    const last = ps[n - 1];
+    if (/[*?[]/.test(last) && (patternSelectsName(last, '.ssh') || patternSelectsName(last, '.aws')) && !dotWildcardOnly(last)) return true;
     if (n < 2 || (/^[*?]+$/.test(ps[n - 1]) && dotWildcardOnly(ps[n - 2]))) continue;
-    if (/[*?[]/.test(ps[n - 2]) && patternSelectsName(ps[n - 2], '.aws') && fragmentNamesKey([...ps.slice(0, n - 2), '.aws', ps[n - 1]].join('/'))) return true;
+    for (const dir of ['.aws', '.ssh']) {
+      if (/[*?[]/.test(ps[n - 2]) && patternSelectsName(ps[n - 2], dir) && fragmentNamesKey([...ps.slice(0, n - 2), dir, ps[n - 1]].join('/'))) return true;
+    }
   }
   return false;
 }

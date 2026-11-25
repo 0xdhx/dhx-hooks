@@ -474,6 +474,13 @@ expect('K23: cat */credentials ~/.aws/config (a leading * matches no .aws: dotgl
 expect('K23: cat "$(ls -d ~/.a?s)"/* (a bare * after a substitution: the stated residual, as under .ssh)', bash('cat "$(ls -d ~/.a?s)"/*'), 'allow');
 expect('K23: cat .*/credentials (.* selects .aws, over the named leaf)', bash('cat .*/credentials'), 'block', K);
 expect('K23: cat .*/* ~/.aws/config (.* selects every dot-name: not taken over a bare *)', bash('cat .*/* ~/.aws/config'), 'allow');
+// The same pattern test for `.ssh` and for a whole directory (K23, its own commit): the literal names are refused.
+expect('K23: cat ~/.s?h/* (a pattern directory selecting .ssh over a bare *)', bash('cat ~/.s?h/*'), 'block', K);
+expect('K23: grep -r x ~/.s?h (the whole .ssh directory)', bash('grep -r x ~/.s?h'), 'block', K);
+expect('K23: tar czf o.tgz ~/.a?s (the whole .aws directory)', bash('tar czf o.tgz ~/.a?s'), 'block', K);
+expect('K23: cat ~/.s?h/config', bash('cat ~/.s?h/config'), 'allow');
+expect('K23: cat ~/.s?h/*.pub', bash('cat ~/.s?h/*.pub'), 'allow');
+expect('K23: grep -r x .??? ~/.aws/config (every dot-name of its length: not taken as .ssh / .aws)', bash('grep -r x .??? ~/.aws/config'), 'allow');
 expect('K23: cat credentials from repo (not in .aws)', sbash('cat credentials'), 'allow');
 expect('K23: ls ~/.a?s/credentials (a listing reads nothing)', bash('ls ~/.a?s/credentials'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
@@ -906,6 +913,12 @@ expectMutant('negative control: without the directory-set name test, cat credent
 expectMutant('negative control: without the substitution-built leaf, cat "$(ls -d ~/.a?s)"/credentials passes', mutant('no-sub-leaf', [NO_SUB_LEAF]), bash('cat "$(ls -d ~/.a?s)"/credentials'), 'allow');
 expectMutant('negative control: without the leaf gate term, cat "$(dirname "$f")"/credentials is never parsed', mutant('no-leaf-gate', [NO_LEAF_GATE]), bash('cat "$(dirname "$f")"/credentials'), 'allow');
 const NO_DOT_WILDCARD = ['    if (n < 2 || (/^[*?]+$/.test(ps[n - 1]) && dotWildcardOnly(ps[n - 2]))) continue;\n', '    if (n < 2) continue;\n'];
+const NO_SSH_DIR_PATTERN = ["    for (const dir of ['.aws', '.ssh']) {\n", "    for (const dir of ['.aws']) {\n"];
+const NO_WHOLE_DIR_PATTERN = ["    if (/[*?[]/.test(last) && (patternSelectsName(last, '.ssh') || patternSelectsName(last, '.aws')) && !dotWildcardOnly(last)) return true;\n", ''];
+const NO_WHOLE_DIR_WILDCARD = ["(patternSelectsName(last, '.ssh') || patternSelectsName(last, '.aws')) && !dotWildcardOnly(last)) return true;", "(patternSelectsName(last, '.ssh') || patternSelectsName(last, '.aws'))) return true;"];
+expectMutant('negative control: without the .ssh arm, cat ~/.s?h/* passes', mutant('no-ssh-dir-pattern', [NO_SSH_DIR_PATTERN]), bash('cat ~/.s?h/*'), 'allow');
+expectMutant('negative control: without the whole-directory test, grep -r x ~/.s?h passes', mutant('no-whole-dir-pattern', [NO_WHOLE_DIR_PATTERN]), bash('grep -r x ~/.s?h'), 'allow');
+expectMutant('negative control: without the every-dot-name test there, grep -r x .??? ~/.aws/config is refused', mutant('no-whole-dir-wildcard', [NO_WHOLE_DIR_WILDCARD]), bash('grep -r x .??? ~/.aws/config'), 'block', K);
 expectMutant('negative control: without the every-dot-name test, cat .*/* ~/.aws/config is refused', mutant('no-dot-wildcard', [NO_DOT_WILDCARD]), bash('cat .*/* ~/.aws/config'), 'block', K);
 expectMutant('negative control: without the leading-dot rule, cat */credentials ~/.aws/config is refused', mutant('no-dot-rule', [NO_DOT_RULE]), bash('cat */credentials ~/.aws/config'), 'block', K);
 
