@@ -2408,6 +2408,44 @@ for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset $
   ok(`${id} ${tag} ${s}: ${wantUnk ? 'unknown' : `the known ${want}`}`, !!rec && rec.words && unk === wantUnk && (want === null || rec.words[2] === want), JSON.stringify(rec));
 }
 
+console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-guard-flag-arms-allow-a-reference-default-that-supplies-a-flag, A′) ---');
+// The word keeps its (b′) unknown record first; one more record carries the default bash uses (shell oracle 2026-11-25,
+// F / G unset unless set in the shape). A FIX cell fails on the (b′) build, which gave no such record.
+{
+  const recs = (s) => sc.extractCommands(s, SCOPED).commands.filter((c) => c.words[0] === 'git');
+  const known = (s, i) => recs(s).filter((c) => !(c.unknown || []).includes(i)).map((c) => c.words[i]);
+  for (const [id, s, i, want] of [['FD1', 'git push origin ${F:-"--force"}', 3, '--force'], ['FD2', "git push origin ${F:-'-f'}", 3, '-f'],
+    ['FD3', 'git push origin ${F:-${G:---force}}', 3, '--force'], ['FD4', 'git clean ${F:-"-fdx"}', 2, '-fdx'],
+    ['FD5', 'git checkout ${F:-"-B"} main', 2, '-B'], ['FD6', 'git push origin ${F:-"+main"}', 3, '+main'],
+    ['FD7', 'G=-f; git push origin ${F:-"$G"}', 3, '-f'], ['FD8', 'git push origin ${F:-\\-\\-force}', 3, '--force'],
+    // Inside a double-quoted word the default's single quotes are literal (bash passes '--force' with its quotes).
+    ['FD9', "git push origin \"${F:-'--force'}\"", 3, "'--force'"], ['FD10', 'git push origin "${F:-${G:---force}}"', 3, '--force'],
+    ['FD11', 'git push origin ${F:-"a"\'b\'\\c}', 3, 'abc']]) {
+    const r = recs(s);
+    ok(`${id} FIX ${s}: unknown, and also the known ${want}`, r.length === 2 && (r[0].unknown || []).includes(i) && JSON.stringify(known(s, i)) === JSON.stringify([want]), JSON.stringify(r));
+  }
+  // Declined (no reading; the word stays unknown only): bash's value is not modelled here (ANSI-C, a substitution, a
+  // backquote), it splits / globs (unquoted whitespace, a pattern), it is empty, it holds a bare `~` (bash's tilde rules
+  // are not modelled: `${F:-~"/x"}` is the literal ~/x), or its quoting needs bash's inner-quote rule (`"${F:-"\x"}"` is x).
+  for (const [id, s] of [['FD12', "git push origin ${F:-$'--force'}"], ['FD13', 'git push origin ${F:-"$(printf x)"}'],
+    ['FD14', 'git push origin ${F:-"`printf x`"}'], ['FD15', 'git push origin ${F:-"a b"}'], ['FD16', 'git push origin ${F:-"*"}'],
+    ['FD17', 'git push origin "${F:-"\\x"}"'], ['FD18', 'git push origin ${F:-""}'], ['FD19', 'git push origin ${F:-~"/x"}']]) {
+    const r = recs(s);
+    ok(`${id} PIN ${s}: unknown, no reading`, r.length === 1 && (r[0].unknown || []).includes(3), JSON.stringify(r));
+  }
+  // A value the string sets is used, never the default: no second record.
+  ok('FD20 PIN F=main; git push origin ${F:-"--force"}: the known main only', JSON.stringify(recs('F=main; git push origin ${F:-"--force"}').map((c) => c.words[3])) === '["main"]');
+  // Negative control for the form order: the readings follow every form the word had without them, so the 16-form cap
+  // cuts a reading first. Interleaving them dropped the last forms of the word before (F's tenth to sixteenth value).
+  let s16 = '';
+  for (let k = 1; k <= 15; k++) s16 += `if x; then F=a${k}; fi; `;
+  s16 += 'if x; then F=--force; fi; git push origin $F ${X:-"x"}';
+  ok('FD21 PIN negative control for the form order: the cap keeps every form the word had without its reading (F\'s last value, --force, survives; red when the readings interleave)', recs(s16).some((c) => c.words[3] === '--force'), JSON.stringify(recs(s16).map((c) => c.words[3])));
+  // A loop over such a default holds an unknown value; the reading adds none.
+  const lp = sc.extractCommands('for f in ${X:-"--force"}; do git push origin $f; done', SCOPED).commands.filter((c) => c.words[0] === 'git');
+  ok('FD22 PIN a loop over a default keeps its variable unknown only', lp.length === 1 && (lp[0].unknown || []).includes(3), JSON.stringify(lp));
+}
+
 // KEY-GUARD OPTIONS altValues / srcWords / readTargets (2026-11-24; EXTRACTOR OPTIONS; docs/decisions.md row of
 // that date). Off — every other consumer — nothing changes: the alternate stays unknown, no `src`, no `reads`.
 {

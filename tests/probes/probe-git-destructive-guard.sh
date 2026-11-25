@@ -4711,6 +4711,44 @@ _run_in "$_D/pg-file" "git reset --har[d']'"
 _assert_block "PG-G17: PIN a partly quoted pattern is unknown here (bash passes --har[d] as written: the quoted ] closes nothing)"
 
 
+# ── A flag a reference DEFAULT supplies (brief 2026-11-24-git-guard-flag-arms-allow-a-reference-default-that-supplies-a-flag) ──
+# Since 2026-11-24 (b′) a quoted or nested default bash uses leaves the word unknown, and the push, clean and checkout
+# arms judged an unknown word only when its known text starts with `-`; the word reads `${F:-"--force"}`. bash runs the
+# flag in each FIX shape (shell oracle 2026-11-25, F / G / R unset).
+_run "$CWD" 'git push origin ${F:-"--force"}'
+_assert_block "FD-G1: FIX a double-quoted default supplies --force (bash: git push origin --force)"
+_run "$CWD" "git push origin \${F:-'-f'}"
+_assert_block "FD-G2: FIX a single-quoted default supplies -f (bash: git push origin -f)"
+_run "$CWD" 'git push origin ${F:-${G:---force}}'
+_assert_block "FD-G3: FIX a nested default supplies --force (bash: git push origin --force)"
+_run_in "$_D/shared" 'git clean ${F:-"-fdx"}'
+_assert_block "FD-G4: FIX a quoted default supplies -fdx in the shared primary (bash: git clean -fdx)"
+_run_in "$_D/shared" 'git checkout ${F:-"-B"} main'
+_assert_block "FD-G5: FIX a quoted default supplies -B in the shared primary (bash: git checkout -B main)"
+_run "$CWD" 'git push origin ${R:-"+main"}'
+_assert_block "FD-G6: FIX a quoted default supplies the refspec +main (bash: git push origin +main)"
+_run "$CWD" 'git push origin ${B:-"main"}'
+_assert_allow "FD-G7: PIN negative control: a default supplying a branch name stays allowed (bash: git push origin main)"
+_run_in "$_D/shared" 'git clean -n ${F:-"x"}'
+_assert_allow "FD-G8: PIN negative control: a default supplying a path to a dry run stays allowed (bash: git clean -n x)"
+_run "$CWD" "git push origin \"\${F:-'--force'}\""
+_assert_allow "FD-G9: PIN negative control: in a double-quoted word the default's single quotes stay (bash: git push origin \"'--force'\")"
+_run "$CWD" 'F=main; git push origin ${F:-"--force"}'
+_assert_allow "FD-G10: PIN negative control: a value the string sets is used, never the default (bash: git push origin main)"
+_run "$CWD" "bash -c 'git push origin \${F:-\"--force\"}'"
+_assert_block "FD-G11: FIX the same inside a bash -c body (bash: git push origin --force)"
+_run "$CWD" 'git push origin "${F:-${G:---force}}"'
+_assert_block "FD-G12: FIX a nested default in a double-quoted word (bash: git push origin --force)"
+_run "$CWD" 'G=-f; git push origin ${F:-"$G"}'
+_assert_block "FD-G13: FIX a default naming a value the string sets (bash: git push origin -f)"
+# The readings follow every form the word had without them, so the 16-form cap cuts a reading first: interleaved, they
+# pushed F's last value (--force) past the cap.
+_fd_c=''
+for _k in $(seq 15); do _fd_c+="if x; then F=a$_k; fi; "; done
+_run "$CWD" "${_fd_c}if x; then F=--force; fi; git push origin \$F \${X:-\"x\"}"
+_assert_block "FD-G14: PIN negative control for the form order: a value the word had before its default's reading still blocks"
+unset _fd_c _k
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

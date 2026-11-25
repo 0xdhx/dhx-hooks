@@ -434,7 +434,9 @@
 // wrapper's directory word is also split per IFS, and under judgeHead a `$NAME` command word, still listed
 // unknown, gains readings beside it (LITERAL IFS). A default holding `${`, a quote or a backslash is not computed: the
 // reference ends at its balancing `}`, a value the string sets is used and a default bash would use is unknown
-// (REFERENCE DEFAULTS, at expandWord; 2026-11-24).
+// (REFERENCE DEFAULTS, at expandWord; 2026-11-24); since 2026-11-25 such a word also gains one known reading per value
+// when defaultReading models the default's quoting (`${F:-"--force"}` is unknown and also `--force`), after every
+// alternative it had without it (A′).
 // A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
 // its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
 // at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
@@ -2296,6 +2298,8 @@ class Extractor {
         this.recordFlow(words[i + 1].text, v);
         if (this.opts.pathHints) this.hintSet(words[i + 1].text, HINT_BAD);
         for (const a of this.expandWord(v)) {
+          // A default's reading (A′) is not a loop value: the variable already holds an unknown one.
+          if (a.read) continue;
           // PATHNAME EXPANSION: a list word bash may glob gives each file it matches. The loop variable holds the
           // pattern (the key-read guard judges `for f in $S/*; do cat "$f"` by it, as before) marked `glob`, so every
           // use of it, quoted or not, is unknown with that pattern as its text: `for x in --har?; do git reset "$x"`.
@@ -2562,6 +2566,92 @@ class Extractor {
     return { d, t: dashT, sub: cut === -1 ? '' : T.text.slice(0, cut) };
   }
 
+  // REFERENCE DEFAULTS, the reading (brief 2026-11-24-git-guard-flag-arms-allow-a-reference-default-that-supplies-a-
+  // flag, option (A′)): the values bash gives a default operand it uses, or null when this does not model it.
+  // `ctx` is the reference's own quoting: 'none' (bash removes the operand's quotes: `'…'` literal, `"…"` as in
+  // double quotes, where a backslash escapes only `$`, a backquote, `"` and `\`; a bare `\c` is c) or 'double'
+  // (inside `"…"`: a single quote is literal, a backslash escapes only `$`, a backquote, `"`, `\` and `}`, and an
+  // inner `"` is declined). A nested `$NAME` / `${NAME}` / `${NAME[:]-=…}` is read
+  // through refValues, its default recursively. Declined (null): `$'…'`, `$"…"`, `$(`, a backquote, any other
+  // expansion, a bare `~`, a newline, an unclosed quote; and under 'none', a value holding whitespace or a pattern
+  // character (bash splits and globs there) or one that is empty. The caller keeps the word unknown beside it.
+  defaultReading(str, ctx, depth = 0) {
+    if (depth > 8) return null;
+    let outs = [''];
+    const add = (s) => { outs = outs.map((o) => o + s); };
+    const ref = (j, inner) => {
+      // `$` at j; returns [values, next index] or null.
+      let name, op = '', w = '', end;
+      if (str[j + 1] === '{') {
+        end = refBraceEnd(str, j + 2);
+        if (end === -1) return null;
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-=])([\s\S]*))?$/.exec(str.slice(j + 2, end));
+        if (!m) return null;
+        [, name, op = '', w = ''] = m;
+        end++;
+      } else {
+        const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(str.slice(j + 1));
+        if (!m) return null;
+        name = m[0];
+        end = j + 1 + name.length;
+      }
+      if ((this.vars.get(name) || []).some((v) => v.glob)) return null;
+      const vals = this.refValues(name, op || undefined, DEFAULT_USED);
+      if (!vals) return null;
+      const res = [];
+      for (const v of vals) {
+        if (v !== DEFAULT_USED) { res.push(v); continue; }
+        const d = this.defaultReading(w, inner, depth + 1);
+        if (!d) return null;
+        res.push(...d);
+      }
+      return [res, end];
+    };
+    const multiply = (vals) => {
+      const next = [];
+      for (const o of outs) for (const v of vals) next.push(o + v);
+      if (next.length > MAX_VARIANTS) return false;
+      outs = next;
+      return true;
+    };
+    let i = 0;
+    let dq = false;
+    while (i < str.length) {
+      const c = str[i];
+      if (c === '\n' || c === '`' || /[\u0001-\u0003]/.test(c)) return null;
+      if (c === '\\') {
+        const n = str[i + 1];
+        if (n === undefined || n === '\n') return null;
+        if (ctx === 'none' && !dq) add(n);
+        else add((dq ? '$`"\\' : '$`"\\}').includes(n) ? n : c + n);
+        i += 2;
+        continue;
+      }
+      // Inside a double-quoted reference an inner `"` turns bash's backslash rule back to the bare one
+      // (`"${X:-"\x"}"` is x): not modelled.
+      if (c === '"') { if (ctx === 'double') return null; dq = !dq; i++; continue; }
+      if (c === "'" && ctx === 'none' && !dq) {
+        const j = str.indexOf("'", i + 1);
+        if (j === -1) return null;
+        add(str.slice(i + 1, j));
+        i = j + 1;
+        continue;
+      }
+      if (c === '$') {
+        const r = ref(i, ctx === 'none' && !dq ? 'none' : 'double');
+        if (!r || !multiply(r[0])) return null;
+        i = r[1];
+        continue;
+      }
+      if (c === '~' && ctx === 'none' && !dq) return null;
+      add(c);
+      i++;
+    }
+    if (dq) return null;
+    if (ctx === 'none' && outs.some((o) => o === '' || /\s/.test(o) || /[*?[\]]/.test(o))) return null;
+    return outs;
+  }
+
   // One word with its references filled in: alternatives { parts, unknown, changed }. `parts` is
   // the words it becomes (an unquoted value splits on whitespace and an empty one vanishes; "$@"
   // is one word per argument, none without arguments). `unknown`: some part is not knowable
@@ -2605,6 +2695,7 @@ class Extractor {
       // used as bash uses it (the default is never read), and a default bash would use leaves the word unknown.
       let ref = m[0];
       let vals;
+      let reading = null;
       // The end is bash's (refBraceEnd: a `$'…'` span's `\'` does not close it, close review round 1, 2026-11-24);
       // a span left open, or an ANSI-C span inside a double-quoted word (not modelled), makes the word unknown.
       const close = m[2] ? refBraceEnd(x.text, m.index + 2) : -1;
@@ -2613,7 +2704,16 @@ class Extractor {
         ref = x.text.slice(m.index, close === -1 ? x.text.length : close + 1);
         re.lastIndex = close === -1 ? x.text.length : close + 1;
         vals = close === -1 || (x.quoted !== 'none' && operand.includes("$'")) ? null : this.refValues(m[1], m[2], DEFAULT_USED);
-        if (vals && vals.some((v) => v.includes(DEFAULT_USED))) vals = null;
+        if (vals && vals.some((v) => v.includes(DEFAULT_USED))) {
+          // (A′, 2026-11-25): the word stays unknown, and when this models the operand (defaultReading) it also gains
+          // ONE more reading per value, the default bash uses put in: `git push origin ${F:-"--force"}` is unknown and
+          // also `--force`. A reading is only ever added beside the unknown one, so a reading this gets wrong adds a
+          // refusal at most; it never makes a word known that the (b′) reading left unknown.
+          // `refCtx`: a caller that re-quotes a bare word to split it itself (fieldForms) names its real quoting.
+          const d = mixed ? null : this.defaultReading(operand, x.refCtx || (x.quoted === 'none' ? 'none' : 'double'));
+          if (d) reading = vals.flatMap((v) => (v === DEFAULT_USED ? d : [v]));
+          vals = null;
+        }
       } else vals = this.refValues(m[1] || m[4], m[2], m[3]);
       if (vals !== null) changed = true;
       // homeKnown: a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
@@ -2627,16 +2727,18 @@ class Extractor {
       const rn = m[1] || m[4];
       const gv = vals !== null && !/^[0-9@*]$/.test(rn) && (this.vars.get(rn) || []).some((v) => v.glob);
       for (const a of alts) {
-        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
+        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, read: a.read });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
         // A value with pattern characters in a word that also holds quoting (`"item"$X`, `"$d"/*`): which of them bash
         // matches literally is not knowable here (`qg`: unknown, no `glob` reading).
         else for (const v of vals) {
           const pv = GLOB_PATTERN_RE.test(v);
           next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && pv),
-            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)) });
+            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), read: a.read });
         }
       }
+      // (A′): the readings follow every alternative the (b′) reading gives, so a cap cuts a reading first.
+      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg, read: true });
       if (next.length > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
       last = re.lastIndex;
@@ -2652,7 +2754,7 @@ class Extractor {
       const pat = !!x.globUnknown || !!a.globbed;
       const mix = !!a.qg || (pat && !!x.globQuoted);
       const glob = !other && pat && !mix;
-      return { parts, unknown: other || pat || mix, changed, glob };
+      return a.read ? { parts, unknown: other || pat || mix, changed: true, glob, read: true } : { parts, unknown: other || pat || mix, changed, glob };
     });
   }
 
@@ -2682,8 +2784,11 @@ class Extractor {
       // pathHints: a word left unknown whose directory is still knowable (PATH HINTS).
       const hint = this.opts.pathHints && alts.some((a) => a.unknown) ? this.hintIfs(this.pathExpr(w[i], 'use')) : null;
       const next = [];
-      for (const f of forms) {
-        for (const a of alts) {
+      // (A′): a default's readings (`read`) extend every form after the forms the other alternatives give, so the
+      // form cap drops a reading before any form the word had without them.
+      const passes = alts.some((a) => a.read) ? [alts.filter((a) => !a.read), alts.filter((a) => a.read)] : [alts];
+      for (const pass of passes) for (const f of forms) {
+        for (const a of pass) {
           const at = f.len;
           const idx = a.parts.map((_, k) => at + k);
           next.push({
@@ -4718,7 +4823,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     const fixed = (t) => ({ kind: 'word', text: t, quoted: 'single', subs: [] });
     // A word's values cut as bash's default IFS cuts them, which expandWord's `\s` does not: a vertical tab in
     // a directory is no field break here, where a break moves the command.
-    const fieldForms = (word) => this.expandWord({ ...word, quoted: 'double', expBare: false, expDouble: true })
+    const fieldForms = (word) => this.expandWord({ ...word, quoted: 'double', expBare: false, expDouble: true, refCtx: 'none' })
       .map((f) => ({ ...f, parts: f.parts.flatMap((p) => p.split(/[ \t\n]+/)).filter((p) => p !== '') }));
     const read = () => {
       // Each value of a split directory: the wrapper's line with the fields in place. The first flag that splits
