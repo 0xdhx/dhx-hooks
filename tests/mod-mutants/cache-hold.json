@@ -425,8 +425,38 @@
     {
       "name": "a stood-down subagent ping is sent anyway",
       "file": "hooks/register.ts",
-      "old": "  if (!v.ok) { await log($, 'sub.stand-down', { id, why: v.why, pings: w.pings, tail }); return }\n",
+      "old": "    return\n  }\n  const r = await $.session.send(",
+      "new": "  }\n  const r = await $.session.send("
+    },
+    {
+      "name": "a waiting agent's stand-down is not written to the ledger",
+      "file": "hooks/register.ts",
+      "old": "    if (status === 'waiting') await append($, e.ledger, { at: new Date(now * 1000).toISOString(), session: await $.session.id(), kind: 'sub-stand-down',\n      agent: id, why: v.why, n: w.pings, m: e.subCfg.maxPings, ctx: tail?.ctx ?? null, ageS: tail ? now - tail.at : null })\n",
       "new": ""
+    },
+    {
+      "name": "a routine status stand-down is written to the ledger too",
+      "file": "hooks/register.ts",
+      "old": "if (status === 'waiting') await append($, e.ledger,",
+      "new": "await append($, e.ledger,"
+    },
+    {
+      "name": "the stand-down line does not name its gate",
+      "file": "hooks/register.ts",
+      "old": "agent: id, why: v.why, n: w.pings",
+      "new": "agent: id, n: w.pings"
+    },
+    {
+      "name": "the stand-down line's missing context is left out, not null",
+      "file": "hooks/register.ts",
+      "old": "ctx: tail?.ctx ?? null,",
+      "new": "ctx: tail?.ctx,"
+    },
+    {
+      "name": "the stand-down line's missing age reads as zero",
+      "file": "hooks/register.ts",
+      "old": "ageS: tail ? now - tail.at : null",
+      "new": "ageS: tail ? now - tail.at : 0"
     },
     {
       "name": "an undelivered subagent ping is counted",
@@ -689,8 +719,14 @@
     {
       "name": "the subagent hold's late bound reaches the entry's 300 s",
       "file": "hooks/subhold.ts",
-      "old": "{ every: 240, late: 295, maxPings: 12, minCtx: 20_000 }",
-      "new": "{ every: 240, late: 300, maxPings: 12, minCtx: 20_000 }"
+      "old": "{ every: 240, late: 295, maxPings: 45, minCtx: 20_000 }",
+      "new": "{ every: 240, late: 300, maxPings: 45, minCtx: 20_000 }"
+    },
+    {
+      "name": "the subagent cap stays at 12",
+      "file": "hooks/subhold.ts",
+      "old": "maxPings: 45,",
+      "new": "maxPings: 12,"
     }
   ]
 }
