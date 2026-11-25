@@ -433,6 +433,21 @@ expect('K21: case x in a) :;; ~/.s{s,}h/id_rsa) :;; esac (a case pattern is not 
 expect('K21: cat < ~/.a{w,}s/credentials (two words: an ambiguous redirect opens nothing)', bash('cat < ~/.a{w,}s/credentials'), 'allow');
 expect('K21: X=~/.a{w,}s/credentials env (a leading assignment is not expanded)', bash('X=~/.a{w,}s/credentials env'), 'allow');
 expect("K21: printf 'x%.0s' {1..262144}; ls ~/.ssh (past the budget, spells nothing)", bash("printf 'x%.0s' {1..262144}; ls ~/.ssh"), 'allow');
+// A command substitution at the gate (K22, prompt 2026-11-25-key-read-guard-prefilter-skips-a-name-split-by-a-command-
+// substitution): bash replaces a substitution by its output, so one that outputs nothing joins the word (shell oracle
+// argv: each BLOCK row runs `cat` on the protected file). The first three are the prompt's rows, rc 0 on 3230db3c.
+expect('K22: cat ~/.a$()ws/credentials', bash('cat ~/.a$()ws/credentials'), 'block', K);
+expect('K22: cat ~/.a``ws/credentials (an empty backtick pair)', bash('cat ~/.a``ws/credentials'), 'block', K);
+expect('K22: cat ~/.a$(true)ws/credentials', bash('cat ~/.a$(true)ws/credentials'), 'block', K);
+expect('K22: cat ~/.a"$()"ws/credentials (a quoted substitution: the K19 dequoting too)', bash('cat ~/.a"$()"ws/credentials'), 'block', K);
+expect('K22: cat ~/.s$()sh/i$()d_ed25519', bash('cat ~/.s$()sh/i$()d_ed25519'), 'block', K);
+expect('K22: cat ~/.a$(: ")")ws/credentials (a quoted paren does not end the span)', bash('cat ~/.a$(: ")")ws/credentials'), 'block', K);
+expect('K22: cat ~/.a$(case x in a) ;; esac)ws/credentials (nor does a case pattern)', bash('cat ~/.a$(case x in a) ;; esac)ws/credentials'), 'block', K);
+expect('K22: cat ~/.a$(){w,}s/credentials (with the K21 brace gate)', bash('cat ~/.a$(){w,}s/credentials'), 'block', K);
+expect('K22: cat openai_api_k$()ey from repo/other (a configured secret name)', sbash('cat openai_api_k$()ey', path.join(repo, 'other')), 'block', S);
+expect('K22: cat ~/.a$()ws/config (not a protected file)', bash('cat ~/.a$()ws/config'), 'allow');
+expect('K22: cat ~/.s$()sh/i$()d_ed25519.pub (a public key)', bash('cat ~/.s$()sh/i$()d_ed25519.pub'), 'allow');
+expect('K22: cat ~/.a\\`\\`ws/credentials (escaped backticks are literal: bash opens ~/.a``ws/…)', bash('cat ~/.a\\`\\`ws/credentials'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -840,6 +855,16 @@ expectMutant('negative control: without the brace gate, cat open{a,}i_api_key fr
 expectMutant('negative control: with no case arm tracked, a case pattern after ;; is refused', mutant('no-case-arms', [NO_CASE_ARMS]), bash('case x in a) :;; ~/.s{s,}h/id_rsa) :;; esac'), 'block', K);
 expectMutant('negative control: with no quoting mask, a quoted comma splits the group and the call is refused', mutant('no-brace-mask', [NO_BRACE_MASK]), bash('cat ~/.a{"w,"x,y}s/credentials'), 'block', K);
 expectMutant('negative control: with no spelling test past the budget, printf … {1..262144} is refused', mutant('no-spell-test', [NO_SPELL_TEST]), bash("printf 'x%.0s' {1..262144}; ls ~/.ssh"), 'block', TOO_COMPLEX);
+// K22 negative controls: the substitution gate decides the `$()` cell, its backtick arm the backtick cell, and the
+// tokenizer's span end (not the next `)`) the quoted-paren and case-pattern cells.
+const NO_SUBST_GATE = ['  return quoteGate(command) || substitutionGate(command);\n', '  return quoteGate(command);\n'];
+const NO_BACKTICK_ARM = ["    if (c === '`') {\n", '    if (false) {\n'];
+// (no `$` in a replacement: String.replace reads `$'` there as a pattern)
+const NEXT_PAREN_END = [' end = findParenClose(text, i + 2);\n', " end = text.indexOf(')', i + 2);\n"];
+expectMutant('negative control: without the substitution gate, cat ~/.a$()ws/credentials passes', mutant('no-subst-gate', [NO_SUBST_GATE]), bash('cat ~/.a$()ws/credentials'), 'allow');
+expectMutant('negative control: without the backtick arm, cat ~/.a``ws/credentials passes', mutant('no-backtick-arm', [NO_BACKTICK_ARM]), bash('cat ~/.a``ws/credentials'), 'allow');
+expectMutant('negative control: ending a span at the next ), cat ~/.a$(: ")")ws/credentials passes', mutant('next-paren', [NEXT_PAREN_END]), bash('cat ~/.a$(: ")")ws/credentials'), 'allow');
+expectMutant('negative control: ending a span at the next ), the case-pattern cell passes', mutant('next-paren-case', [NEXT_PAREN_END]), bash('cat ~/.a$(case x in a) ;; esac)ws/credentials'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

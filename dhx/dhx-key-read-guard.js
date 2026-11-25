@@ -128,8 +128,8 @@
 // `cat ~/.s""sh/i""d_ed25519` read the file with exit 0 while the analyzer, which reads dequoted words, refuses
 // each. A command holding a quoting character is now also gated with every `'`, `"` and `\`, each `$` opening a
 // quote and each backslash-newline removed: a superset of the raw-text gate, so it only admits more calls.
-// Residual (filed 2026-11-25 as a docs/prompts/ item): a command substitution splitting the word (`.a$()ws`)
-// still skips the gate, which the analyzer would refuse. A brace group building it is read since K21.
+// A command substitution splitting the word (`.a$()ws`) is read at the gate since K22, a brace group building it
+// since K21.
 //
 // A WRAPPER'S DIRECTORY OPTION (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K20). `env -C D CMD` and `sudo -D D CMD` run CMD in D, but the wrapper walk consumed the option's value and
@@ -155,6 +155,17 @@
 // alternative of each brace chunk of the raw and the dequoted text. Past MAX_BRACE_WORDS words a word that could
 // spell a protected word (it holds a pattern character, or every letter of one is in its text or a sequence)
 // is `command-too-complex`, and any other stays as written (`printf 'x%.0s' {1..262144}`).
+//
+// A COMMAND SUBSTITUTION AT THE GATE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
+// K22). bash replaces a substitution by its output, so one that outputs nothing joins the text around it:
+// `cat ~/.a$()ws/credentials`, `cat ~/.a``ws/credentials` (an empty backtick pair) and
+// `cat ~/.a$(true)ws/credentials` read the file with exit 0 while the analyzer, which drops a substitution from
+// the word it reads, refuses each. A command holding `$(` or a backtick is now also gated with every `$( … )`
+// and backtick span removed, then the K19 quoting characters, after the raw and the dequoted text. A `$( … )`
+// ends where the tokenizer's findParenClose ends it (a quoted `)` or a `case` pattern inside does not end it), a
+// backtick span at the next unescaped backtick. A superset again, so it only admits more calls; a span too deep
+// or too long for the tokenizer admits the call, and the analyzer judges it. Not read at the gate (stated): a
+// substitution printing part of the name (`.a$(echo w)s`), as the analyzer cannot read it either.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -569,10 +580,49 @@ function bashPrefilterText(command) {
 // (K19): a backslash-newline, a `$` opening a quote, and every `'`, `"` and `\` (`.a""ws`, `.s\sh`, `i$''d_`).
 // The raw text is tested first, so this only admits more calls to the analyzer.
 const GATE_QUOTING_RE = /\\\n|\$(?=['"])|['"\\]/g;
-function bashPrefilter(command) {
+function quoteGate(command) {
   if (bashPrefilterText(command)) return true;
   if (!/['"\\]/.test(command)) return false;
   return bashPrefilterText(command.replace(GATE_QUOTING_RE, ''));
+}
+// A command substitution at the gate (K22): bash replaces `$( … )` and a backtick span by their output, so
+// one that outputs nothing (`$()`, `$(true)`, an empty backtick pair) joins the text around it (`~/.a$()ws`). The
+// text with every such span removed: a `$( … )` ends where the tokenizer's findParenClose ends it (a quoted `)`
+// or a `case` pattern inside does not end it), a backtick span at the next unescaped backtick, and a backslash
+// escapes the character after it. null when no span was removed.
+function gateSubsRemoved(text) {
+  let out = '';
+  let from = 0;
+  let cut = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') { i++; continue; }
+    let end = -1;
+    if (c === '`') {
+      end = i + 1;
+      while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+    } else if (c === '$' && text[i + 1] === '(') end = findParenClose(text, i + 2);
+    if (end === -1) continue;
+    out += text.slice(from, i);
+    from = end + 1;
+    i = end;
+    cut = true;
+  }
+  return cut ? out + text.slice(from) : null;
+}
+// The gate's third text: the command with its substitutions removed, then its quoting characters (K19's). Only
+// admits more calls; a span the tokenizer cannot read within its budget or stack admits the call to the analyzer.
+function substitutionGate(command) {
+  if (!command.includes('$(') && !command.includes('`')) return false;
+  let bare;
+  try { bare = gateSubsRemoved(command); } catch (e) {
+    if (e === SCAN_BUDGET_SPENT || e instanceof RangeError) return true;
+    throw e;
+  }
+  return bare !== null && bashPrefilterText(bare.replace(GATE_QUOTING_RE, ''));
+}
+function bashPrefilter(command) {
+  return quoteGate(command) || substitutionGate(command);
 }
 
 function secretGlobSelectsName(alt) {
@@ -1783,6 +1833,8 @@ const {
   tokenizeReading, READINGS, setHeredocReading, braceTagSeen, clearBraceTagRead, setAsBefore,
   setReaderBudget, readerBudget, SCAN_BUDGET_SPENT,
 } = require('./lib/shell-tokenize.js');
+// The gate's substitution ends (K22): the compat entry point, on its own budget, under bash's reading.
+const { findParenClose } = require('./lib/shell-tokenize.js');
 // The deny re-evaluator (see header) runs on the same tokenizer.
 const denyRules = require('./lib/deny-rules.js');
 // The FILLED VALUES pass (K13) reads the same extractor the deny re-evaluator loads.
