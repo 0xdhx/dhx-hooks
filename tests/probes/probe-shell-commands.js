@@ -2441,6 +2441,12 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
   for (let k = 1; k <= 15; k++) s16 += `if x; then F=a${k}; fi; `;
   s16 += 'if x; then F=--force; fi; git push origin $F ${X:-"x"}';
   ok('FD21 PIN negative control for the form order: the cap keeps every form the word had without its reading (F\'s last value, --force, survives; red when the readings interleave)', recs(s16).some((c) => c.words[3] === '--force'), JSON.stringify(recs(s16).map((c) => c.words[3])));
+  // A reading never counts toward the cap (close review round 1, 2026-11-25): the forms without readings are exactly
+  // the ones the word had before, unknown marks included. At aa7cd685 nine loop values beside ${F:-"main"} passed the
+  // cap and marked the literal --dry-run (word 4) unknown.
+  const cap = 'for X in --dry-run v02 v03 v04 v05 v06 v07 v08 v09; do git push origin ${F:-"main"} "$X"; done';
+  const capDry = recs(cap).filter((c) => c.words[4] === '--dry-run');
+  ok('FD23 FIX a reading does not push a later word past the cap (--dry-run stays known in every form)', capDry.length >= 1 && capDry.every((c) => !(c.unknown || []).includes(4)), JSON.stringify(capDry));
   // A loop over such a default holds an unknown value; the reading adds none.
   const lp = sc.extractCommands('for f in ${X:-"--force"}; do git push origin $f; done', SCOPED).commands.filter((c) => c.words[0] === 'git');
   ok('FD22 PIN a loop over a default keeps its variable unknown only', lp.length === 1 && (lp[0].unknown || []).includes(3), JSON.stringify(lp));

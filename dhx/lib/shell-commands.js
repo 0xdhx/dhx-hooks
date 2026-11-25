@@ -2739,7 +2739,9 @@ class Extractor {
       }
       // (A′): the readings follow every alternative the (b′) reading gives, so a cap cuts a reading first.
       if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg, read: true });
-      if (next.length > MAX_VARIANTS) capped = true;
+      // A reading (A′) never counts toward the cap: past it a reading is dropped, and the word is capped (unknown) only
+      // when the alternatives it had without its readings pass it (close review round 1, 2026-11-25).
+      if (next.reduce((k, n) => k + (n.read ? 0 : 1), 0) > MAX_VARIANTS) capped = true;
       alts = next.slice(0, MAX_VARIANTS);
       last = re.lastIndex;
     }
@@ -2799,12 +2801,15 @@ class Extractor {
               hints: hint && a.unknown && a.parts.length === 1 ? [{ i: at, ...hint }] : NONE,
               gl: a.glob ? idx : NONE,
             },
-            len: at + a.parts.length, at: f.at === undefined && a.unknown ? at : f.at, start: at,
+            len: at + a.parts.length, at: f.at === undefined && a.unknown ? at : f.at, start: at, rd: !!f.rd || !!a.read,
           });
         }
       }
-      // Forms past the cap are dropped, so the word they came from is unknown.
-      if (next.length > MAX_VARIANTS) {
+      // Forms past the cap are dropped, so the word they came from is unknown. A form holding a default's reading
+      // (`rd`, A′) is not counted: past the cap it is dropped and marks nothing, so the forms without readings are
+      // exactly those the word had before (close review round 1, 2026-11-25: nine values of a later word beside
+      // `${F:-"main"}` marked a literal `--dry-run` unknown, a refusal).
+      if (next.reduce((k, n) => k + (n.rd ? 0 : 1), 0) > MAX_VARIANTS) {
         for (const n of next) {
           if (n.at === undefined) n.at = n.start;
           n.link.unk = n.link.unk.concat([n.start]);

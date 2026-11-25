@@ -4748,6 +4748,12 @@ for _k in $(seq 15); do _fd_c+="if x; then F=a$_k; fi; "; done
 _run "$CWD" "${_fd_c}if x; then F=--force; fi; git push origin \$F \${X:-\"x\"}"
 _assert_block "FD-G14: PIN negative control for the form order: a value the word had before its default's reading still blocks"
 unset _fd_c _k
+# A reading never counts toward the cap (close review round 1, 2026-11-25): at aa7cd685 nine values of a later word
+# beside ${F:-"main"} passed it, so a literal --dry-run was marked unknown and refused as a possible --force.
+_run "$CWD" 'for X in --dry-run v02 v03 v04 v05 v06 v07 v08 v09; do git push origin ${F:-"main"} "$X"; done'
+_assert_allow "FD-G15: FIX a default's reading does not push a later word past the cap (bash: git push origin main --dry-run, …)"
+_run "$CWD" 'for X in --dry-run v02 v03 v04 v05 v06 v07 v08 v09; do git push origin ${F:-"--force"} "$X"; done'
+_assert_block "FD-G16: PIN negative control: the reading itself survives the cut (bash: git push origin --force --dry-run, …)"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
