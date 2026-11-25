@@ -167,6 +167,20 @@
 // or too long for the tokenizer admits the call, and the analyzer judges it. Not read at the gate (stated): a
 // substitution printing part of the name (`.a$(echo w)s`), as the analyzer cannot read it either.
 //
+// THE AWS CREDENTIALS FILE THROUGH A PATTERN (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
+// transform K23). The key class held `.aws/credentials` only as literal text: `cat ~/.a?s/credentials`,
+// `cat ~/.aws/cred*`, `cat ~/.aws/*`, `cd ~/.aws && cat *`, `env -C ~/.aws cat *` and
+// `cat "$(ls -d ~/.a?s)"/credentials` read the file with exit 0, while `.ssh`'s keys were refused in the same
+// shapes. Now a glob directly under `.aws` that selects `credentials` counts as a key glob counts under `.ssh`;
+// a pattern path whose directory component selects `.aws` is judged as the literal path; a literal
+// `credentials` word resolving into `.aws` from the payload cwd or a cd target is refused; and a word whose
+// directory component a command substitution builds (it can print `.aws`) is read as `.aws/credentials` when its
+// last component is or selects `credentials` (the gate admits a command holding a substitution and that name).
+// A pattern matches a leading `.` only explicitly, as bash's does with dotglob off (`*/credentials` selects no
+// `.aws`); a command naming dotglob or GLOBIGNORE drops that rule. `~/.aws/config`, `~/.aws/cli/*` and
+// `~/.aws/{config,cli}` stay allowed. Not read (stated): a directory held in a variable the FILLED VALUES pass
+// cannot fill, and a substitution printing part of a component (`.a$(echo w)s`).
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -474,7 +488,9 @@ function fragmentNamesKey(frag) {
     // ascending `[Z-a]` (it holds `_`) into the empty `[z-a]`.
     const glob = normalizeWindowsBasename(lastSegment(frag.replace(/[\\/]+$/, '')));
     const alts = expandBraces(glob) || [glob];
-    return alts.some((a) => globAltSelectsKey(a, lower));
+    if (alts.some((a) => globAltSelectsKey(a, lower))) return true;
+    // K23: under `.aws`, a glob selecting `credentials` (`~/.aws/cred*`, `~/.aws/*`), as a key glob counts under `.ssh`.
+    return /(^|[\\/])\.aws[\\/][^\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));
   }
   if (isKeyBasename(base)) return true;
   return base === 'credentials' && /(^|[\\/])\.aws[\\/]credentials$/.test(lower);
@@ -493,7 +509,7 @@ function namesKey(tok, bare) {
   if (typeof tok !== 'string' || tok === '') return false;
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
-  if (!key && !sec) return bare === true && patternNamesProtected(tok);
+  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok);
   const frags = wordFragments(tok);
   if (tok.includes('[=')) frags.push(...tok.split(/[\s"'`();,<>]+/));
   for (const frag of frags) {
@@ -582,6 +598,7 @@ function bashPrefilterText(command) {
 const GATE_QUOTING_RE = /\\\n|\$(?=['"])|['"\\]/g;
 function quoteGate(command) {
   if (bashPrefilterText(command)) return true;
+  if (credentialsLeafGate(command)) return true;
   if (!/['"\\]/.test(command)) return false;
   return bashPrefilterText(command.replace(GATE_QUOTING_RE, ''));
 }
@@ -777,6 +794,75 @@ function dirsSelectSecret(f) {
   return false;
 }
 
+// The AWS credentials file through a pattern (K23). Does the pattern `p` select the name `name`? Both of bash's
+// readings, as the key globs take them (a name on disk in any letter case, and nocaseglob's folded pattern). A
+// name opening with `.` is matched only by a pattern opening with a `.` (or a bracket, taken as possibly holding
+// one): bash matches a leading dot only explicitly, unless the command turns dotglob on (GLOBIGNORE does too).
+function patternSelectsName(p, name) {
+  if (!/[*?[]/.test(p)) return p.toLowerCase() === name;
+  if (name[0] === '.' && p[0] !== '.' && p[0] !== '[' && !p.startsWith('\\.') && !/dotglob|GLOBIGNORE/.test(bashCommandText)) return false;
+  if (patternAtomsAtLeast(p) > name.length) return false;
+  let res;
+  try { res = [globAltToRegex(p, true), globAltToRegex(foldCase(p))]; } catch { return true; }
+  return res.some((re) => re.test(name));
+}
+// A resolved pattern path whose directory component selects `.aws` (`~/.a?s/credentials`, `~/.a*/cred*`): judged
+// as the literal path with that component written `.aws`. A component that selects every dot-name of that length
+// (`.*`, `.??*`, `.[!.]*`, the idioms for all dotfiles) selects `.aws` by wildcards alone, as a bare `*` selects a
+// key: it is not taken as the directory over a bare `*` / `?` leaf (`.*/*`).
+function dotWildcardOnly(p) {
+  return patternSelectsName(p, '.qqq');
+}
+function keyDirPatternSelects(abs) {
+  for (const a of expandBraces(abs) || [abs]) {
+    const ps = a.split('/');
+    const n = ps.length;
+    if (n < 2 || (/^[*?]+$/.test(ps[n - 1]) && dotWildcardOnly(ps[n - 2]))) continue;
+    if (/[*?[]/.test(ps[n - 2]) && patternSelectsName(ps[n - 2], '.aws') && fragmentNamesKey([...ps.slice(0, n - 2), '.aws', ps[n - 1]].join('/'))) return true;
+  }
+  return false;
+}
+// A literal word naming `credentials` that resolves, against the payload cwd or a cd target, to `.aws/credentials`
+// (`cd ~/.aws && cat credentials`).
+function credentialsInDirs(tok) {
+  if (!/credentials/i.test(tok) || tok.includes('$') || tok.includes('`')) return false;
+  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+    if (!/credentials$/i.test(frag)) continue;
+    for (const d of dirsNow()) {
+      if (/(^|[\\/])\.aws[\\/]credentials$/i.test(path.resolve(d, expandHome(frag)))) { secretHit = false; return true; }
+    }
+  }
+  return false;
+}
+// A word whose last component is `credentials` (or a bare pattern selecting it) and whose directory component is
+// built by a command substitution (`"$(ls -d ~/.a?s)"/credentials`): the substitution can print `.aws`, so the word
+// is read as `.aws/credentials`. A substitution splicing anywhere from the start of that directory component to
+// the start of the last one counts. A bare `*` / `?` leaf is not taken (`"$(…)"/*` stays the stated residual, as
+// under `.ssh`). The text bash would see, substitutions written back, or null.
+function subBuiltCredentials(w) {
+  if (!w || !Array.isArray(w.subPos) || w.subPos.length === 0 || typeof w.text !== 'string') return null;
+  const t = w.text;
+  const k = t.lastIndexOf('/');
+  const leaf = t.slice(k + 1);
+  const sel = leaf.toLowerCase() === 'credentials'
+    || (w.globBare === true && /[*?[]/.test(leaf) && !/^[*?]+$/.test(leaf) && patternSelectsName(leaf, 'credentials'));
+  if (!sel) return null;
+  const from = k <= 0 ? 0 : t.lastIndexOf('/', k - 1) + 1;
+  if (!w.subPos.some((p) => p && p.at >= from && p.at <= k + 1)) return null;
+  let shown = '';
+  let at = 0;
+  w.subPos.forEach((p, i) => { shown += t.slice(at, p.at) + '$(' + w.subs[i] + ')'; at = p.at; });
+  return shown + t.slice(at);
+}
+// The gate's terms for the rules above that see no `.aws` in the text: a substitution's end followed by `/` and a
+// component opening with `cred` or holding a pattern character (`"$(dirname "$f")"/credentials`), and a command
+// naming dotglob or GLOBIGNORE that holds a pattern character (`*` then matches `.aws`).
+const CRED_LEAF_GATE_RE = /[)`]["']*\/["']*(?:cred|[^\s"'\/;|&<>()]*[*?[])/i;
+function credentialsLeafGate(command) {
+  if (/dotglob|GLOBIGNORE/.test(command) && /[*?[]/.test(command)) return true;
+  return (command.includes('$(') || command.includes('`')) && CRED_LEAF_GATE_RE.test(command);
+}
+
 // A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
 // dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere. Fragments split as namesKey splits them, the part after a `:` too.
 function patternNamesProtected(tok) {
@@ -791,6 +877,7 @@ function patternNamesProtected(tok) {
         for (const d of dirsNow()) {
           const abs = path.resolve(d, expandHome(f));
           if (/[\\/]\.(?:ssh|aws)[\\/]/i.test(abs) && fragmentNamesKey(abs)) { secretHit = false; return true; }
+          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }
         }
       }
       const base = normalizeWindowsBasename(lastSegment(f));
@@ -2670,6 +2757,7 @@ function scanCommand(command, depth, reading) {
           if (t.text.endsWith('<<<')) hereStrings.push(target.text); // stdin data for a shell
           // Input redirects are reads regardless of the command's exemption.
           else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);
+          else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));
         }
         continue;
       }
@@ -2814,6 +2902,8 @@ function scanCommand(command, depth, reading) {
       if (namesKey(normalizeOperand(w.text), w.globBare === true)) return secretRead(w.text);
       const produced = producedKeyName(w.subs, reading);
       if (produced) return secretRead(produced);
+      const built = subBuiltCredentials(w);
+      if (built !== null) return secretRead(built);
     }
   }
   } finally {

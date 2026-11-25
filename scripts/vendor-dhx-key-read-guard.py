@@ -48,6 +48,8 @@ K20 steps the directory set for a wrapper's directory option (`env -C D`, `sudo 
 K21 reads a brace word as the words bash makes of it (`~/.a{w,}s` is `~/.aws` and `~/.as`), in the scan and at the gate.
 K22 runs bashPrefilter a third time on the command with every `$( … )` and backtick span removed, then its quoting
 characters, so a protected word split by a substitution that outputs nothing (`.a$()ws`) reaches the analyzer.
+K23 reads the AWS credentials file through a pattern: a glob under `.aws` selecting `credentials`, a directory
+component selecting `.aws`, a literal `credentials` in a directory-set `.aws`, and a substitution-built directory.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -258,6 +260,20 @@ HEADER = f"""#!/usr/bin/env node
 // backtick span at the next unescaped backtick. A superset again, so it only admits more calls; a span too deep
 // or too long for the tokenizer admits the call, and the analyzer judges it. Not read at the gate (stated): a
 // substitution printing part of the name (`.a$(echo w)s`), as the analyzer cannot read it either.
+//
+// THE AWS CREDENTIALS FILE THROUGH A PATTERN (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
+// transform K23). The key class held `.aws/credentials` only as literal text: `cat ~/.a?s/credentials`,
+// `cat ~/.aws/cred*`, `cat ~/.aws/*`, `cd ~/.aws && cat *`, `env -C ~/.aws cat *` and
+// `cat "$(ls -d ~/.a?s)"/credentials` read the file with exit 0, while `.ssh`'s keys were refused in the same
+// shapes. Now a glob directly under `.aws` that selects `credentials` counts as a key glob counts under `.ssh`;
+// a pattern path whose directory component selects `.aws` is judged as the literal path; a literal
+// `credentials` word resolving into `.aws` from the payload cwd or a cd target is refused; and a word whose
+// directory component a command substitution builds (it can print `.aws`) is read as `.aws/credentials` when its
+// last component is or selects `credentials` (the gate admits a command holding a substitution and that name).
+// A pattern matches a leading `.` only explicitly, as bash's does with dotglob off (`*/credentials` selects no
+// `.aws`); a command naming dotglob or GLOBIGNORE drops that rule. `~/.aws/config`, `~/.aws/cli/*` and
+// `~/.aws/{{config,cli}}` stay allowed. Not read (stated): a directory held in a variable the FILLED VALUES pass
+// cannot fill, and a substitution printing part of a component (`.a$(echo w)s`).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3698,6 +3714,104 @@ out = once(out, "  setReaderBudget, readerBudget, SCAN_BUDGET_SPENT,\n} = requir
            "  setReaderBudget, readerBudget, SCAN_BUDGET_SPENT,\n} = require('./lib/shell-tokenize.js');\n"
            "// The gate's substitution ends (K22): the compat entry point, on its own budget, under bash's reading.\n"
            "const { findParenClose } = require('./lib/shell-tokenize.js');\n", 'K22-import')
+# K23: THE AWS CREDENTIALS FILE THROUGH A PATTERN (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-misses-an-aws-credentials-read-through-a-pattern-prompt.md). The key class
+# held `.aws/credentials` only as literal text, so `cat ~/.a?s/credentials`, `cat ~/.aws/cred*`, `cat ~/.aws/*`,
+# `cd ~/.aws && cat *`, `env -C ~/.aws cat *` and `cat "$(ls -d ~/.a?s)"/credentials` read the file with exit 0.
+AWSFNS = r"""// The AWS credentials file through a pattern (K23). Does the pattern `p` select the name `name`? Both of bash's
+// readings, as the key globs take them (a name on disk in any letter case, and nocaseglob's folded pattern). A
+// name opening with `.` is matched only by a pattern opening with a `.` (or a bracket, taken as possibly holding
+// one): bash matches a leading dot only explicitly, unless the command turns dotglob on (GLOBIGNORE does too).
+function patternSelectsName(p, name) {
+  if (!/[*?[]/.test(p)) return p.toLowerCase() === name;
+  if (name[0] === '.' && p[0] !== '.' && p[0] !== '[' && !p.startsWith('\\.') && !/dotglob|GLOBIGNORE/.test(bashCommandText)) return false;
+  if (patternAtomsAtLeast(p) > name.length) return false;
+  let res;
+  try { res = [globAltToRegex(p, true), globAltToRegex(foldCase(p))]; } catch { return true; }
+  return res.some((re) => re.test(name));
+}
+// A resolved pattern path whose directory component selects `.aws` (`~/.a?s/credentials`, `~/.a*/cred*`): judged
+// as the literal path with that component written `.aws`. A component that selects every dot-name of that length
+// (`.*`, `.??*`, `.[!.]*`, the idioms for all dotfiles) selects `.aws` by wildcards alone, as a bare `*` selects a
+// key: it is not taken as the directory over a bare `*` / `?` leaf (`.*/*`).
+function dotWildcardOnly(p) {
+  return patternSelectsName(p, '.qqq');
+}
+function keyDirPatternSelects(abs) {
+  for (const a of expandBraces(abs) || [abs]) {
+    const ps = a.split('/');
+    const n = ps.length;
+    if (n < 2 || (/^[*?]+$/.test(ps[n - 1]) && dotWildcardOnly(ps[n - 2]))) continue;
+    if (/[*?[]/.test(ps[n - 2]) && patternSelectsName(ps[n - 2], '.aws') && fragmentNamesKey([...ps.slice(0, n - 2), '.aws', ps[n - 1]].join('/'))) return true;
+  }
+  return false;
+}
+// A literal word naming `credentials` that resolves, against the payload cwd or a cd target, to `.aws/credentials`
+// (`cd ~/.aws && cat credentials`).
+function credentialsInDirs(tok) {
+  if (!/credentials/i.test(tok) || tok.includes('$') || tok.includes('`')) return false;
+  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+    if (!/credentials$/i.test(frag)) continue;
+    for (const d of dirsNow()) {
+      if (/(^|[\\/])\.aws[\\/]credentials$/i.test(path.resolve(d, expandHome(frag)))) { secretHit = false; return true; }
+    }
+  }
+  return false;
+}
+// A word whose last component is `credentials` (or a bare pattern selecting it) and whose directory component is
+// built by a command substitution (`"$(ls -d ~/.a?s)"/credentials`): the substitution can print `.aws`, so the word
+// is read as `.aws/credentials`. A substitution splicing anywhere from the start of that directory component to
+// the start of the last one counts. A bare `*` / `?` leaf is not taken (`"$(…)"/*` stays the stated residual, as
+// under `.ssh`). The text bash would see, substitutions written back, or null.
+function subBuiltCredentials(w) {
+  if (!w || !Array.isArray(w.subPos) || w.subPos.length === 0 || typeof w.text !== 'string') return null;
+  const t = w.text;
+  const k = t.lastIndexOf('/');
+  const leaf = t.slice(k + 1);
+  const sel = leaf.toLowerCase() === 'credentials'
+    || (w.globBare === true && /[*?[]/.test(leaf) && !/^[*?]+$/.test(leaf) && patternSelectsName(leaf, 'credentials'));
+  if (!sel) return null;
+  const from = k <= 0 ? 0 : t.lastIndexOf('/', k - 1) + 1;
+  if (!w.subPos.some((p) => p && p.at >= from && p.at <= k + 1)) return null;
+  let shown = '';
+  let at = 0;
+  w.subPos.forEach((p, i) => { shown += t.slice(at, p.at) + '$(' + w.subs[i] + ')'; at = p.at; });
+  return shown + t.slice(at);
+}
+// The gate's terms for the rules above that see no `.aws` in the text: a substitution's end followed by `/` and a
+// component opening with `cred` or holding a pattern character (`"$(dirname "$f")"/credentials`), and a command
+// naming dotglob or GLOBIGNORE that holds a pattern character (`*` then matches `.aws`).
+const CRED_LEAF_GATE_RE = /[)`]["']*\/["']*(?:cred|[^\s"'\/;|&<>()]*[*?[])/i;
+function credentialsLeafGate(command) {
+  if (/dotglob|GLOBIGNORE/.test(command) && /[*?[]/.test(command)) return true;
+  return (command.includes('$(') || command.includes('`')) && CRED_LEAF_GATE_RE.test(command);
+}
+
+"""
+out = once(out, "// A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret\n",
+           AWSFNS + "// A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret\n",
+           'K23-fns')
+out = once(out, "    return alts.some((a) => globAltSelectsKey(a, lower));\n  }\n  if (isKeyBasename(base)) return true;\n",
+           "    if (alts.some((a) => globAltSelectsKey(a, lower))) return true;\n"
+           "    // K23: under `.aws`, a glob selecting `credentials` (`~/.aws/cred*`, `~/.aws/*`), as a key glob counts under `.ssh`.\n"
+           "    return /(^|[\\\\/])\\.aws[\\\\/][^\\\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));\n"
+           "  }\n  if (isKeyBasename(base)) return true;\n", 'K23-aws-glob')
+out = once(out, "          if (/[\\\\/]\\.(?:ssh|aws)[\\\\/]/i.test(abs) && fragmentNamesKey(abs)) { secretHit = false; return true; }\n",
+           "          if (/[\\\\/]\\.(?:ssh|aws)[\\\\/]/i.test(abs) && fragmentNamesKey(abs)) { secretHit = false; return true; }\n"
+           "          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }\n", 'K23-dir-pattern')
+out = once(out, "  if (!key && !sec) return bare === true && patternNamesProtected(tok);\n",
+           "  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok);\n", 'K23-in-dirs')
+out = once(out, "      const produced = producedKeyName(w.subs, reading);\n      if (produced) return secretRead(produced);\n",
+           "      const produced = producedKeyName(w.subs, reading);\n      if (produced) return secretRead(produced);\n"
+           "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n", 'K23-sub-operand')
+out = once(out, "          else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);\n",
+           "          else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);\n"
+           "          else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));\n",
+           'K23-sub-redirect')
+out = once(out, "function quoteGate(command) {\n  if (bashPrefilterText(command)) return true;\n",
+           "function quoteGate(command) {\n  if (bashPrefilterText(command)) return true;\n"
+           "  if (credentialsLeafGate(command)) return true;\n", 'K23-gate')
+
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)

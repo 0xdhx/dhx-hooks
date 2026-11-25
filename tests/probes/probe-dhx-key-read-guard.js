@@ -448,6 +448,34 @@ expect('K22: cat openai_api_k$()ey from repo/other (a configured secret name)', 
 expect('K22: cat ~/.a$()ws/config (not a protected file)', bash('cat ~/.a$()ws/config'), 'allow');
 expect('K22: cat ~/.s$()sh/i$()d_ed25519.pub (a public key)', bash('cat ~/.s$()sh/i$()d_ed25519.pub'), 'allow');
 expect('K22: cat ~/.a\\`\\`ws/credentials (escaped backticks are literal: bash opens ~/.a``ws/…)', bash('cat ~/.a\\`\\`ws/credentials'), 'allow');
+// The AWS credentials file through a pattern (K23, prompt 2026-11-25-key-read-guard-misses-an-aws-credentials-read-
+// through-a-pattern): bash expands each pattern to ~/.aws/credentials when the file exists. The first six are the
+// prompt's rows, rc 0 on ec9ea585. The `.aws` cwd is a fixture path: the guard judges text and never opens it.
+const awsCwd = path.join(tmp, 'home', '.aws');
+expect('K23: cat ~/.a?s/credentials', bash('cat ~/.a?s/credentials'), 'block', K);
+expect('K23: cat ~/.aws/cred*', bash('cat ~/.aws/cred*'), 'block', K);
+expect('K23: cat ~/.aws/*', bash('cat ~/.aws/*'), 'block', K);
+expect('K23: cat "$(ls -d ~/.a?s)"/credentials (a runtime-built directory)', bash('cat "$(ls -d ~/.a?s)"/credentials'), 'block', K);
+expect('K23: cd ~/.aws && cat *', bash('cd ~/.aws && cat *'), 'block', K);
+expect('K23: env -C ~/.aws cat * (a wrapper\'s directory option, K20)', bash('env -C ~/.aws cat *'), 'block', K);
+expect('K23: cat ~/.a*/credentials', bash('cat ~/.a*/credentials'), 'block', K);
+expect('K23: cat < ~/.a?s/credentials (an input redirect)', bash('cat < ~/.a?s/credentials'), 'block', K);
+expect('K23: cat $(ls -d ~/.a?s)/cred* (a substitution-built directory, a pattern leaf)', bash('cat $(ls -d ~/.a?s)/cred*'), 'block', K);
+expect('K23: cat "$(dirname "$f")"/credentials (a substitution the gate sees no .aws in)', bash('cat "$(dirname "$f")"/credentials'), 'block', K);
+expect('K23: cd ~/.aws && cat credentials (a literal name in a cd target)', bash('cd ~/.aws && cat credentials'), 'block', K);
+expect('K23: cat credentials with the payload cwd in .aws', sbash('cat credentials', awsCwd), 'block', K);
+expect('K23: cat * with the payload cwd in .aws', sbash('cat *', awsCwd), 'block', K);
+expect('K23: shopt -s dotglob; cat */credentials (dotglob: * matches .aws)', bash('shopt -s dotglob; cat */credentials'), 'block', K);
+expect('K23: cat ~/.aws/config (not a protected file)', bash('cat ~/.aws/config'), 'allow');
+expect('K23: cat ~/.aws/cli/* (a directory under .aws)', bash('cat ~/.aws/cli/*'), 'allow');
+expect('K23: cat ~/.a?s/config', bash('cat ~/.a?s/config'), 'allow');
+expect('K23: cat "$(ls -d ~/.a?s)"/config', bash('cat "$(ls -d ~/.a?s)"/config'), 'allow');
+expect('K23: cat */credentials ~/.aws/config (a leading * matches no .aws: dotglob is off)', bash('cat */credentials ~/.aws/config'), 'allow');
+expect('K23: cat "$(ls -d ~/.a?s)"/* (a bare * after a substitution: the stated residual, as under .ssh)', bash('cat "$(ls -d ~/.a?s)"/*'), 'allow');
+expect('K23: cat .*/credentials (.* selects .aws, over the named leaf)', bash('cat .*/credentials'), 'block', K);
+expect('K23: cat .*/* ~/.aws/config (.* selects every dot-name: not taken over a bare *)', bash('cat .*/* ~/.aws/config'), 'allow');
+expect('K23: cat credentials from repo (not in .aws)', sbash('cat credentials'), 'allow');
+expect('K23: ls ~/.a?s/credentials (a listing reads nothing)', bash('ls ~/.a?s/credentials'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -865,6 +893,21 @@ expectMutant('negative control: without the substitution gate, cat ~/.a$()ws/cre
 expectMutant('negative control: without the backtick arm, cat ~/.a``ws/credentials passes', mutant('no-backtick-arm', [NO_BACKTICK_ARM]), bash('cat ~/.a``ws/credentials'), 'allow');
 expectMutant('negative control: ending a span at the next ), cat ~/.a$(: ")")ws/credentials passes', mutant('next-paren', [NEXT_PAREN_END]), bash('cat ~/.a$(: ")")ws/credentials'), 'allow');
 expectMutant('negative control: ending a span at the next ), the case-pattern cell passes', mutant('next-paren-case', [NEXT_PAREN_END]), bash('cat ~/.a$(case x in a) ;; esac)ws/credentials'), 'allow');
+// K23 negative controls: each rule decides its cell, and the leading-dot rule the `*/credentials` ALLOW cell.
+const NO_AWS_GLOB = ["    return /(^|[\\\\/])\\.aws[\\\\/][^\\\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));\n", '    return false;\n'];
+const NO_AWS_DIR_PATTERN = ['          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }\n', ''];
+const NO_CREDENTIALS_IN_DIRS = ['  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok);\n', '  if (!key && !sec) return bare === true && patternNamesProtected(tok);\n'];
+const NO_SUB_LEAF = ['      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n', ''];
+const NO_LEAF_GATE = ['  if (credentialsLeafGate(command)) return true;\n', ''];
+const NO_DOT_RULE = ["  if (name[0] === '.' && p[0] !== '.' && p[0] !== '[' && !p.startsWith('\\\\.') && !/dotglob|GLOBIGNORE/.test(bashCommandText)) return false;\n", ''];
+expectMutant('negative control: without the .aws glob leaf, cat ~/.aws/cred* passes', mutant('no-aws-glob', [NO_AWS_GLOB]), bash('cat ~/.aws/cred*'), 'allow');
+expectMutant('negative control: without the directory pattern test, cat ~/.a?s/credentials passes', mutant('no-aws-dir-pattern', [NO_AWS_DIR_PATTERN]), bash('cat ~/.a?s/credentials'), 'allow');
+expectMutant('negative control: without the directory-set name test, cat credentials in .aws passes', mutant('no-credentials-in-dirs', [NO_CREDENTIALS_IN_DIRS]), sbash('cat credentials', awsCwd), 'allow');
+expectMutant('negative control: without the substitution-built leaf, cat "$(ls -d ~/.a?s)"/credentials passes', mutant('no-sub-leaf', [NO_SUB_LEAF]), bash('cat "$(ls -d ~/.a?s)"/credentials'), 'allow');
+expectMutant('negative control: without the leaf gate term, cat "$(dirname "$f")"/credentials is never parsed', mutant('no-leaf-gate', [NO_LEAF_GATE]), bash('cat "$(dirname "$f")"/credentials'), 'allow');
+const NO_DOT_WILDCARD = ['    if (n < 2 || (/^[*?]+$/.test(ps[n - 1]) && dotWildcardOnly(ps[n - 2]))) continue;\n', '    if (n < 2) continue;\n'];
+expectMutant('negative control: without the every-dot-name test, cat .*/* ~/.aws/config is refused', mutant('no-dot-wildcard', [NO_DOT_WILDCARD]), bash('cat .*/* ~/.aws/config'), 'block', K);
+expectMutant('negative control: without the leading-dot rule, cat */credentials ~/.aws/config is refused', mutant('no-dot-rule', [NO_DOT_RULE]), bash('cat */credentials ~/.aws/config'), 'block', K);
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
