@@ -433,7 +433,7 @@ function namesKey(tok, bare) {
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
   if (!key && !sec) return bare === true && patternNamesProtected(tok);
-  const frags = tok.split(/[\s"'`()=;,<>]+/);
+  const frags = wordFragments(tok);
   if (tok.includes('[=')) frags.push(...tok.split(/[\s"'`();,<>]+/));
   for (const frag of frags) {
     if (frag === '') continue;
@@ -547,6 +547,40 @@ const MAX_CD_DIRS = 32;
 let cdDirs = null;
 function dirsNow() { return cdDirs || [hookCwd]; }
 
+// A word's fragments as the name tests read them, cut at `sep` everywhere except inside a bracket expression
+// bash reads (dhx/lib/bash-bracket.js parseBracket): in bash `=` and `,` are ordinary word characters, and the
+// metacharacters `;` `(` `)` `<` `>` and blanks can reach a word only quoted, where inside `[…]` they are literal
+// members, so no character in a bracket ever ends the pattern (`k[e=]y`, `k[e,]y`, `k["e;"]y` are one glob each,
+// close round 2). A bracket the parser cannot read (an equivalence class, an unknown class name) keeps the rest of
+// the word whole, so the glob test's own throw denies. Only `[` positions before the word's last `]` are parsed.
+function splitOutsideBrackets(tok, sep) {
+  const cps = Array.from(tok);
+  let lastClose = -1;
+  for (let k = cps.length - 1; k >= 0; k--) if (cps[k] === ']') { lastClose = k; break; }
+  const out = [];
+  let cur = '';
+  for (let i = 0; i < cps.length; i++) {
+    const ch = cps[i];
+    if (ch === '[' && i < lastClose) {
+      let b;
+      try { b = parseBracket(cps, i); } catch { cur += cps.slice(i).join(''); break; }
+      if (b !== null) { cur += cps.slice(i, b.end).join(''); i = b.end - 1; continue; }
+    }
+    if (sep.test(ch)) { if (cur !== '') out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur !== '') out.push(cur);
+  return out;
+}
+// The fragments namesKey and its siblings test: the plain split, plus, for a word holding a bracket, the
+// bracket-aware one (a union: the plain fragments still deny what they denied).
+const FRAG_SEP_RE = /[\s"'`()=;,<>]/;
+function wordFragments(tok) {
+  const frags = tok.split(/[\s"'`()=;,<>]+/);
+  if (tok.includes('[') && tok.includes(']')) frags.push(...splitOutsideBrackets(tok, FRAG_SEP_RE));
+  return frags;
+}
+
 // A lower bound on the characters a pattern consumes, in one linear pass: every character outside the span
 // from its first `[` to its last `]` that is not a `*` (an escape counts its escaped character only), and
 // one for that span. A pattern consuming more characters than a name has cannot match it, so the
@@ -633,7 +667,7 @@ function dirsSelectSecret(f) {
 // A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
 // dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere. Fragments split as namesKey splits them, the part after a `:` too.
 function patternNamesProtected(tok) {
-  for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
+  for (const whole of wordFragments(tok)) {
     if (whole === '') continue;
     const colon = whole.lastIndexOf(':');
     for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {
@@ -710,7 +744,9 @@ function componentSelects(a) {
 }
 function patternGate(command) {
   if (!/[*?[]/.test(command)) return false;
-  for (const w of command.split(/[\s"'`()=;,<>|&]+/)) {
+  const words = command.split(/[\s"'`()=;,<>|&]+/);
+  if (command.includes(']')) words.push(...splitOutsideBrackets(command, /[\s"'`()=;,<>|&]/));
+  for (const w of words) {
     if (!/[*?[]/.test(w)) continue;
     for (const seg of w.split(/[\\/]+/)) {
       if (seg === '' || !/[*?[]/.test(seg) || /^[*?]+$/.test(seg)) continue;
@@ -1130,7 +1166,7 @@ function operandRoles(base, operands) {
 // The configured-secret half of namesKey, for operands the key class may pass (key use).
 function namesConfiguredSecret(tok) {
   if (typeof tok !== 'string' || tok === '' || !secretPrefilter(tok)) return false;
-  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+  for (const frag of wordFragments(tok)) {
     if (frag === '') continue;
     const colon = frag.lastIndexOf(':');
     const tail = colon === -1 ? null : frag.slice(colon + 1);
