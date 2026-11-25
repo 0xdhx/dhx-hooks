@@ -1017,6 +1017,36 @@ _expect deny  "WW-S59 FIX sudo before a backslashed rm name (the bare \\rm is re
 _expect deny  "WW-S60 FIX timeout before a backslashed rm name" "$R" 'timeout 5 \rm -rf src'
 _expect deny  "WW-S61 FIX sudo before a backslashed rm, unset-var target (rule A)" /tmp 'sudo \rm -rf "$ZZ_PROBE_UNSET"/x'
 _expect allow "WW-S62 PIN sudo before a backslashed rm of an artifact" "$R" 'sudo \rm -rf build'
+# ENV - BEFORE A CD VERB (2026-11-25, audit D8): bash execs no cd behind `env -` (env: 'cd': No such file or
+# directory), so the body after it runs in the start directory. Refused before aafcd175 and again since the fix.
+_expect deny  "WW-S63 RESTORE env - cd: bash -c body (lost by aafcd175)" "$R" "env - cd /tmp; bash -c 'rm -rf src'"
+_expect deny  "WW-S64 RESTORE env - cd: sh -c body (lost by aafcd175)" "$R" "env - cd /tmp; sh -c 'rm -rf src'"
+_expect deny  "WW-S65 RESTORE env - cd: assignment substitution (lost by aafcd175)" "$R" 'env - cd /tmp; x=$(rm -rf src)'
+_expect deny  "WW-S66 RESTORE env - cd: eval (lost by aafcd175)" "$R" "env - cd /tmp; eval 'rm -rf src'"
+_expect deny  "WW-S67 RESTORE env - cd: backticks (lost by aafcd175)" "$R" 'env - cd /tmp; echo `rm -rf src`'
+_expect deny  "WW-S68 RESTORE env - cd: argument substitution (lost by aafcd175)" "$R" 'env - cd /tmp; echo $(rm -rf src)'
+_expect deny  "WW-S69 RESTORE env - cd: xargs (lost by aafcd175)" "$R" 'env - cd /tmp; xargs rm -rf src </dev/null'
+_expect deny  "WW-S70 RESTORE env - cd: find -exec (lost by aafcd175)" "$R" 'env - cd /tmp; find . -exec rm -rf src \;'
+_expect deny  "WW-S71 RESTORE env - cd: sudo bash -c (lost by aafcd175)" "$R" "env - cd /tmp; sudo bash -c 'rm -rf src'"
+_expect deny  "WW-S72 RESTORE env - cd: timeout bash -c (lost by aafcd175)" "$R" "env - cd /tmp; timeout 5 bash -c 'rm -rf src'"
+_expect deny  "WW-S73 RESTORE env - cd &&: bash -c (lost by aafcd175)" "$R" "env - cd /tmp && bash -c 'rm -rf src'"
+_expect deny  "WW-S74 RESTORE env -u X - cd: bash -c (lost by aafcd175)" "$R" "env -u X - cd /tmp; bash -c 'rm -rf src'"
+_expect deny  "WW-S75 RESTORE env -- - cd: bash -c (lost by aafcd175)" "$R" "env -- - cd /tmp; bash -c 'rm -rf src'"
+_expect deny  "WW-S76 RESTORE env - pushd: bash -c (lost by aafcd175)" "$R" "env - pushd /tmp; bash -c 'rm -rf src'"
+_expect deny  "WW-S81 RESTORE env - eval 'cd …': bash -c (lost by aafcd175)" "$R" "env - eval 'cd /tmp'; bash -c 'rm -rf src'"
+_expect deny  "WW-S82 RESTORE env - trap 'cd …' EXIT: bash -c (lost by aafcd175)" "$R" "env - trap 'cd /tmp' EXIT; bash -c 'rm -rf src'"
+# C11: a wrapped name quoted in part or a quoted path, paired once something else passes the pre-filter (bare form refused).
+_expect deny  "WW-S83 FIX sudo 'r'm when another rm passes the pre-filter" "$R" "sudo 'r'm -rf src; rm -rf /tmp/wwx"
+_expect deny  "WW-S84 FIX sudo '/bin/rm' likewise" "$R" "sudo '/bin/rm' -rf src; rm -rf /tmp/wwx"
+_expect deny  "WW-S85 FIX sudo \"/bin/\"rm likewise" "$R" 'sudo "/bin/"rm -rf src; rm -rf /tmp/wwx'
+_expect allow "WW-S86 PIN sudo 'r'm of an artifact" "$R" "sudo 'r'm -rf build; rm -rf /tmp/wwx"
+_expect deny  "WW-S87 FIX sudo before a quoted path holding a space" "$R" "sudo '/my bin/rm' -rf src; rm -rf /tmp/wwx"
+_expect deny  "WW-S88 FIX sudo before r<backslash-newline>m (bash joins the line)" "$R" $'sudo r\\\nm -rf src; rm -rf /tmp/wwx'
+# A WRAPPED NAME QUOTED WHOLE OR BACKSLASHED INSIDE (C9): judged once something else passes the pre-filter.
+_expect deny  "WW-S77 FIX sudo 'rm' when another rm passes the pre-filter" "$R" "sudo 'rm' -rf src; rm -rf /tmp/wwx"
+_expect deny  "WW-S78 FIX sudo \"rm\" likewise" "$R" 'sudo "rm" -rf src; rm -rf /tmp/wwx'
+_expect deny  "WW-S79 FIX sudo r\\m likewise" "$R" 'sudo r\m -rf src; rm -rf /tmp/wwx'
+_expect allow "WW-S80 PIN sudo 'rm' of an artifact" "$R" "sudo 'rm' -rf build; rm -rf /tmp/wwx"
 _expect deny  "WW-S52 FIX nsenter -t 1 -m rm -rf src" "$R" 'nsenter -t 1 -m rm -rf src'
 _expect deny  "WW-S53 FIX unshare -r rm -rf src" "$R" 'unshare -r rm -rf src'
 _expect deny  "WW-S54 FIX busybox rm -rf src" "$R" 'busybox rm -rf src'

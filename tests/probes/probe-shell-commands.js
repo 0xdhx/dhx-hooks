@@ -2528,6 +2528,19 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
   ok('WW3 PIN GNU env reads no option after a lone -: env - -u X / env - -- run a program named -u / --',
     OPTS.every((o) => top('env - -u X git reset --hard', o) === JSON.stringify([['-u', 'X', 'git', 'reset', '--hard']]) && top('env - -- git reset --hard', o) === JSON.stringify([['--', 'git', 'reset', '--hard']])),
     JSON.stringify([top('env - -u X git reset --hard', {}), top('env - -- git reset --hard', {})]));
+  // Audit D8: bash runs no cd behind `env -` (env cannot exec the builtin). The -i reading, which moves the directory,
+  // is kept in a scope of its own, joined after the reading before 2026-11-25 (a command named -), which runs in place.
+  const cdw = ['env - cd /tmp', 'env - sudo cd /tmp', 'env -u X - pushd /tmp', 'env -- - cd /tmp', 'env - timeout 5 popd',
+    "env - eval 'cd /tmp'", "env - trap 'cd /tmp' EXIT"];
+  const both = (c, o) => {
+    const r = sc.extractCommands(c, o);
+    const recs = r.commands;
+    return recs.some((x) => x.words[0] === '-') && recs.some((x) => ['cd', 'pushd', 'popd'].includes(x.words[0])) && (r.joins || []).length > 0;
+  };
+  ok('WW4 RESTORE env - before a directory-moving reading records both readings and joins the -i one after',
+    cdw.every((c) => OPTS.every((o) => both(c, o))), JSON.stringify(cdw.map((c) => { const r = sc.extractCommands(c, {}); return [r.commands.map((x) => x.words), (r.joins || []).length]; })));
+  ok('WW5 PIN env - before any other command still reads the command after it', OPTS.every((o) => top('env - rm -rf src', o) === JSON.stringify([['rm', '-rf', 'src']])),
+    top('env - rm -rf src', {}));
 }
 
 // PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled,

@@ -928,7 +928,20 @@ function wordTail(x, at) {
 // command is the real command line.
 // `acc.outs` collects files a wrapper itself writes (`strace -o F`, `script F`): the caller records
 // them as output redirections.
-function stripPrefixes(words, acc = {}) {
+// envDashOff: env `-` is read as before 2026-11-25, as a command named `-` (Walker.command's ENV - reading).
+function stripPrefixes(words, acc = {}, envDashOff = false) {
+  return stripPrefixesOnce(words, acc, envDashOff);
+}
+
+// Whether env's `-` is read as -i somewhere in these words' wrappers (a trial strip; nothing recorded).
+function envDashReads(words) {
+  if (!words.some((x) => x.text === '-')) return false;
+  const trial = {};
+  stripPrefixesOnce(words, trial, false);
+  return !!trial.envDash;
+}
+
+function stripPrefixesOnce(words, acc, envDashOff) {
   let w = words.slice();
   let pathAssign = false;
   for (;;) {
@@ -1080,7 +1093,7 @@ function stripPrefixes(words, acc = {}) {
       if (envDash && x.startsWith('-')) break;   // GNU env reads no option after a lone `-`: this is the command
       if (x === '--') {
         n++;
-        if (head === 'env' && t[n] === '-' && n + 1 < t.length) n++;
+        if (head === 'env' && t[n] === '-' && !envDashOff && n + 1 < t.length) { n++; acc.envDash = true; }
         if (positional && !tookPositional && n + 1 < t.length && positional(t[n])) { tookPositional = true; n++; }
         break;
       }
@@ -1101,7 +1114,7 @@ function stripPrefixes(words, acc = {}) {
           return { words: [], body: x.slice(2), bodyWord: { text: x.slice(2), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, 2)}`, bodyRest: head === 'env' ? w.slice(n + 1) : undefined, pathAssign };
         }
       }
-      if (head === 'env' && x === '-' && !envAssigned && n + 1 < t.length) { n++; envDash = true; continue; }
+      if (head === 'env' && x === '-' && !envDashOff && !envAssigned && n + 1 < t.length) { n++; envDash = true; acc.envDash = true; continue; }
       if (x.startsWith('-') && x !== '-') {
         if (head === 'command' && /^-[pvV]+$/.test(x) && /[vV]/.test(x)) return { words: [], lookup: true, pathAssign };
         if (!x.startsWith('--') && x.length > 2) {
@@ -4637,9 +4650,36 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     const asWritten = !!this.opts.provenance && !this.oddRaw && depth === 0 && !inBody && !via.length && words.length >= 3 &&
       words[0].text === 'git' && words[1].text === 'reset' && literalWord(words[0]) && literalWord(words[1]);
     words = this.braceWords(words, via, asWritten);
+    // ENV - (2026-11-25 fix, audit D8): `env -` read as -i runs the command after it, but where that reading moves
+    // this shell's directory (`env - cd /tmp`, `env - eval 'cd /tmp'`, `env - trap 'cd /tmp' EXIT`) bash runs no
+    // such builtin (`env: 'cd': No such file or directory`). As alternatives() does: the -i reading walks in a scope
+    // of its own; if it moved a directory, the reading before 2026-11-25 (a command named `-`) runs in place and the
+    // scope is joined after it, so later commands are judged where the shell is AND where the -i reading left it
+    // (every refusal of either reading stays); if it moved none, its command records run in place, as before this fix
+    // (a file a wrapper writes keeps the scope's id, which consumers resolve through its parent, as alternatives() does).
+    if (envDashReads(words)) {
+      const parent = this.scope;
+      const scope = this.newScope();
+      const start = this.commands.length;
+      this.scope = scope;
+      try { this.commandWords(words, ctx, via, depth, inBody, false); } finally { this.scope = parent; }
+      if (this.commands.slice(start).some((c) => c.scope === scope && movesDir(c))) {
+        this.commandWords(words, ctx, via, depth, inBody, true);
+        this.emitJoin([scope]);
+      } else {
+        for (let k = start; k < this.commands.length; k++) if (this.commands[k].scope === scope) this.commands[k].scope = parent;
+      }
+      return;
+    }
+    this.commandWords(words, ctx, via, depth, inBody, false);
+  }
+
+  // command() after its prelude (a pending tail attached, brace readings taken). envDashOff: env `-` read as before
+  // 2026-11-25 (ENV - in command()).
+  commandWords(words, ctx, via, depth, inBody, envDashOff) {
     this.recordAssignments(words);
     const acc = {};
-    const st = stripPrefixes(words, acc);
+    const st = stripPrefixes(words, acc, envDashOff);
     this.recordPositionals(st.words || []);
     for (const v of acc.outs || []) this.redirects.push({ ...this.redirectRecord(v, /[$`]/.test(v)), head: words.length ? words[0].text : '', via });
     if (st.outer) this.commands.push({ words: st.outer.map((x) => x.text), via, scope: this.scope });

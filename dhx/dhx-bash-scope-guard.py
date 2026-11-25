@@ -80,7 +80,8 @@ over that itself ends in the matched words is the segment's own (its words expan
 segment holding a brace expansion or a `$` that matched nothing takes the next record when their words agree up to
 that word (`sudo rm -rf src/{a,b}`, `sudo rm -rf $'src'`). A segment no record pairs is judged as before. Work:
 only a command with a judged word (rm, git, dhx-commit, a cd verb) after another word of its simple command
-(JUDGED_AFTER, one scan of the text; the name bare or after one backslash, `sudo \\rm`) pairs at all; the first
+(JUDGED_AFTER, a scan of the text; the name with its plain quotes and backslashes removed, a superset of bash's
+reading, its last path component judged: `sudo \\rm`, `sudo r\\m`, `sudo 'rm'`, `sudo 'r'm`, `sudo '/bin/rm'`) pairs at all; the first
 walk runs before the extractor, so such a command is
 walked again with the records when one starts past a segment's first word with a judged word, and the walk is
 latched as done to the deadline parent only after that; on an input-caused cut the same test counts as a wrapper
@@ -97,9 +98,10 @@ behind it is refused as unresolvable, under `-d` / `--same-dir` too (a stated ov
 over-reads its wrapper refuses where bash runs no rm (`exec -x rm …`, `env X=1 -- rm …`, `sudo -l rm …`). Stated
 residuals: a pairing that takes another segment's record, when the segment's own record differs inside the matched
 words or when the walk reads a line no record stands for as a segment (a `<<\\EOF` heredoc body line): an
-over-refusal or a missed wrapped rm, never a lost one; and a wrapped command name written in quotes or with a
-backslash inside it (`sudo 'rm' …`, `sudo r\\m …`): the wrapper's pre-filter skips such a command (the bare form
-too), and when something else in the text passes it, JUDGED_AFTER does not see the name.
+over-refusal or a missed wrapped rm, never a lost one; a wrapped command name in quotes or with a backslash inside it
+(`sudo 'rm' …`, `sudo r\\m …`) when nothing else in the text passes the wrapper's pre-filter, which skips the command
+(the bare `'rm' …` too); and a name spelled through an expansion: ANSI-C or locale quoting (`sudo $'rm' …`, `sudo
+$"rm" …`) or a brace (`sudo r{m,} …`), the bare forms allowed too.
 
 CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
 per shell scope, candidate cwds, candidate OLDPWDs and the pushd stack (one
@@ -1515,7 +1517,48 @@ JUDGED_HEADS = ("rm", "git", "dhx-commit") + DIR_VERBS
 ZSH_ONLY = ("noglob", "nocorrect")
 # One of them after another word of the same simple command: only then may a record start past a segment's first
 # word with a command the walk judges (one C-speed scan of the text; no match, no pairing work).
-JUDGED_AFTER = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?\\?(?:rm|git|dhx-commit|cd|pushd|popd|dirs)(?=$|[\s;&|()<>])")
+_JUDGED_NAMES = ("rm", "git", "dhx-commit", "cd", "pushd", "popd", "dirs")
+# A judged name as bash reads it: bare, after or with backslashes between its letters (`\rm`, `r\m`), or quoted whole
+# (`'rm'`, `"rm"`).
+_JUDGED_NAME = ("(?:\\\\?(?:" + "|".join(r"\\?".join(re.escape(c) for c in n) for n in _JUDGED_NAMES) + ")"
+                + "|'(?:" + "|".join(map(re.escape, _JUDGED_NAMES)) + ")'"
+                + "|\"(?:" + "|".join(map(re.escape, _JUDGED_NAMES)) + ")\")")
+_JUDGED_AFTER_FAST = re.compile(r"[^\s;&|()<>](?:[ \t]|\\\n)+(?:[^\s;&|()<>]*/)?" + _JUDGED_NAME + r"(?=$|[\s;&|()<>])")
+# Any other spelling bash reads as a judged name: a word after another word of a simple command whose unquoted text
+# names one by its last path component (`'r'm`, `'/bin/rm'`, `"/my bin/"rm`, `r\<newline>m`). Words are read in one
+# left-to-right pass that always consumes a whole word (a quote with no partner, or a trailing backslash, is a
+# character of it), so the scan is linear in the text; a word holding such a lone quote (the end of a longer quoted
+# string, `"… git"`) is never a name. The loose test (the name's letters with quotes, backslashes or newlines between)
+# runs first, so most text never reaches the word scan.
+_JUDGED_LOOSE = re.compile("|".join("['\"\\\\\n]*".join(re.escape(c) for c in n) for n in _JUDGED_NAMES))
+_GATE_WORDS = re.compile(r"""(?:[^\s;&|()<>'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|['"\\])+""", re.S)
+_GATE_PAIRED = re.compile(r"""(?:[^'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*""", re.S)
+_GATE_GAP = re.compile(r"(?:[ \t]|\\\n)+")
+_UNQUOTE = re.compile(r"\\\n|\\(.)|['\"]", re.S)
+
+
+class _JudgedAfter:
+    """JUDGED_AFTER (header § WRAPPED COMMANDS): whether the text holds a judged name after another word of a simple
+    command, in any spelling bash reads as that name. A superset of the bare / backslashed / whole-quoted regex
+    (_JUDGED_AFTER_FAST), which is tried first."""
+
+    @staticmethod
+    def search(cmd):
+        m = _JUDGED_AFTER_FAST.search(cmd)
+        if m or not _JUDGED_LOOSE.search(cmd):
+            return m
+        prev = -1
+        for g in _GATE_WORDS.finditer(cmd):
+            after = prev >= 0 and _GATE_GAP.fullmatch(cmd, prev, g.start()) is not None
+            prev = g.end()
+            w = g.group(0)
+            if after and _GATE_PAIRED.fullmatch(w) and \
+                    os.path.basename(_UNQUOTE.sub(lambda u: u.group(1) or "", w)) in _JUDGED_NAMES:
+                return g
+        return None
+
+
+JUDGED_AFTER = _JudgedAfter()
 
 
 class Tops:

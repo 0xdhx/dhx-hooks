@@ -4676,6 +4676,29 @@ _run_in "$_D/shared" 'env -u A - git reset --hard'
 _assert_block "WW-G2: FIX env -u A - git reset --hard"
 _run_in "$_D/shared" 'env X=1 - git reset --hard'
 _assert_allow "WW-G3: PIN env X=1 - git reset --hard runs a command named - (GNU env)"
+# ENV - BEFORE A CD VERB (2026-11-25, audit D8): bash execs no cd behind `env -`, so git runs in the shared primary.
+_run_in "$_D/shared" 'env - cd /tmp; git add -A'
+_assert_block "WW-G4: RESTORE env - cd /tmp; git add -A (lost by aafcd175)"
+_run_in "$_D/shared" "env - cd /tmp; bash -c 'git add -A'"
+_assert_block "WW-G5: RESTORE env - cd /tmp; bash -c 'git add -A' (lost by aafcd175)"
+_run_in "$_D/shared" 'env - cd /tmp && git add -A'
+_assert_block "WW-G6: RESTORE env - cd /tmp && git add -A (lost by aafcd175)"
+_run_in "$_D/shared" "env - cd /tmp && bash -c 'git add -A'"
+_assert_block "WW-G7: RESTORE env - cd /tmp && bash -c 'git add -A' (lost by aafcd175)"
+_run_in "$_D/shared" 'env -- - cd /tmp; git add -A'
+_assert_block "WW-G8: RESTORE env -- - cd /tmp; git add -A (lost by aafcd175)"
+_run_in "$_D/shared" "env -- - cd /tmp; bash -c 'git add -A'"
+_assert_block "WW-G9: RESTORE env -- - cd /tmp; bash -c 'git add -A' (lost by aafcd175)"
+_run_in "$_D/shared" 'env - pushd /tmp; git add -A'
+_assert_block "WW-G10: RESTORE env - pushd /tmp; git add -A (lost by aafcd175)"
+_run_in "$_D/shared" "env - pushd /tmp; bash -c 'git add -A'"
+_assert_block "WW-G11: RESTORE env - pushd /tmp; bash -c 'git add -A' (lost by aafcd175)"
+_run_in "$_D/shared" "cd /tmp; env - cd $_D/shared; git add -A"
+_assert_block "WW-G12: PIN cd /tmp; env - cd <shared>; git add -A stays blocked (the -i reading's directory is joined; a stated over-refusal since aafcd175)"
+_run_in "$_D/shared" "env - eval 'cd /tmp'; git add -A"
+_assert_block "WW-G13: RESTORE env - eval 'cd /tmp'; git add -A (lost by aafcd175)"
+_run_in "$_D/shared" "env - trap 'cd /tmp' EXIT; git add -A"
+_assert_block "WW-G14: RESTORE env - trap 'cd /tmp' EXIT; git add -A (lost by aafcd175)"
 
 # PATHNAME EXPANSION OF A COMMAND NAME (brief 2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled, AC-1).
 # bash globs an unquoted command-name word against the filesystem before it runs it: `/usr/bin/g[i]t` is /usr/bin/git on
