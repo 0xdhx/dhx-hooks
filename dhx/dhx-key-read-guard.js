@@ -123,6 +123,15 @@
 // word holding an expansion stay checked. Residual: a shell function the command did not define (one
 // inherited from the environment) that reads the loop variable by name is not seen.
 //
+// QUOTE REMOVAL AT THE GATE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K19).
+// bash removes quotes before it opens a file, so an empty or partial quote inside a protected word hid it from
+// the raw-text gate and from nothing else: `cat ~/.a""ws/cre""dentials`, `cat ~/.a''ws/credentials` and
+// `cat ~/.s""sh/i""d_ed25519` read the file with exit 0 while the analyzer, which reads dequoted words, refuses
+// each. A command holding a quoting character is now also gated with every `'`, `"` and `\`, each `$` opening a
+// quote and each backslash-newline removed: a superset of the raw-text gate, so it only admits more calls.
+// Residuals (filed 2026-11-25 as docs/prompts/ items): a command substitution splitting the word (`.a$()ws`)
+// still skips the gate, which the analyzer would refuse, and a brace group building it (`.a{w,}s`) skips both.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -525,8 +534,17 @@ function secretPrefilter(s) {
   return _secretRe.test(s);
 }
 
-function bashPrefilter(command) {
+function bashPrefilterText(command) {
   return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);
+}
+// bash removes quotes before it opens a file, so the gate also reads the text with the quoting characters gone
+// (K19): a backslash-newline, a `$` opening a quote, and every `'`, `"` and `\` (`.a""ws`, `.s\sh`, `i$''d_`).
+// The raw text is tested first, so this only admits more calls to the analyzer.
+const GATE_QUOTING_RE = /\\\n|\$(?=['"])|['"\\]/g;
+function bashPrefilter(command) {
+  if (bashPrefilterText(command)) return true;
+  if (!/['"\\]/.test(command)) return false;
+  return bashPrefilterText(command.replace(GATE_QUOTING_RE, ''));
 }
 
 function secretGlobSelectsName(alt) {

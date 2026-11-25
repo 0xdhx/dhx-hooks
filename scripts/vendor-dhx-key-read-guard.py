@@ -42,6 +42,8 @@ K17 lets a pattern word reach the analyzer: a pattern gate in bashPrefilter, the
 directory set (`cd` / `pushd` steps) and pattern paths; `prefilterPasses` is exported for the corpus diff.
 K18 takes words no program opens off the read path: a `case` subject and pattern, a `for` / `select` list word
 whose variable only reaches tests and names printed to the conversation, a grep-family name filter's attached value.
+K19 runs bashPrefilter a second time on the command with its quoting characters removed (`'`, `"`, `\\`, a `$`
+opening a quote, a backslash-newline), so a protected word split by quote removal (`.a""ws`) reaches the analyzer.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -208,6 +210,15 @@ HEADER = f"""#!/usr/bin/env node
 // (a value holding `/` gets the ordinary check). A separate value word, an abbreviated option name and a
 // word holding an expansion stay checked. Residual: a shell function the command did not define (one
 // inherited from the environment) that reads the loop variable by name is not seen.
+//
+// QUOTE REMOVAL AT THE GATE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K19).
+// bash removes quotes before it opens a file, so an empty or partial quote inside a protected word hid it from
+// the raw-text gate and from nothing else: `cat ~/.a""ws/cre""dentials`, `cat ~/.a''ws/credentials` and
+// `cat ~/.s""sh/i""d_ed25519` read the file with exit 0 while the analyzer, which reads dequoted words, refuses
+// each. A command holding a quoting character is now also gated with every `'`, `"` and `\\`, each `$` opening a
+// quote and each backslash-newline removed: a superset of the raw-text gate, so it only admits more calls.
+// Residuals (filed 2026-11-25 as docs/prompts/ items): a command substitution splitting the word (`.a$()ws`)
+// still skips the gate, which the analyzer would refuse, and a brace group building it (`.a{{w,}}s`) skips both.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3150,6 +3161,22 @@ out = once(out, "      if (skip.has(i)) continue;\n",
            "        if (filterWordAsFile(operands[i])) return secretRead(operands[i].text);\n"
            "        continue;\n"
            "      }\n", 'K18-operand')
+# K19: QUOTE REMOVAL AT THE GATE (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-prefilter-skips-a-name-split-by-empty-quotes-prompt.md). The Bash gate
+# tested raw text, so a protected word split by quotes bash removes (`~/.a""ws/credentials`) was never parsed.
+# The gate now also tests the text with those quoting characters removed; the raw test still runs first.
+out = once(out, "function bashPrefilter(command) {\n"
+           "  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);\n}\n",
+           "function bashPrefilterText(command) {\n"
+           "  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command) || cwdGate(command) || patternGate(command);\n}\n"
+           "// bash removes quotes before it opens a file, so the gate also reads the text with the quoting characters gone\n"
+           "// (K19): a backslash-newline, a `$` opening a quote, and every `'`, `\"` and `\\` (`.a\"\"ws`, `.s\\sh`, `i$''d_`).\n"
+           "// The raw text is tested first, so this only admits more calls to the analyzer.\n"
+           "const GATE_QUOTING_RE = /\\\\\\n|\\$(?=['\"])|['\"\\\\]/g;\n"
+           "function bashPrefilter(command) {\n"
+           "  if (bashPrefilterText(command)) return true;\n"
+           "  if (!/['\"\\\\]/.test(command)) return false;\n"
+           "  return bashPrefilterText(command.replace(GATE_QUOTING_RE, ''));\n}\n", 'K19-gate')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)

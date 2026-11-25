@@ -375,6 +375,18 @@ expect('K18: a loop copying its variable before a read', sbash('for f in m*; do 
 expect('K18: a loop variable read after the loop', sbash('for f in m*; do echo "$f"; done; cat "$f"', path.join(repo, 'other')), 'block', S);
 expect('K18: grep --include with the value as its own word (bash may split it into files)', sbash('grep -rn x --include *.toml src'), 'block', S);
 expect('K18: grep <pat> --include=<glob> in the secret dir (POSIXLY_CORRECT reads the word as a file)', sbash('grep x --include=*.toml', secDir), 'block', S);
+// Quote removal at the gate (K19, prompt 2026-11-25-key-read-guard-prefilter-skips-a-name-split-by-empty-quotes):
+// bash removes quotes before it opens a file, so a protected word split by them must still reach the analyzer.
+const K = /matches a protected credential/;
+expect('K19: cat ~/.a""ws/cre""dentials (bash opens ~/.aws/credentials)', bash('cat ~/.a""ws/cre""dentials'), 'block', K);
+expect("K19: cat ~/.a''ws/credentials", bash("cat ~/.a''ws/credentials"), 'block', K);
+expect('K19: cat ~/.s""sh/i""d_ed25519', bash('cat ~/.s""sh/i""d_ed25519'), 'block', K);
+expect('K19: cat ~/.a\\ws/credentials (a backslash bash removes)', bash('cat ~/.a\\ws/credentials'), 'block', K);
+expect("K19: cat ~/.a$''ws/credentials (an empty dollar-quote)", bash("cat ~/.a$''ws/credentials"), 'block', K);
+expect('K19: cat ~/.a\\<newline>ws/credentials (a line continuation)', bash('cat ~/.a\\\nws/credentials'), 'block', K);
+expect('K19: cat openai_api_k""ey from repo/other (a configured secret name)', sbash('cat openai_api_k""ey', path.join(repo, 'other')), 'block', S);
+expect('K19: cat ~/.a""ws/config (not a protected file)', bash('cat ~/.a""ws/config'), 'allow');
+expect('K19: cat ~/.s""sh/i""d_ed25519.pub (a public key)', bash('cat ~/.s""sh/i""d_ed25519.pub'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -757,6 +769,11 @@ expectMutant('negative control: with every loop taken as opening nothing, a copi
 expectMutant('negative control: without the output test, a loop printing into xargs cat passes', mutant('no-output-test', [NO_OUTPUT_TEST]), sbash('for f in m*; do echo "$f"; done | xargs cat', path.join(repo, 'other')), 'allow');
 expectMutant('negative control: with the POSIX reading skipped, grep x --include=*.toml in the secret dir passes', mutant('posix-filter', [POSIX_FILTER_SKIPPED]), sbash('grep x --include=*.toml', secDir), 'allow');
 expectMutant('negative control: with a separate filter value taken as a filter, grep --include *.toml passes', mutant('separate-filter', [SEPARATE_FILTER_VALUE]), sbash('grep -rn x --include *.toml src'), 'allow');
+// K19 negative controls: the dequoted gate decides the quote cells, and its backslash arm the backslash cell.
+const NO_DEQUOTED_GATE = ["  return bashPrefilterText(command.replace(GATE_QUOTING_RE, ''));\n", '  return false;\n'];
+const QUOTES_ONLY_GATE = ["const GATE_QUOTING_RE = /\\\\\\n|\\$(?=['\"])|['\"\\\\]/g;", "const GATE_QUOTING_RE = /['\"]/g;"];
+expectMutant('negative control: without the dequoted gate, cat ~/.a""ws/cre""dentials passes', mutant('no-dequoted-gate', [NO_DEQUOTED_GATE]), bash('cat ~/.a""ws/cre""dentials'), 'allow');
+expectMutant('negative control: with only quotes removed at the gate, cat ~/.a\\ws/credentials passes', mutant('quotes-only-gate', [QUOTES_ONLY_GATE]), bash('cat ~/.a\\ws/credentials'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
