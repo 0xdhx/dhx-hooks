@@ -16,7 +16,8 @@
 #
 # What it checks, on each staged brief whose BASENAME is in none of the four
 # buckets (open, shipped/, superseded/, rejected/) in any parent — HEAD and, during a
-# merge, every MERGE_HEAD sha:
+# merge, every MERGE_HEAD sha, or at a one-step merge's pre-merge-commit (no MERGE_HEAD
+# yet) the GITHEAD_<oid> heads git exports:
 #   - frontmatter parses; `recurs_with` is present and is a list;
 #   - the body has a `## Recurrence` section outside any code fence; each of its
 #     paragraphs that opens with an R4 shape ("Shares the invariant", "No brief
@@ -73,12 +74,31 @@ done
 [ "${#candidates[@]}" -eq 0 ] && exit 0
 
 # Basenames already filed in any bucket in any parent: HEAD plus, during a merge,
-# every MERGE_HEAD sha. No HEAD (first commit) and no merge -> none.
+# every MERGE_HEAD sha (or, at pre-merge-commit, the block below). No HEAD (first
+# commit) and no merge -> none.
 parents=()
 git rev-parse -q --verify HEAD >/dev/null 2>&1 && parents+=(HEAD)
 merge_head="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)"
 if [ -n "$merge_head" ] && [ -f "$merge_head" ]; then
   while read -r sha _; do [ -n "$sha" ] && parents+=("$sha"); done < "$merge_head"
+fi
+
+# A one-step `git merge` (and the merge a `git pull` runs) calls pre-merge-commit BEFORE git writes
+# MERGE_HEAD (cross-repo gotchas § 101). There git exports GITHEAD_<oid> for each merged head and
+# overwrites an inherited variable of that name; 20-backlog-freshness.sh reads the same signal. Any
+# env var reaches every hook, so these are read ONLY when the dispatcher was invoked as
+# pre-merge-commit: HOOK_EVENT is assigned from its $0, never inherited, and a dispatcher run by its
+# own path reads pre-commit and fails closed. Not GIT_REFLOG_ACTION: git keeps an inherited value
+# there, so a caller's stale "merge <x>" hides the real head, and a pull names no revision in it
+# (measured, git 2.55). A name that does not resolve to a commit adds nothing; a MERGE_HEAD file,
+# when present, wins. Residual: a GITHEAD_<oid> exported into a real merge widens that merge locally.
+# (.planning/backlog/2026-11-24-recurrence-and-worth-leaves-refuse-a-one-step-merge-at-pre-merge-commit.md)
+pmc_event="${HOOK_EVENT:-}"
+if [ "$pmc_event" = pre-merge-commit ] && ! { [ -n "$merge_head" ] && [ -f "$merge_head" ]; }; then
+  for pmc_var in $(compgen -v GITHEAD_); do
+    [[ $pmc_var =~ ^GITHEAD_([0-9a-f]{40}|[0-9a-f]{64})$ ]] || continue
+    pmc_sha="$(git rev-parse --verify --quiet "${BASH_REMATCH[1]}^{commit}" 2>/dev/null)" && parents+=("$pmc_sha")
+  done
 fi
 declare -A at_head=()
 for parent in "${parents[@]}"; do
