@@ -184,9 +184,8 @@ HEADER = f"""#!/usr/bin/env node
 // first — the word resolved against every directory the command may be in (the payload cwd plus each
 // literal `cd` / `pushd` target, in order, never removed), a pattern matched component by component
 // against the secret dirs, their entries and the secret files, or a key glob under `.ssh` / `.aws` —
-// then the NAME test anywhere, only when the pattern's literal characters are at least
-// GLOB_LITERAL_SHARE of a protected name it selects (`*.toml` is not judged by name; `openai_api_ke?`
-// is). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (the open
+// then the NAME test anywhere: a pattern selecting a protected name is refused from any cwd, as a
+// literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: a `cd` whose target is a reference, `-` or a substitution adds nothing (the open
 // brief 2026-11-24-key-read-guard-misses-a-protected-path-reached-through-parameter-expansion); a
 // wrapper's directory option (`env -C`, `sudo -D`) is not a step; a cd inside a subshell is kept
 // for the rest of the command (a false deny, never a miss); CDPATH is not read.
@@ -2688,29 +2687,18 @@ out = once(out, "    let containerSkip = null;\n"
 # `cd docker/secrets` `cat openai_api_ke?`, `cat openai_api_[j-l]ey` and `cat *` read the secrets. Fix shape
 # C (orchestrator answer under the operator's /dhx:goodnight grant gn-94c7d0b3716b, weight model, on the
 # executor's recommendation): a pattern gate, the `globBare` token gate, the directory set and pattern paths,
-# the key class included, and GLOB_LITERAL_SHARE for the name test anywhere.
+# the key class included. Close round 1 refuted C's literal-share rule against criterion 2 (`cat *.toml` beside a
+# copy of a protected name exited 0); the operator's standing retry repaired it with the criteria unchanged: every
+# pattern word selecting a protected name is judged by the name test from any cwd.
 PATTERNS = r"""// ---------------------------------------------------------------------------
 // Pattern words and the directory set (dhx, 2026-11-24 — see header; vendor transform K17)
 // ---------------------------------------------------------------------------
-
-// GLOB_LITERAL_SHARE — DESIGN CONSTANT, re-tunable: chosen 2026-11-24 under the operator's /dhx:goodnight
-// grant gn-94c7d0b3716b (weight model; hooks docs/decisions.md row of that date). A word that reaches the
-// name tests only because bash expands it is judged by NAME anywhere only when its literal characters are at
-// least this share of a protected name it selects; below it only the directory tests judge it. Set on a
-// seeded sample of 19,862 real Bash calls: judging every such pattern by name gave 7 new denials, all false
-// (`~/.clodex/*.toml`, `.*`, `r*`, `*hub*` …), a gate passing any `*` `?` `[` gave 8, this share 0.
-const GLOB_LITERAL_SHARE = 0.5;
 
 // Directories the command may be in: the payload cwd, then each literal `cd` / `pushd` target (stepDirs),
 // in order and never removed (a subshell's cd stays: a false deny, never a miss). Reset per Bash call.
 const MAX_CD_DIRS = 32;
 let cdDirs = null;
 function dirsNow() { return cdDirs || [hookCwd]; }
-
-// A pattern's literal characters: a bracket expression and `*` / `?` count none, an escaped character one.
-function globLiterals(alt) {
-  return alt.replace(/\\[\s\S]/g, 'x').replace(/\[!?\]?[^\]]*\]/g, '').replace(/[*?]/g, '').length;
-}
 
 // A lower bound on the characters a pattern consumes, in one linear pass: every character outside the span
 // from its first `[` to its last `]` that is not a `*` (an escape counts its escaped character only), and
@@ -2741,23 +2729,20 @@ function longestProtectedName() {
   return _longestName;
 }
 
-// The name test anywhere for a pattern word with no protected word in it (GLOB_LITERAL_SHARE).
-function mostlyLiteralSecret(alt) {
+// The name test anywhere for a pattern word with no protected word in it: the pattern selects a protected
+// name (a bare `*` / `?` run is left to the directory tests, as secretGlobSelectsName leaves it).
+function patternSelectsSecretName(alt) {
   if (alt === '' || /^[*?]+$/.test(alt) || patternAtomsAtLeast(alt) > longestProtectedName()) return false;
   let re;
   try { re = globAltToRegex(alt, false); } catch { return true; }
-  const lit = globLiterals(alt);
-  for (const n of secretInventory().names) {
-    if ((re.test(n) || re.test(n.toLowerCase())) && lit >= GLOB_LITERAL_SHARE * n.length) return true;
-  }
+  for (const n of secretInventory().names) if (re.test(n) || re.test(n.toLowerCase())) return true;
   return false;
 }
-function mostlyLiteralKey(alt) {
+function patternSelectsKeyName(alt) {
   if (alt === '' || /^[*?]+$/.test(alt) || patternAtomsAtLeast(alt) > longestProtectedName()) return false;
   let res;
   try { res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))]; } catch { return true; }
-  const lit = globLiterals(alt);
-  return keyProbes().some((p) => res.some((re) => re.test(p)) && lit >= GLOB_LITERAL_SHARE * p.length);
+  return keyProbes().some((p) => res.some((re) => re.test(p)));
 }
 
 // Path components of a pattern against a protected path's: literal ones equal, pattern ones matched.
@@ -2799,8 +2784,7 @@ function dirsSelectSecret(f) {
 }
 
 // A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
-// dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere when the
-// pattern is mostly literal. Fragments split as namesKey splits them, the part after a `:` too.
+// dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere. Fragments split as namesKey splits them, the part after a `:` too.
 function patternNamesProtected(tok) {
   for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
     if (whole === '') continue;
@@ -2818,8 +2802,8 @@ function patternNamesProtected(tok) {
       const base = normalizeWindowsBasename(lastSegment(f));
       if (!/[*?[]/.test(base)) continue;
       const alts = expandBraces(base) || [base];
-      if (alts.some(mostlyLiteralSecret)) { secretHit = true; return true; }
-      if (alts.some(mostlyLiteralKey)) { secretHit = false; return true; }
+      if (alts.some(patternSelectsSecretName)) { secretHit = true; return true; }
+      if (alts.some(patternSelectsKeyName)) { secretHit = false; return true; }
     }
   }
   return false;
