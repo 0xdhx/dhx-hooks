@@ -358,6 +358,23 @@ expect('prefilter: cat o*y outside a secret dir (selects openai_api_key)', sbash
 expect('prefilter: cat .* outside a secret dir (selects .karakeep-api-key)', sbash('cat .*', path.join(repo, 'other')), 'block', S);
 expect('prefilter: cat *hub* outside .ssh (selects id_ed25519_github)', bash('cat *hub*'), 'block', /protected credential/);
 expect('prefilter: cat *.md outside a secret dir (selects no protected name)', sbash('cat *.md', path.join(repo, 'other')), 'allow');
+// Words no program opens (K18, brief 2026-11-25-key-read-guard-reads-case-patterns-for-lists-and-filter-values-as-files):
+// a case subject and pattern, a loop list word whose variable only reaches tests and printing to the conversation,
+// and a grep name filter's attached value. Each ALLOW cell exits 2 on 446c6069 and on 89ad9c14.
+expect('K18: a case pattern selecting a protected name', sbash('case "$X" in *[!a-z0-9._-]*) false;; esac'), 'allow');
+expect('K18: a case pattern that is a protected name', sbash('case "$X" in openai_api_key) true;; esac'), 'allow');
+expect('K18: a loop over m* printing each name', sbash('for f in m*; do echo "$f"; done'), 'allow');
+expect('K18: a loop over the secret dir testing each file', sbash('for f in docker/secrets/*; do [ -s "$f" ] || echo "empty $f"; done'), 'allow');
+expect('K18: grep --include=<pattern> selecting a protected name', sbash('grep -rn x --include=*.toml* src'), 'allow');
+expect('K18: grep --exclude=<pattern> selecting a protected name', sbash('grep -rn x --exclude=*.toml src'), 'allow');
+expect('K18: a loop over the secret dir reading each file', sbash('for f in docker/secrets/*; do cat "$f"; done'), 'block', S);
+expect('K18: grep over a pattern file operand selecting a protected name', sbash('grep -rn x openai_api_ke?'), 'block', S);
+expect('K18: a case arm body still reads', sbash('case x in a)cat docker/secrets/openai_api_key;; esac'), 'block', S);
+expect('K18: a loop printing names into a reader (| xargs cat)', sbash('for f in m*; do echo "$f"; done | xargs cat', path.join(repo, 'other')), 'block', S);
+expect('K18: a loop copying its variable before a read', sbash('for f in m*; do g=$f; cat "$g"; done', path.join(repo, 'other')), 'block', S);
+expect('K18: a loop variable read after the loop', sbash('for f in m*; do echo "$f"; done; cat "$f"', path.join(repo, 'other')), 'block', S);
+expect('K18: grep --include with the value as its own word (bash may split it into files)', sbash('grep -rn x --include *.toml src'), 'block', S);
+expect('K18: grep <pat> --include=<glob> in the secret dir (POSIXLY_CORRECT reads the word as a file)', sbash('grep x --include=*.toml', secDir), 'block', S);
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -731,6 +748,15 @@ expectMutant('negative control: without the name test anywhere, cat *.toml outsi
 expectMutant('negative control: without the bracket-aware split, cat secrets/openai_api_k[e=]y passes', mutant('no-bracket-split', [NO_BRACKET_SPLIT]), sbash('cat secrets/openai_api_k[e=]y', path.join(repo, 'other')), 'allow');
 expectMutant('negative control: without the gate\'s bracket-aware split, cat openai_api_k[e=]y from repo/other is never parsed', mutant('no-gate-bracket-split', [NO_GATE_BRACKET_SPLIT]), sbash('cat openai_api_k[e=]y', path.join(repo, 'other')), 'allow');
 expectMutant('negative control: without the pattern gate, cat openai_api_ke? from repo/other is never parsed', mutant('no-gate', [NO_PATTERN_GATE]), sbash('cat openai_api_ke?', path.join(repo, 'other')), 'allow');
+// K18 negative controls: the use analysis, the output test and the POSIX reading each decide their cell.
+const LOOP_ALWAYS_QUIET = ['        if (loopQuiet === undefined) loopQuiet = loopVarOpensNothing(clause.name, tokens, s, depth);\n', '        loopQuiet = true;\n'];
+const NO_OUTPUT_TEST = ['    if (LOOP_PRINTS.has(cmd.base) && quiet && ', '    if (LOOP_PRINTS.has(cmd.base) && '];
+const POSIX_FILTER_SKIPPED = ['    else if (posix.pos.has(i)) roles.asFile.add(i);\n', '    else if (posix.pos.has(i)) roles.skip.add(i);\n'];
+const SEPARATE_FILTER_VALUE = ['if (GREP_FILTERS.has(o.name) && o.val && o.val.at === o.at) at.add(o.at);', 'if (GREP_FILTERS.has(o.name) && o.val) at.add(o.val.at);'];
+expectMutant('negative control: with every loop taken as opening nothing, a copied loop variable read passes', mutant('loop-quiet', [LOOP_ALWAYS_QUIET]), sbash('for f in m*; do g=$f; cat "$g"; done', path.join(repo, 'other')), 'allow');
+expectMutant('negative control: without the output test, a loop printing into xargs cat passes', mutant('no-output-test', [NO_OUTPUT_TEST]), sbash('for f in m*; do echo "$f"; done | xargs cat', path.join(repo, 'other')), 'allow');
+expectMutant('negative control: with the POSIX reading skipped, grep x --include=*.toml in the secret dir passes', mutant('posix-filter', [POSIX_FILTER_SKIPPED]), sbash('grep x --include=*.toml', secDir), 'allow');
+expectMutant('negative control: with a separate filter value taken as a filter, grep --include *.toml passes', mutant('separate-filter', [SEPARATE_FILTER_VALUE]), sbash('grep -rn x --include *.toml src'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
