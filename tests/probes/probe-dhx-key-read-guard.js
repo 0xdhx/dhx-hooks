@@ -577,6 +577,37 @@ expect('K26: cd "$REPO/<secret dir>" && ls', sbash('cd "$REPO/docker/secrets" &&
 expect('K26: d="$(echo docker/other)"; cd "$d" && cat *', sbash('d="$(echo docker/other)"; cd "$d" && cat *'), 'allow');
 expect('K26: d=$(echo docker/other); cd "$d/secrets" && cat * (a shown assignment takes no tail step)', sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'allow');
 expect('K26: d=docker/other; cd "$d/secrets" && cat * (a filled value takes no tail step)', sbash('d=docker/other; cd "$d/secrets" && cat *'), 'allow');
+// A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
+// secret-path-a-substitution-prints; operator rulings: the pattern check, a variable assigned from the substitution).
+// Every BLOCK cell exits 0 on 4e71590b's build: producedKeyName read a substitution only when the key-class text was in
+// it, judged its operands as literal text, and nothing read a variable assigned from one as an operand.
+expect('K27: cat $(echo <secret>)', sbash('cat $(echo docker/secrets/openai_api_key)'), 'block', S);
+expect('K27: cat "$(echo <secret>)"', sbash('cat "$(echo docker/secrets/openai_api_key)"'), 'block', S);
+expect('K27: cat $(ls <secret>)', sbash('cat $(ls docker/secrets/openai_api_key)'), 'block', S);
+expect('K27: cat "$(realpath <secret>)"', sbash('cat "$(realpath docker/secrets/openai_api_key)"'), 'block', S);
+expect('K27: cat $(printf %s <secret>)', sbash('cat $(printf %s docker/secrets/openai_api_key)'), 'block', S);
+expect('K27: cat $(echo <secret_files entry>)', sbash('cat $(echo docker/.karakeep-api-key)'), 'block', S);
+expect('K27: cat `echo <secret>`', sbash('cat `echo docker/secrets/openai_api_key`'), 'block', S);
+expect("K27: cat $(echo docker/secrets/open''ai_api_key) (the substitution's gate reads it dequoted)", sbash("cat $(echo docker/secrets/open''ai_api_key)"), 'block', S);
+expect('K27: cat $(ls docker/secret?/openai_api_ke?) (a pattern operand)', sbash('cat $(ls docker/secret?/openai_api_ke?)'), 'block', S);
+expect('K27: cat $(echo docker/secret?/o*y) (a pattern operand, as cat docker/secret?/o*y)', sbash('cat $(echo docker/secret?/o*y)'), 'block', S);
+expect('K27: cat "$(ls docker/secret?/m*)"', sbash('cat "$(ls docker/secret?/m*)"'), 'block', S);
+expect('K27: d=$(echo <secret>); cat "$d" (a variable assigned from the substitution)', sbash('d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'block', S);
+expect('K27: d=$(echo <secret>); cat $d', sbash('d=$(echo docker/secrets/openai_api_key); cat $d'), 'block', S);
+expect('K27: d="$(ls docker/secret?/openai_api_ke?)"; cat "$d"', sbash('d="$(ls docker/secret?/openai_api_ke?)"; cat "$d"'), 'block', S);
+expect('K27: export d=$(echo <secret>); cat "$d"', sbash('export d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'block', S);
+expect('K27: d=`echo <secret>`; cat ${d}', sbash('d=`echo docker/secrets/openai_api_key`; cat ${d}'), 'block', S);
+expect('K27: cat $(echo <secret dir>)/* (a printed secret dir, as a printed .ssh)', sbash('cat $(echo docker/secrets)/*'), 'block', S);
+expect('K27: d=$(echo <secret dir>); cat $d/*', sbash('d=$(echo docker/secrets); cat $d/*'), 'block', S);
+expect('K27: d=$(echo ~/.ssh/id_rsa); cat "$d" (key class)', bash('d=$(echo ~/.ssh/id_rsa); cat "$d"'), 'block', K);
+expect('K27: d=$(ls ~/.ssh/id_e?25519); cat "$d" (key class)', bash('d=$(ls ~/.ssh/id_e?25519); cat "$d"'), 'block', K);
+expect('K27: cat $(echo docker/other/README.md)', sbash('cat $(echo docker/other/README.md)'), 'allow');
+expect('K27: ls $(echo <secret>) (a listing reads nothing)', sbash('ls $(echo docker/secrets/openai_api_key)'), 'allow');
+expect('K27: chmod 600 $(echo <secret>)', sbash('chmod 600 $(echo docker/secrets/openai_api_key)'), 'allow');
+expect('K27: cat $(ls docker/othe?/READM?.md) (a pattern selecting no protected name)', sbash('cat $(ls docker/othe?/READM?.md)'), 'allow');
+expect('K27: d=$(echo <secret>); ls "$d"', sbash('d=$(echo docker/secrets/openai_api_key); ls "$d"'), 'allow');
+expect('K27: d=$(echo docker/other/README.md); cat "$d"', sbash('d=$(echo docker/other/README.md); cat "$d"'), 'allow');
+expect('K27: d=$(git rev-parse --show-toplevel); cat "$d/README.md" (an unknown producer)', sbash('d=$(git rev-parse --show-toplevel); cat "$d/README.md"'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -1052,6 +1083,17 @@ expectMutant('negative control: without the tail rule on a substitution head, cd
 expectMutant('negative control: without the assignment reading, d="$(echo <secret dir>)"; cd "$d" && cat * passes', mutant('no-assigns', [NO_ASSIGNS]), sbash('d="$(echo docker/secrets)"; cd "$d" && cat *'), 'allow');
 expectMutant('negative control: without the filled test, d=docker/other; cd "$d/secrets" && cat * is refused', mutant('no-filled-shows', [NO_FILLED_SHOWS]), sbash('d=docker/other; cd "$d/secrets" && cat *'), 'block', S);
 expectMutant('negative control: without the assignment test, d=$(echo docker/other); cd "$d/secrets" && cat * is refused', mutant('no-assigned-shows', [NO_ASSIGNED_SHOWS]), sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'block', S);
+
+// K27 negative controls: the substitution's gate, the pattern flag and the assignment reading each decide a cell.
+const KEY_ONLY_SUB_GATE = ['    if (!bashPrefilter(sub)) continue;\n', '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
+const NO_PRODUCED_PATTERN = ["namesKey(w.text, whole === true && w.globBare === true)) return w.text;", "namesKey(w.text)) return w.text;"];
+const NO_ASSIGNED_OPERAND = ['      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n', ''];
+expectMutant('negative control: with the key-class gate on the substitution, cat $(echo <secret>) passes', mutant('key-only-sub-gate', [KEY_ONLY_SUB_GATE]), sbash('cat $(echo docker/secrets/openai_api_key)'), 'allow');
+expectMutant('negative control: without the pattern flag, cat $(echo docker/secret?/o*y) passes', mutant('no-produced-pattern', [NO_PRODUCED_PATTERN]), sbash('cat $(echo docker/secret?/o*y)'), 'allow');
+// (a literal rest after the substitution keeps the operand literal text: the K23 ALLOW cell holds only through `whole`)
+const PATTERN_BESIDE_REST = ['namesKey(w.text, whole === true && w.globBare === true)) return w.text;', 'namesKey(w.text, w.globBare === true)) return w.text;'];
+expectMutant('negative control: judging a pattern beside a literal rest, cat "$(ls -d ~/.a?s)"/config is refused', mutant('pattern-beside-rest', [PATTERN_BESIDE_REST]), bash('cat "$(ls -d ~/.a?s)"/config'), 'block', K);
+expectMutant('negative control: without the assignment reading, d=$(echo <secret>); cat "$d" passes', mutant('no-assigned-operand', [NO_ASSIGNED_OPERAND]), sbash('d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

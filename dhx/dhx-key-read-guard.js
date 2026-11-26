@@ -229,6 +229,20 @@
 // followed by a relative cd (`cd "$REPO" && cd docker/secrets`, judged from the payload cwd only); a head reference
 // after the first component (`cd "$PWD/$d"`) is read by its tail only.
 //
+// A CONFIGURED SECRET PATH A SUBSTITUTION PRINTS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
+// transform K27). A read operand built by a name-producing substitution (producedKeyName) was read only when the key-
+// class text was in the substitution, and its producer's operands as literal text, so `cat $(echo
+// docker/secrets/openai_api_key)`, `cat "$(realpath …)"`, `cat $(ls docker/secret?/openai_api_ke?)` and
+// `d=$(echo docker/secrets/openai_api_key); cat "$d"` read a configured secret with exit 0. Two operator rulings
+// (2026-11-25). A substitution the call's own gate admits (bashPrefilter on its text: key and secret words, the
+// pattern and cwd halves, the dequoted text) is read, and when the substitution's output is the whole operand a
+// producer operand bash pathname-expands is judged as a pattern, as the operand loop judges a written one (beside a
+// literal rest, `"$(ls -d ~/.a?s)"/config`, the operand is still judged as literal text). A read operand whose head is `$NAME` / `${NAME}`, NAME assigned
+// from a substitution in a text this call scans (K26's assignment reader), is read as that assignment's word followed
+// by the operand's rest, for both classes. Not read (stated): a producer operand bash does not pathname-expand that
+// the unquoted substitution's own output expansion does (`cat $(echo 'docker/secret?/o*y')`), a `find -name`
+// pattern, and an input-redirect target built by a substitution.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -1129,6 +1143,27 @@ function substitutionAssignmentTargets(w, reading) {
   const out = [];
   for (const v of vals) out.push(...heldDirTargets({ text: v.text + rest, subs: v.subs, subPos: v.subPos, globBare: w.globBare === true || v.globBare }, reading));
   return out;
+}
+// A READ OPERAND HELD IN A VARIABLE ASSIGNED FROM A SUBSTITUTION (K27, operator ruling 2026-11-25). An operand
+// whose head is `$NAME` / `${NAME}` with a literal rest, NAME assigned from a substitution in a text this call scanned
+// (noteSubstitutionAssignments), is read as that assignment's word followed by the rest, as the operand loop reads a
+// word holding a substitution: its literal text, the names its producer prints, a substitution-built credentials
+// file. The name it names, or null.
+function assignedProducedName(w, reading) {
+  const m = HEAD_REF_RE.exec(w.text);
+  if (m === null || _assignFor !== bashCommandText) return null;
+  const rest = w.text.slice(m[0].length);
+  const vals = _assigns.get(m[1] || m[2]);
+  if (!vals || rest.includes('$')) return null;
+  for (const v of vals) {
+    const word = { text: v.text + rest, subs: v.subs, subPos: v.subPos, globBare: w.globBare === true || v.globBare };
+    if (namesKey(normalizeOperand(word.text), word.globBare)) return word.text;
+    const produced = producedKeyName(word.subs, reading, word.text === '');
+    if (produced) return produced;
+    const built = subBuiltCredentials(word);
+    if (built !== null) return built;
+  }
+  return null;
 }
 // Whether the shared extractor fills this written target (a cd / pushd it fills whose target is written so).
 function filledShows(w) {
@@ -2744,12 +2779,15 @@ function secretRead(text) {
 // scan exempts it; here, in the reading command's own context, its operands are the file
 // names about to be read. A non-reading or key-using outer command (`chmod`, `ssh-add`)
 // never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes. The
-// substitution is read under the reading that found it.
+// substitution is read under the reading that found it. K27: a substitution the call's own gate admits is read
+// (configured secrets and patterns too, not only the key class), and when its output is the whole operand
+// (`whole`: no literal text beside the substitutions) a bare pattern operand is judged as a pattern, as the operand
+// loop judges a written one.
 const NAME_PRODUCERS = new Set(['ls', 'find', 'echo', 'printf', 'realpath', 'readlink', 'basename', 'dirname']);
-function producedKeyName(subs, reading) {
+function producedKeyName(subs, reading, whole) {
   if (!Array.isArray(subs)) return null;
   for (const sub of subs) {
-    if (!KEY_PREFILTER_RE.test(sub)) continue;
+    if (!bashPrefilter(sub)) continue;
     const words = [];
     for (const t of tokenizeCharged(sub, reading).tokens) {
       if (t.kind === 'sep') break;
@@ -2758,7 +2796,7 @@ function producedKeyName(subs, reading) {
     const cmd = resolveCommand(words);
     if (!cmd || !NAME_PRODUCERS.has(cmd.base)) continue;
     for (const w of cmd.operands) {
-      if (!w.text.startsWith('-') && namesKey(w.text)) return w.text;
+      if (!w.text.startsWith('-') && namesKey(w.text, whole === true && w.globBare === true)) return w.text;
     }
   }
   return null;
@@ -3162,8 +3200,10 @@ function scanCommand(command, depth, reading) {
       }
       const w = operands[i];
       if (namesKey(normalizeOperand(w.text), w.globBare === true)) return secretRead(w.text);
-      const produced = producedKeyName(w.subs, reading);
+      const produced = producedKeyName(w.subs, reading, w.text === '');
       if (produced) return secretRead(produced);
+      const held = assignedProducedName(w, reading);
+      if (held !== null) return secretRead(held);
       const built = subBuiltCredentials(w);
       if (built !== null) return secretRead(built);
     }

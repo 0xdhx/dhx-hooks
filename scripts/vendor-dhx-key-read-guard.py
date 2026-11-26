@@ -57,6 +57,9 @@ K25 rebuilds a filled word bash may pathname-expand (the extractor's `globs`) wi
 judges every filled input-redirect target as a pattern.
 K26 steps a directory target whose head no rule shows to every secret dir and .ssh / .aws its literal tail can end, and
 reads a `NAME=` assignment built from a substitution for a `$NAME` target.
+K27 reads a name-producing substitution the call's gate admits for configured secrets and patterns too (not only the
+key class), judges a bare pattern operand of its producer as a pattern when the output is the whole operand, and
+reads a `$NAME` read operand through a `NAME=` assignment built from a substitution.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -329,6 +332,20 @@ HEADER = f"""#!/usr/bin/env node
 // tail naming a PARENT of a secret dir (`cd "$REPO/docker" && cat secrets/*`); an unknown target with no tail
 // followed by a relative cd (`cd "$REPO" && cd docker/secrets`, judged from the payload cwd only); a head reference
 // after the first component (`cd "$PWD/$d"`) is read by its tail only.
+//
+// A CONFIGURED SECRET PATH A SUBSTITUTION PRINTS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
+// transform K27). A read operand built by a name-producing substitution (producedKeyName) was read only when the key-
+// class text was in the substitution, and its producer's operands as literal text, so `cat $(echo
+// docker/secrets/openai_api_key)`, `cat "$(realpath …)"`, `cat $(ls docker/secret?/openai_api_ke?)` and
+// `d=$(echo docker/secrets/openai_api_key); cat "$d"` read a configured secret with exit 0. Two operator rulings
+// (2026-11-25). A substitution the call's own gate admits (bashPrefilter on its text: key and secret words, the
+// pattern and cwd halves, the dequoted text) is read, and when the substitution's output is the whole operand a
+// producer operand bash pathname-expands is judged as a pattern, as the operand loop judges a written one (beside a
+// literal rest, `"$(ls -d ~/.a?s)"/config`, the operand is still judged as literal text). A read operand whose head is `$NAME` / `${{NAME}}`, NAME assigned
+// from a substitution in a text this call scans (K26's assignment reader), is read as that assignment's word followed
+// by the operand's rest, for both classes. Not read (stated): a producer operand bash does not pathname-expand that
+// the unquoted substitution's own output expansion does (`cat $(echo 'docker/secret?/o*y')`), a `find -name`
+// pattern, and an input-redirect target built by a substitution.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -4180,6 +4197,58 @@ out = once(out, "    if (typeof pos !== 'number' || pos < at || pos > t.length) 
 out = once(out, "function scanCommand(command, depth, reading) {\n  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n",
            "function scanCommand(command, depth, reading) {\n  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n"
            "  noteSubstitutionAssignments(tokens);\n", 'K26-note')
+
+# K27: A CONFIGURED SECRET PATH A SUBSTITUTION PRINTS (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-reads-no-secret-path-a-substitution-prints-prompt.md, operator rulings: the
+# pattern check, and a variable assigned from the substitution read as an operand). producedKeyName read a
+# substitution only when the key-class text (KEY_PREFILTER_RE) was in it and judged its operands as literal text, so
+# `cat $(echo docker/secrets/openai_api_key)`, `cat $(ls docker/secret?/openai_api_ke?)` and
+# `d=$(echo docker/secrets/openai_api_key); cat "$d"` read a configured secret with exit 0. The substitution is now
+# admitted by the call's own gate (bashPrefilter: the key and secret words, the pattern and cwd halves, dequoted), its
+# producer's operands are judged as the operand loop judges a written word (a bare pattern as a pattern), and an
+# operand whose head is `$NAME` assigned from a substitution is read through that assignment (K26's reader).
+ASSIGNEDFNS = r"""// A READ OPERAND HELD IN A VARIABLE ASSIGNED FROM A SUBSTITUTION (K27, operator ruling 2026-11-25). An operand
+// whose head is `$NAME` / `${NAME}` with a literal rest, NAME assigned from a substitution in a text this call scanned
+// (noteSubstitutionAssignments), is read as that assignment's word followed by the rest, as the operand loop reads a
+// word holding a substitution: its literal text, the names its producer prints, a substitution-built credentials
+// file. The name it names, or null.
+function assignedProducedName(w, reading) {
+  const m = HEAD_REF_RE.exec(w.text);
+  if (m === null || _assignFor !== bashCommandText) return null;
+  const rest = w.text.slice(m[0].length);
+  const vals = _assigns.get(m[1] || m[2]);
+  if (!vals || rest.includes('$')) return null;
+  for (const v of vals) {
+    const word = { text: v.text + rest, subs: v.subs, subPos: v.subPos, globBare: w.globBare === true || v.globBare };
+    if (namesKey(normalizeOperand(word.text), word.globBare)) return word.text;
+    const produced = producedKeyName(word.subs, reading, word.text === '');
+    if (produced) return produced;
+    const built = subBuiltCredentials(word);
+    if (built !== null) return built;
+  }
+  return null;
+}
+"""
+out = once(out, "// Whether the shared extractor fills this written target (a cd / pushd it fills whose target is written so).\n",
+           ASSIGNEDFNS + "// Whether the shared extractor fills this written target (a cd / pushd it fills whose target is written so).\n",
+           'K27-fns')
+out = once(out, "// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes. The\n"
+                "// substitution is read under the reading that found it.\n",
+           "// never reaches this check, so `ssh-add $(ls ~/.ssh/id_* | grep -v pub)` still passes. The\n"
+           "// substitution is read under the reading that found it. K27: a substitution the call's own gate admits is read\n"
+           "// (configured secrets and patterns too, not only the key class), and when its output is the whole operand\n"
+           "// (`whole`: no literal text beside the substitutions) a bare pattern operand is judged as a pattern, as the operand\n"
+           "// loop judges a written one.\n", 'K27-produced-comment')
+out = once(out, "    if (!KEY_PREFILTER_RE.test(sub)) continue;\n", "    if (!bashPrefilter(sub)) continue;\n", 'K27-sub-gate')
+out = once(out, "function producedKeyName(subs, reading) {\n", "function producedKeyName(subs, reading, whole) {\n", 'K27-produced-sig')
+out = once(out, "      if (!w.text.startsWith('-') && namesKey(w.text)) return w.text;\n",
+           "      if (!w.text.startsWith('-') && namesKey(w.text, whole === true && w.globBare === true)) return w.text;\n",
+           'K27-produced-pattern')
+out = once(out, "      const produced = producedKeyName(w.subs, reading);\n      if (produced) return secretRead(produced);\n"
+                "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n",
+           "      const produced = producedKeyName(w.subs, reading, w.text === '');\n      if (produced) return secretRead(produced);\n"
+           "      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n"
+           "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n", 'K27-operand')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
