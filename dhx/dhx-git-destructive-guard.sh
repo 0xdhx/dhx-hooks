@@ -381,6 +381,24 @@
 # popd target that is not a directory is taken as reached (filed:
 # 2026-11-09-git-guard-failed-cd-target-taken-as-reached).
 #
+# STATE WORDS (2026-11-25, brief 2026-11-24-git-guard-cd-model-reads-tilde-plus-minus-and-user-forms-as-relative-paths).
+# Bash fills a leading `~+` (PWD), `~-` (OLDPWD) and `~name` (that user's home) before cd / pushd / git -C see the
+# word, and `$PWD` / `$OLDPWD` from the same state. The cd model read the first three as relative directories named
+# that way and the last two as unknown, so `cd <P>; cd /tmp; cd ~- && git add -A`, `cd ~user/<P> && git add -A` and
+# `cd <P>; cd /tmp; git -C "$OLDPWD" add -A` were judged outside the shared primary bash adds in. Now a cd / pushd
+# target in one of those forms (_sv_kind, _cd_land_sw) and every such word of a judged command (the main loop, one
+# run_segment per reading) is filled from the scope's state, a `/…` rest kept (a `$PWD` form only with a literal
+# rest): `~+` / `$PWD` = each candidate directory; `~-` / `$OLDPWD` = each previous-directory candidate (every such
+# word of one command takes the same one); where OLDPWD may be unset (a Bash call starts with it unset; a child
+# scope) `~-` also stays as written and `$OLDPWD` is empty (a cd: `$HOME` unquoted, staying put quoted; `git -C ''`
+# stays); `~name` = its /etc/passwd home (as the deny check's userHome reads it), an unknown name stays literal.
+# The extractor's words carry no quoting record, so the raw text decides (_raw_ctx): a prefix written only quoted or
+# escaped (`"~-"`, `'~+'`, `\~-`, `~-"/x"`) stays literal, as bash leaves it; one written both ways is read both
+# ways. Stated residuals: the extractor fills a variable assigned `$PWD` / `~-` / `~+` as that text, while bash
+# fills it when the assignment runs, so such a value is read as before (unknown, or a literal word) once any cd /
+# pushd / popd record has been read (CD_SEEN); `~N` / `~+N` / `~-N` (directory-stack entries) are read as before;
+# `--git-dir=~-` stays literal, as bash leaves it.
+#
 # CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i), "Resolve, else
 # unjudged"). A cd / pushd target that is ONE command substitution whose body is exactly
 # `git [globals] rev-parse <--show-toplevel | --git-dir | --git-common-dir |
@@ -3565,6 +3583,155 @@ _cd_land() {
   esac
 }
 
+# STATE WORDS (header). A word bash fills from the shell's directory state or a user's home: `~+` / `~-` / `~name`
+# (with a `/…` rest) and, completed at run time, `$PWD` / `${PWD}` / `$OLDPWD` / `${OLDPWD}` with a literal rest.
+# _sv_kind <word> <unknown 0|1> — 0 when the word is one, setting SW_KIND (plus | minus | user | pwd | oldpwd),
+# SW_REST, SW_HOME (user) and SW_LIT (1: the raw text also writes the prefix quoted, so the word as written stays a
+# reading); 1 otherwise, the word read as before. The extractor fills a variable's value as text (`R=$PWD; … "$R"`
+# reaches here as `$PWD`), while bash fills `$PWD` / `~-` in an assignment when the assignment runs: so when the raw
+# text writes the prefix in an assignment value (after `=` / `:`) and a cd / pushd / popd record has been read
+# (CD_SEEN), the directory then is not known here and the word is read as before (a stated residual).
+SW_RE='^\$(\{PWD\}|PWD|\{OLDPWD\}|OLDPWD)(/[^$`]*)?$'
+SV_UNSET=$'\x1foldpwd-unset'
+SV_NONE=$'\x1fno-prev'
+SW_KIND="" SW_REST="" SW_HOME="" SW_LIT=0 SV_VAL="" SV_STATE=""
+SW_PREVS=()
+sw=0
+CD_SEEN=0
+declare -A TL_CACHE=() PASSWD_HOMES=()
+PASSWD_READ=0
+_sv_kind() {
+  local w="$1" pfx name
+  SW_KIND="" SW_REST="" SW_HOME="" SW_LIT=0
+  if [[ "$2" == 1 ]]; then
+    [[ "$w" =~ $SW_RE ]] || return 1
+    case "${BASH_REMATCH[1]}" in *OLD*) SW_KIND=oldpwd ;; *) SW_KIND=pwd ;; esac
+    SW_REST="${BASH_REMATCH[2]}"
+    # Both spellings of the name, so a word the extractor spells the other way is still read.
+    name="${BASH_REMATCH[1]#\{}"; name="${name%\}}"
+    _raw_ctx "\$$name" 0; local d1=$RC_DIRECT s1=$RC_ASSIGN
+    _raw_ctx "\${$name}" 0
+    (( RC_ASSIGN == 0 && s1 == 0 || CD_SEEN == 0 )) || return 1
+    (( RC_DIRECT == 1 || RC_ASSIGN == 1 || d1 == 1 || s1 == 1 ))
+    return
+  fi
+  [[ "$w" == '~'?* ]] || return 1
+  pfx="${w%%/*}"
+  SW_REST="${w:${#pfx}}"
+  case "$pfx" in
+    '~+') SW_KIND=plus ;;
+    '~-') SW_KIND=minus ;;
+    *)
+      # A login name: what /etc/passwd lists (as the deny check's userHome reads it); an unknown one stays literal,
+      # as bash leaves it. `~N` / `~+N` / `~-N` (the directory stack) are not read here.
+      name="${pfx#\~}"
+      [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9._-]*$ ]] || return 1
+      if (( PASSWD_READ == 0 )); then
+        PASSWD_READ=1
+        local n h
+        if [[ -r /etc/passwd ]]; then
+          while IFS=: read -r n _ _ _ _ h _; do [[ -n "$n" ]] && PASSWD_HOMES[$n]="$h"; done </etc/passwd
+        fi
+      fi
+      [[ -n "${PASSWD_HOMES[$name]:-}" ]] || return 1
+      SW_KIND=user SW_HOME="${PASSWD_HOMES[$name]}" ;;
+  esac
+  _raw_ctx "$pfx" 1
+  (( RC_ASSIGN == 0 || CD_SEEN == 0 )) || return 1
+  (( RC_DIRECT == 1 || RC_ASSIGN == 1 )) || return 1
+  SW_LIT=$RC_QUOTED
+  return 0
+}
+# _raw_ctx <token> <tilde 0|1> — where the raw command text writes <token>: RC_DIRECT (where bash expands it in a
+# word), RC_ASSIGN (in an assignment value: right after `=` or `:`, or `="` for a `$` token) and RC_QUOTED (a tilde
+# token with a quote or backslash right before or right after it: `"~-"`, `\~-`, `''~-`, `~-"/x"` and `~-""` stay
+# literal to bash). A `$` token after a backslash or a single quote is not an expansion, and `$PWDX` names another
+# variable. A `~{` anywhere counts as direct for a tilde token (a brace list may form it). Past 64 occurrences the
+# token is taken as both direct and assigned. Cached per token.
+RC_DIRECT=0 RC_ASSIGN=0 RC_QUOTED=0
+_raw_ctx() {
+  local p="$1" tl="$2" rest="$CMD" pre c a v k=0 d=0 s=0 q=0 key="$2$1"
+  if [[ -n "${TL_CACHE[$key]+x}" ]]; then
+    v="${TL_CACHE[$key]}"; RC_DIRECT=${v:0:1} RC_ASSIGN=${v:1:1} RC_QUOTED=${v:2:1}
+    return 0
+  fi
+  [[ $tl -eq 1 && "$CMD" == *'~{'* ]] && d=1
+  while [[ "$rest" == *"$p"* ]]; do
+    if (( ++k > 64 )); then d=1 s=1; break; fi
+    pre="${rest%%"$p"*}"; rest="${rest#*"$p"}"
+    c="${pre: -1}"; a="${rest:0:1}"
+    if [[ $tl -eq 1 ]]; then
+      if [[ "$c" == [\"\'\\] || "$a" == [\"\'\\] ]]; then q=1
+      elif [[ "$c" == [=:] ]]; then s=1
+      else d=1
+      fi
+    else
+      [[ "$a" == [A-Za-z0-9_] && "$p" != *'}' ]] && continue
+      [[ "$c" == [\'\\] ]] && continue
+      [[ "$c" == \" ]] && c="${pre: -2:1}"
+      if [[ "$c" == [=:] ]]; then s=1; else d=1; fi
+    fi
+  done
+  TL_CACHE[$key]="$d$s$q"
+  RC_DIRECT=$d RC_ASSIGN=$s RC_QUOTED=$q
+}
+# _sv_val <cur> <prev> — the value of the word _sv_kind read, with the shell in <cur> and OLDPWD <prev> (an entry of
+# SW_PREVS: a directory, SV_UNSET or SV_NONE). SV_STATE: path (SV_VAL), unknown (SV_VAL the unknown entry), keep (the
+# word as written: `~-` with OLDPWD unset) or empty (`$OLDPWD` unset, no rest: the empty word).
+_sv_val() {
+  local cur="$1" p="$2" d
+  case "$SW_KIND" in
+    user) SV_VAL="$SW_HOME$SW_REST"; SV_STATE=path; return 0 ;;
+    plus|pwd) d="$cur" ;;
+    *)
+      if [[ "$p" == "$SV_UNSET" ]]; then
+        if [[ "$SW_KIND" == minus ]]; then SV_STATE=keep
+        elif [[ -n "$SW_REST" ]]; then SV_STATE=path SV_VAL="$SW_REST"
+        else SV_STATE=empty SV_VAL=""
+        fi
+        return 0
+      fi
+      d="$p" ;;
+  esac
+  if [[ "$d" == "$UNKNOWN_DIR"* ]]; then SV_STATE=unknown SV_VAL="$d"; return 0; fi
+  SV_VAL="${d:-$HOOK_CWD}$SW_REST" SV_STATE=path
+}
+# _sw_prevs <scope> <alt> — SW_PREVS: the OLDPWD readings a `~-` / `$OLDPWD` word takes in the scope (from the state
+# before the record's first form for an alternative form), SV_UNSET among them when OLDPWD may be unset. A Claude
+# Code Bash call starts with OLDPWD unset (K24's measurement, 2026-11-25).
+_sw_prevs() {
+  local sc="$1" pl="" hp
+  SW_PREVS=()
+  if [[ "$2" == 1 && -n "${STK_B_HASPREV[$sc]+x}" ]]; then
+    hp="${STK_B_HASPREV[$sc]}"; pl="${STK_B_PREV[$sc]}"
+  elif prev_cwds_var "$sc"; then
+    pl="$PREV_OUT"; hp=1
+    unset_var "$sc" && hp=2
+  else hp=0
+  fi
+  if [[ "$hp" != 0 ]]; then _rs_items "$pl"; SW_PREVS=("${RS_ITEMS[@]}"); fi
+  [[ "$hp" != 1 ]] && SW_PREVS+=("$SV_UNSET")
+  return 0
+}
+# _cd_land_sw <b> — where a cd to the state word `target` lands from base <b>, appended to the caller's `out`:
+# each OLDPWD reading for `~-` / `$OLDPWD` (an unset `$OLDPWD` alone: unquoted, a bare cd to $HOME; quoted, `cd ''`,
+# which stays), and the word as written too when its prefix is also written quoted.
+_cd_land_sw() {
+  local b="$1" p
+  local -a ps=("$SV_NONE")
+  [[ "$SW_KIND" == minus || "$SW_KIND" == oldpwd ]] && ps=("${SW_PREVS[@]}")
+  for p in "${ps[@]}"; do
+    _sv_val "$b" "$p"
+    case "$SV_STATE" in
+      path) _cd_land "$b" "$SV_VAL" "$cdP" ;;
+      unknown) if [[ -z "$SW_REST" ]]; then out+="$SV_VAL$RS"; else out+="$UNKNOWN_DIR$RS"; fi ;;
+      keep) _cd_land "$b" "$target" "$cdP" ;;
+      empty) out+="$HOME$RS$b$RS" ;;
+    esac
+  done
+  (( SW_LIT == 0 )) || _cd_land "$b" "$target" "$cdP"
+}
+
 # DIRECTORY STACK (header). STACKS[<scope>]: the stack below the scope's directory, top first, each level an
 # RS-ended candidate list ended by GS ("" = empty, as at the start of every Bash call; a scope without an entry
 # inherits its nearest ancestor's). NOSTACK in a level: on some path the stack ends above it, and a popd reaching
@@ -4000,7 +4167,9 @@ _stk_alt_targets() {
     [[ "${STK_B_HASPREV[$sc]}" != 1 ]] && out+="${STK_B_CWD[$sc]}"
   else
     _rs_items "${STK_B_CWD[$sc]}"
-    for b in "${RS_ITEMS[@]}"; do _cd_land "$b" "$target" "$cdP"; done
+    for b in "${RS_ITEMS[@]}"; do
+      if [[ $sw -eq 1 ]]; then _cd_land_sw "$b"; else _cd_land "$b" "$target" "$cdP"; fi
+    done
   fi
   ALT_OUT="$out"
 }
@@ -4014,6 +4183,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
     SEG_UNKNOWN=""
     SEG_RP=""
     SEG_HINT=""
+    sw=0
     # `,#<base64>` closes the `@` list (CD TARGET COMPLETED AT RUN TIME): cut it first; the PATH
     # HINTS payload `,%<base64>` sits just before it.
     if [[ "$sc" == *#* ]]; then SEG_RP="${sc#*#}"; sc="${sc%%#*}"; sc="${sc%,}"; fi
@@ -4106,6 +4276,13 @@ if [[ $EXTRACTED -eq 1 ]]; then
       # candidate becomes UNKNOWN_DIR — never the empty-target `$HOME` branch.
       tunk=0
       [[ "${seg[0]}" != "popd" && $ci -lt $n && -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$ci,"* ]] && tunk=1
+      # STATE WORDS: `~+`, `~-`, `~name`, `$PWD`, `$OLDPWD` (and a rest) land where bash's directory state or the
+      # user's home puts them (_cd_land_sw), never as a relative word or UNKNOWN_DIR.
+      if [[ "${seg[0]}" != "popd" && $ci -lt $n ]] && _sv_kind "$target" "$tunk"; then
+        sw=1 tunk=0
+        _sw_prevs "$sc" "$alt"
+      fi
+      CD_SEEN=1
       rp=0
       if [[ $tunk -eq 1 && -n "$SEG_RP" ]] && _rp_decode "$ci"; then rp=1; fi
       # PATH HINTS: an unknown target whose directory the extractor names stays UNKNOWN_DIR for
@@ -4129,7 +4306,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
           _stk_apply "$sc" "$alt"
           continue
         fi
-        target="$(_expand_home "$target")"
+        [[ $sw -eq 1 ]] || target="$(_expand_home "$target")"
       fi
       if [[ $alt -eq 0 ]]; then
         CD_BASE[$sc]="$(scope_cwds "$sc")"
@@ -4144,6 +4321,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
       if _dir_reads_add "$nb"; then continue; fi
       for b in "${bases[@]}"; do
         [[ "$b" == $'\n' ]] && continue
+        if [[ $sw -eq 1 ]]; then _cd_land_sw "$b"; continue; fi
         if [[ $tunk -eq 1 && $rp -eq 0 ]]; then
           if [[ $hinted -eq 1 ]]; then
             for hp in "${HINT_PATHS[@]}"; do
@@ -4190,7 +4368,25 @@ if [[ $EXTRACTED -eq 1 ]]; then
     # (`--grep=hooksPath`).
     DR_W=1
     [[ $CMD_ENV_HOOKSPATH -eq 1 || "${seg[*],,}" == *hookspath* ]] && DR_W=8
-    _dir_reads_add "${#cwds[@]}" "$DR_W" || :
+    # STATE WORDS: each `~+` / `~-` / `~name` / `$PWD` / `$OLDPWD` word is judged as bash fills it, once per OLDPWD
+    # reading (SW_P; every `~-` / `$OLDPWD` word of one command takes the same one) per directory, and as written too
+    # when its prefix is also written quoted (sw_lit).
+    swi=() SWK=() SWR=() SWH=() sw_lit=0 sw_old=0
+    if [[ "${seg[*]}" == *[~P]* ]]; then
+      for ((k = 0; k < n; k++)); do
+        u=0; [[ "$SEG_UNKNOWN" == *",$k,"* ]] && u=1
+        [[ "${seg[$k]}" == '~'* || ( $u -eq 1 && "${seg[$k]}" == '$'* ) ]] || continue
+        _sv_kind "${seg[$k]}" "$u" || continue
+        swi+=("$k"); SWK[$k]="$SW_KIND"; SWR[$k]="$SW_REST"; SWH[$k]="$SW_HOME"
+        (( SW_LIT == 0 )) || sw_lit=1
+        [[ "$SW_KIND" == minus || "$SW_KIND" == oldpwd ]] && sw_old=1
+      done
+    fi
+    SW_P=("$SV_NONE")
+    if [[ ${#swi[@]} -gt 0 && $sw_old -eq 1 ]]; then _sw_prevs "$sc" 0; SW_P=("${SW_PREVS[@]}"); fi
+    nvar=1
+    [[ ${#swi[@]} -gt 0 ]] && nvar=$(( ${#SW_P[@]} + sw_lit ))
+    _dir_reads_add $(( ${#cwds[@]} * nvar )) "$DR_W" || :
     if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
       SEGMENT="${seg[*]}" HEAD_KIND="" HEAD_WORD=""
       BLOCK_REASON="a command that may run git, after shell code whose directories it cannot follow (more than 64 possible directories, more than 32 readings of directory-stack commands, more than 16 join records, each a stretch bash may skip or a set of alternative readings such as an eval's joined back, reads of commands in possible directories past the first beyond the guard's budget, or a directory-stack command meeting the control character 0x1A in its words or directories) — run the cd and the command as separate calls"
@@ -4198,7 +4394,22 @@ if [[ $EXTRACTED -eq 1 ]]; then
     fi
     for RUNNING_CWD in "${cwds[@]}"; do
       [[ "$RUNNING_CWD" == $'\n' ]] && continue
-      run_segment "${seg[@]}"
+      if [[ ${#swi[@]} -eq 0 ]]; then run_segment "${seg[@]}"; continue; fi
+      su0="$SEG_UNKNOWN"
+      for p in "${SW_P[@]}"; do
+        segv=("${seg[@]}"); su="$su0"
+        for k in "${swi[@]}"; do
+          SW_KIND="${SWK[$k]}" SW_REST="${SWR[$k]}" SW_HOME="${SWH[$k]}"
+          _sv_val "$RUNNING_CWD" "$p"
+          case "$SV_STATE" in
+            path|empty) segv[$k]="$SV_VAL"; su="${su//,$k,/,}" ;;
+          esac
+        done
+        SEG_UNKNOWN="$su"
+        run_segment "${segv[@]}"
+      done
+      SEG_UNKNOWN="$su0"
+      (( sw_lit == 0 )) || run_segment "${seg[@]}"
     done
   done
 else

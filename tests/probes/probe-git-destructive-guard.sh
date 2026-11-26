@@ -4787,6 +4787,88 @@ _assert_allow "FD-G15: FIX a default's reading does not push a later word past t
 _run "$CWD" 'for X in --dry-run v02 v03 v04 v05 v06 v07 v08 v09; do git push origin ${F:-"--force"} "$X"; done'
 _assert_block "FD-G16: PIN negative control: the reading itself survives the cut (bash: git push origin --force --dry-run, …)"
 
+# ── STATE WORDS (brief 2026-11-24-git-guard-cd-model-reads-tilde-plus-minus-and-user-forms-as-relative-paths) ──
+# `~+`, `~-`, `~name` and `$PWD` / `$OLDPWD` are filled from the shell's directory state or the user's passwd home, as
+# bash fills them (shell oracle, reports/2026-11-25-git-guard-state-words-evidence/gt2.out: the primary as /usr; a
+# Bash call starts with OLDPWD unset). FIX: bash runs the git command in the primary and the pre-change guard allows
+# it (rc 0): ST1–ST16. ALLOW: the negative controls — a quoted or escaped prefix and an unknown user stay literal, an
+# unset OLDPWD leaves `~-` literal and `$OLDPWD` empty, and each word names where bash is.
+_P="$_D/shared"
+mkdir -p "$_P/stsub"
+# A passwd user whose home is a searchable directory with no symlink in its path, and the `../` run that climbs from
+# it to /, so `~name/../..<P>` names the primary wherever the fixture is.
+_st_u="" _st_up=""
+while IFS=: read -r _st_n _ _ _ _ _st_h _; do
+  [[ "$_st_n" =~ ^[A-Za-z_][A-Za-z0-9._-]*$ && "$_st_h" == /* && -d "$_st_h" && -x "$_st_h" ]] || continue
+  [[ "$(cd "$_st_h" 2>/dev/null && pwd -P)" == "${_st_h%/}" || "$_st_h" == / ]] || continue
+  _st_u=$_st_n; _st_x="${_st_h%/}"
+  while [[ -n "$_st_x" ]]; do _st_up+="/.."; _st_x="${_st_x%/*}"; done
+  break
+done </etc/passwd
+if [[ -z "$_st_u" ]]; then
+  echo "FAIL ST fixture: no passwd user with a searchable, symlink-free home"; FAILED=$((FAILED + 1))
+fi
+_st_R="~$_st_u$_st_up$_P"
+_run_in "$_D/norepo" "cd $_st_R && git add -A"
+_assert_block "ST1: FIX cd ~user/<path to the primary> && git add -A"
+_run_in "$_D/norepo" "git -C $_st_R add -A"
+_assert_block "ST2: FIX git -C ~user/<path to the primary> add -A"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd ~- && git add -A"
+_assert_block "ST3: FIX cd ~- returns to the primary (OLDPWD)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; git -C ~- add -A"
+_assert_block "ST4: FIX git -C ~- names the primary"
+_run_in "$_D/norepo" "cd $_P; cd ~+ && git add -A"
+_assert_block "ST5: FIX cd ~+ stays in the primary (PWD)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; git -C \"\$OLDPWD\" add -A"
+_assert_block "ST6: FIX git -C \"\$OLDPWD\" names the primary"
+_run_in "$_D/norepo" "cd $_P; cd \"\$PWD\" && git add -A"
+_assert_block "ST7: FIX cd \"\$PWD\" stays in the primary"
+_run_in "$_D/norepo" "cd $_P && git -C \"\${PWD}\" add -A"
+_assert_block "ST8: FIX git -C \"\${PWD}\" names the primary"
+_run_in "$_D/norepo" "cd $_P/stsub; cd /tmp; cd ~-/.. && git add -A"
+_assert_block "ST9: FIX cd ~-/<rest> resolves the rest from OLDPWD"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; pushd ~- && git add -A"
+_assert_block "ST10: FIX pushd ~- goes to OLDPWD"
+_run_in "$_D/norepo" "cd $_P; bash -c 'cd /tmp; cd ~- && git add -A'"
+_assert_block "ST11: FIX a bash -c child's own OLDPWD"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; bash -c 'cd ~- && git add -A'"
+_assert_block "ST12: FIX a bash -c child inherits OLDPWD (bash exports it)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; echo \"~-\"; cd ~- && git add -A"
+_assert_block "ST13: FIX an unquoted ~- beside a quoted one still expands"
+_run_in "$_P" 'git -C "$OLDPWD" add -A'
+_assert_block "ST14: FIX git -C \"\$OLDPWD\" with OLDPWD unset is git -C '' (git stays in the primary)"
+_run_in "$_P" 'cd "$OLDPWD" && git add -A'
+_assert_block "ST15: FIX cd \"\$OLDPWD\" with OLDPWD unset is cd '' (bash stays in the primary)"
+_run_in "$_P" 'X=$PWD; git -C "$X" add -A'
+_assert_block "ST16: FIX a value holding \$PWD with no cd before its use (bash fills it at the assignment)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd \"~-\" && git add -A"
+_assert_allow "ST17: ALLOW a double-quoted ~- stays literal (bash: cd fails)"
+_run_in "$_D/norepo" "cd $_P; cd '~+' && git add -A"
+_assert_allow "ST18: ALLOW a single-quoted ~+ stays literal (bash: cd fails)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd \\~- && git add -A"
+_assert_allow "ST19: ALLOW an escaped ~- stays literal"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd ~-\"/stsub\" && git add -A"
+_assert_allow "ST20: ALLOW ~- with a quoted rest stays literal (bash: a quoted character in the tilde prefix)"
+_run_in_home "$_P" "$_D/norepo" "cd ~nosuchuser && git add -A"
+_assert_allow "ST21: ALLOW an unknown user stays literal, never HOME (HOME the primary; bash: cd fails)"
+_run_in "$_P" "cd ~- && git add -A"
+_assert_allow "ST22: ALLOW ~- with OLDPWD unset stays literal (bash: cd fails)"
+_run_in "$_D/norepo" "cd /tmp; cd ~- && git add -A"
+_assert_allow "ST23: ALLOW cd ~- returns to the non-repo start"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd ~+ && git add -A"
+_assert_allow "ST24: ALLOW ~+ is where the shell is (/tmp)"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; cd /; cd ~- && git add -A"
+_assert_allow "ST25: ALLOW ~- is the last directory left (/tmp), not an earlier one"
+_run_in "$_D/norepo" 'git -C "$OLDPWD" add -A'
+_assert_allow "ST26: ALLOW git -C \"\$OLDPWD\" with OLDPWD unset stays in the non-repo start"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; git -C \"\$PWD\" add -A"
+_assert_allow "ST27: ALLOW \$PWD is where the shell is (/tmp)"
+_run_in "$_D/norepo" "X=\$PWD; cd $_P; git -C \"\$X\" add -A"
+_assert_allow "ST28: ALLOW a value holding \$PWD keeps the directory of its assignment (the non-repo start), not the one at its use"
+_run_in "$_D/norepo" "X=~+; cd $_P; git -C \$X add -A"
+_assert_allow "ST29: ALLOW the same for X=~+"
+unset _st_u _st_up _st_n _st_h _st_x _st_R
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"
