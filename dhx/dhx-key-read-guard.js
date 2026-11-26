@@ -2785,9 +2785,10 @@ function chargeSeparators(n) {
 // segment and the substitution a produced name comes from (producedKeyName) —
 // charge separators only: their cost is per segment, a tokenize alone is cheap
 // per character, and they read text the scan has already charged.
-function tokenizeCharged(str, reading, chargeCharacters = false) {
+// K29: `cond` asks the tokenizer to keep each `[[ … ]]` test one segment — only for text a shell with `[[` runs.
+function tokenizeCharged(str, reading, chargeCharacters = false, cond = false) {
   if (chargeCharacters) chargeScan(str.length);
-  const result = tokenizeReading(str, reading);
+  const result = tokenizeReading(str, reading, cond ? { cond: true } : undefined);
   let separators = 0;
   for (const t of result.tokens) if (t.kind === 'sep') separators++;
   chargeSeparators(separators);
@@ -3089,7 +3090,8 @@ function scanContainerSegment(base, operands) {
 // shell ('bash' | 'zsh' | 'dash') whose reading it is; an ANSI-C reading
 // (bash's, zsh's) uses that shell's `$'…'` values.
 function scanCommand(command, depth, reading) {
-  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);
+  // K29: the top-level command is Claude Code's shell's (bash or zsh: `[[` is a test there); a body may be sh's.
+  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true, depth === 0);
   noteSubstitutionAssignments(tokens);
 
   for (const sub of nested) {

@@ -580,6 +580,38 @@ expect('K26: cd "$REPO/<secret dir>" && ls', sbash('cd "$REPO/docker/secrets" &&
 expect('K26: d="$(echo docker/other)"; cd "$d" && cat *', sbash('d="$(echo docker/other)"; cd "$d" && cat *'), 'allow');
 expect('K26: d=$(echo docker/other); cd "$d/secrets" && cat * (a shown assignment takes no tail step)', sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'allow');
 expect('K26: d=docker/other; cd "$d/secrets" && cat * (a filled value takes no tail step)', sbash('d=docker/other; cd "$d/secrets" && cat *'), 'allow');
+// A `[[ … ]]` test is one segment (K29, prompt 2026-11-25-key-read-guard-tokenizer-splits-a-double-bracket-test-at-an-
+// inner-operator). `echo id_;` lets the call past the gate. Each ALLOW cell marked `red before` exits 2 on 3230db3c's
+// build and on 018de0b5's (HEAD's before K29): the tokenizer ended a segment at the test's `&&`, `||` or `(`, so `"$c"`
+// became a command whose pattern operand `*"a b"*` was judged as a file. The prompt's `(` cell as written exits 0 on both
+// (its operand after the split is `*x*`, which selects no protected name); it stays as a regression cell, and the `(`
+// cell after it carries the red. Each BLOCK cell is a boundary of the test the tokenizer must not stretch over a command
+// bash runs: no `[[` in command position, a quoted or escaped `[[`, a case pattern `[[)`, a `]]` written against the
+// next operator, a substitution inside the test, a command after the test, and a body POSIX sh runs (the guard asks
+// the tokenizer to keep a test whole for its top-level command only).
+expect('K29: echo id_; [[ "$c" == *x* && "$c" != *"a b"* ]] (the prompt\'s && cell; red before)', bash('echo id_; [[ "$c" == *x* && "$c" != *"a b"* ]]'), 'allow');
+expect('K29: echo id_; [[ ( "$c" == *x* ) ]] (the prompt\'s ( cell as written; allowed before too)', bash('echo id_; [[ ( "$c" == *x* ) ]]'), 'allow');
+expect('K29: echo id_; [[ ( "$c" == *"a b"* ) ]] (red before)', bash('echo id_; [[ ( "$c" == *"a b"* ) ]]'), 'allow');
+expect('K29: echo id_; [[ "$c" == *x* || "$c" == *"a b"* ]] (red before)', bash('echo id_; [[ "$c" == *x* || "$c" == *"a b"* ]]'), 'allow');
+expect('K29: echo id_; [[ -n "$c" && ( "$c" == *x* || "$c" == *"a b"* ) ]] (red before)', bash('echo id_; [[ -n "$c" && ( "$c" == *x* || "$c" == *"a b"* ) ]]'), 'allow');
+expect('K29: echo id_; [[ "$c" == *"a b"* ]] (unsplit: allowed before K29 too)', bash('echo id_; [[ "$c" == *"a b"* ]]'), 'allow');
+// `$((` beside a quote runs the bash, zsh and dash readings (readsEachWay): the top-level command is Claude Code's
+// shell's under each of them, so the dash reading keeps the test whole too (the K19 ledger's loop calls; red before).
+expect('K29: echo id_; [[ "$c" == *x* && "$c" != *"a b"* ]] && n=$((n+1)) (every reading)', bash('echo id_; [[ "$c" == *x* && "$c" != *"a b"* ]] && n=$((n+1))'), 'allow');
+expect('K29: [[ -f x ]] && cat ~/.ssh/id_rsa (the prompt\'s control)', bash('[[ -f x ]] && cat ~/.ssh/id_rsa'), 'block', K);
+expect('K29: [[ $(cat ~/.ssh/id_rsa) ]] (the prompt\'s control)', bash('[[ $(cat ~/.ssh/id_rsa) ]]'), 'block', K);
+expect('K29: [[ -n x && $(cat ~/.ssh/id_rsa) ]] (a substitution inside the joined test)', bash('[[ -n x && $(cat ~/.ssh/id_rsa) ]]'), 'block', K);
+expect('K29: [[ -n x ]]&& cat ~/.ssh/id_rsa (a ]] against the operator ends the test)', bash('[[ -n x ]]&& cat ~/.ssh/id_rsa'), 'block', K);
+expect('K29: ( [[ a && b ]] ) || cat ~/.ssh/id_rsa', bash('( [[ a && b ]] ) || cat ~/.ssh/id_rsa'), 'block', K);
+expect('K29: echo [[ a && cat ~/.ssh/id_rsa ]] (a [[ operand is no test)', bash('echo [[ a && cat ~/.ssh/id_rsa ]]'), 'block', K);
+expect('K29: x=1 [[ a && cat ~/.ssh/id_rsa ]] (after an assignment bash runs a command [[)', bash('x=1 [[ a && cat ~/.ssh/id_rsa ]]'), 'block', K);
+expect('K29: \\[[ a && cat ~/.ssh/id_rsa ]] (an escaped [[ is a command name)', bash('\\[[ a && cat ~/.ssh/id_rsa ]]'), 'block', K);
+expect('K29: case x in <newline> [[) cat ~/.ssh/id_rsa;; esac (a case pattern [[)', bash('case x in\n[[) cat ~/.ssh/id_rsa;; esac'), 'block', K);
+expect('K29: case x in <newline> [[ ) cat ~/.ssh/id_rsa;; esac (a ) right after the [[ is no test)', bash('case x in\n[[ ) cat ~/.ssh/id_rsa;; esac'), 'block', K);
+// A body another shell runs is read split: POSIX sh (dash) has no `[[`, runs `[[ a` (not found) and then the `cat`.
+expect("K29: echo '[[ a || cat ~/.ssh/id_rsa ]]' | sh (a piped sh body)", bash("echo '[[ a || cat ~/.ssh/id_rsa ]]' | sh"), 'block', K);
+expect("K29: sh <<'EOF' [[ a || cat ~/.ssh/id_rsa ]] EOF (a heredoc sh body)", bash("sh <<'EOF'\n[[ a || cat ~/.ssh/id_rsa ]]\nEOF"), 'block', K);
+expect("K29: sh -c '[[ a || cat ~/.ssh/id_rsa ]]'", bash("sh -c '[[ a || cat ~/.ssh/id_rsa ]]'"), 'block', K);
 // An unknown head in the directory set (K28, prompt 2026-11-25-key-read-guard-judges-a-relative-path-after-an-unknown-
 // cd-from-the-payload-cwd-only; operator ruling: the unknown-cwd marker). cwd = repo/other, as the prompt measured. Every
 // BLOCK cell exits 0 on a0a79bec's build (HEAD's before K28): K26 took no step for a target with no tail, or a tail

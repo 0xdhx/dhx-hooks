@@ -7,8 +7,9 @@
 // 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
 // `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` / `globQuoted` glob flags, its `frags`
-// quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end
-// and the nested `${…}` end of the plain reading).
+// quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end,
+// the nested `${…}` end of the plain reading, and, opted into with `cond`, one segment per `[[ … ]]`
+// test: its `&&`, `||`, `(` and `)` are words of the test, not separators).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan, through the internal entry points at the
@@ -1010,7 +1011,14 @@ function collectSubstitutions(body, nested, reading) {
   }
 }
 
+// K29: the reserved words a `[[` may follow and still open a test (bash: a reserved word is recognised
+// only in command position, and these keep it; `time -p` too).
+const COND_LEADS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', 'time', 'coproc']);
+
 // Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.
+// opts.cond (K29, opt-in): inside a `[[ … ]]` test, `&&`, `||`, `(` and `)` are word tokens of the
+// test's segment, not separators; a test ends at its `]]` word, or early at a separator. Ask for it only
+// for text a shell with `[[` runs (bash, zsh, ksh): POSIX sh has none, and runs `[[ a || cat f ]]`'s `cat`.
 // opts.spans (2026-10-13, the worktree Bash guard's text-rule allowlist): each word token also
 // carries `start` / `end`, the indexes of its first character and of the character after its
 // last in `str`, quotes included. Only that guard's top-level tokenization asks for it.
@@ -1048,6 +1056,14 @@ function tokenize(str, reading, opts = {}) {
   let heredocs = [];
   let expectTag = null;
   let unreadable = null;
+  // K29 (opts.cond, opt-in): `cmdPos` — no word or redirect yet in this segment but leading reserved words
+  // (`timeLead`: the last was `time`, so `-p` keeps it); `cond` — inside a `[[ … ]]` test; `condFresh` —
+  // nothing after its `[[` yet.
+  const condReading = opts.cond === true;
+  let cmdPos = true;
+  let timeLead = false;
+  let cond = false;
+  let condFresh = false;
 
   const flush = () => {
     if (!hasWord) return;
@@ -1066,6 +1082,7 @@ function tokenize(str, reading, opts = {}) {
       if (braceBare) { tok.braceBare = true; if (braceQuoted) tok.braceQuoted = true; if (braceEsc) tok.braceEsc = true; }
       if (globBare) tok.globBare = true;
       if (globQuoted) tok.globQuoted = true;
+      condNote();
       tokens.push(tok);
     }
     buf = '';
@@ -1090,6 +1107,35 @@ function tokenize(str, reading, opts = {}) {
     flush();
     tokens.push({ kind: 'sep', text, quoted: 'none', seg });
     seg++;
+    cond = false;
+    condFresh = false;
+    cmdPos = true;
+    timeLead = false;
+  };
+  // K29: a word about to be pushed opens or closes a test, or ends command position.
+  const condNote = () => {
+    const plain = quoted === 'none' && !frags && wordSubs.length === 0;
+    if (cond) {
+      condFresh = false;
+      if (plain && buf === ']]') cond = false;
+    } else if (cmdPos) {
+      if (plain && buf === '[[' && condReading) { cond = true; condFresh = true; cmdPos = false; }
+      else if (plain && (COND_LEADS.has(buf) || (timeLead && buf === '-p'))) timeLead = buf === 'time';
+      else cmdPos = false;
+    }
+  };
+  // K29: inside a test, the `n` characters at `i` (`&&`, `||`, `(`, `)`) are a word of it. The word before
+  // them is flushed first, so a `]]` written against them (`]]&&`) ends the test and they separate again.
+  const condOp = (n) => {
+    if (!cond) return false;
+    flush();
+    if (!cond || (condFresh && str[i] === ')')) return false;
+    buf = str.slice(i, i + n);
+    hasWord = true;
+    wstart = i;
+    wend = i + n;
+    flush();
+    return true;
   };
   const op = (text, read, dup) => {
     tokens.push({ kind: 'op', text, quoted: 'none', seg, read, dup });
@@ -1306,6 +1352,8 @@ function tokenize(str, reading, opts = {}) {
       // (`sh <(echo 'cat .env')`) can reconstruct it; the bare nested recursion
       // above only sees `echo …`, whose operands are not read.
       tokens.push({ kind: 'word', text: str.slice(i, e + 1), quoted: 'none', seg, procsub: inner });
+      cmdPos = false;
+      condFresh = false;
       i = e + 1;
       continue;
     }
@@ -1357,6 +1405,7 @@ function tokenize(str, reading, opts = {}) {
       } else {
         flush();
       }
+      cmdPos = false;
       let j = i;
       let text;
       if (str.startsWith('<<<', j)) { text = '<<<'; j += 3; }
@@ -1397,6 +1446,7 @@ function tokenize(str, reading, opts = {}) {
       sep(text);
       continue;
     }
+    if (ch === '|' && str[i + 1] === '|' && condOp(2)) { i += 2; continue; }
     if (ch === '|') {
       let text = '|';
       i++;
@@ -1405,6 +1455,7 @@ function tokenize(str, reading, opts = {}) {
       sep(text);
       continue;
     }
+    if (ch === '&' && str[i + 1] === '&' && condOp(2)) { i += 2; continue; }
     if (ch === '&') {
       let text = '&';
       i++;
@@ -1412,6 +1463,7 @@ function tokenize(str, reading, opts = {}) {
       sep(text);
       continue;
     }
+    if ((ch === '(' || ch === ')') && condOp(1)) { i++; continue; }
     if (ch === '(' && str[i + 1] === '(' && !hasWord) {
       const math = zshMathEnd(str, i + 1, reading);
       if (math !== -1) {

@@ -62,6 +62,8 @@ key class), judges a bare pattern operand of its producer as a pattern when the 
 reads a `$NAME` read operand through a `NAME=` assignment built from a substitution; an input-redirect target too.
 K28 keeps an unknown cd target in the directory set as an unknown head holding its literal tail, and tail-matches a
 later relative cd or read word from it (the head read as any leading components).
+K29 keeps a `[[ … ]]` test one segment when the caller asks (tokenizer `opts.cond`): inside it `&&`, `||`, `(` and `)`
+are words of the test, not separators. The guard asks for its top-level command only (a body may be POSIX sh's).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -2614,6 +2616,87 @@ out = once(out, "          if (el.text !== '') { const from = buf.length; buf +=
            "          if (patQ(el.text)) globQuoted = true;\n"
            "          if (el.text !== '') { const from = buf.length; buf += el.text; frag(from, 'S'); if (el.text === '$') dollarLen = buf.length; }\n", 'k16-dq-escape')
 
+# K29: A `[[ … ]]` TEST IS ONE SEGMENT (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# 2026-11-25-key-read-guard-tokenizer-splits-a-double-bracket-test-at-an-inner-operator). Inside bash's and zsh's
+# conditional command, `&&`, `||`, `(` and `)` belong to the expression; the tokenizer ended a segment at each, so the
+# words after one became a command of their own (`[[ "$c" == *x* && "$c" != *y* ]]` ran `"$c"` with `*y*` as an operand).
+# Now an unquoted `[[` (no quoted fragment, no substitution) in command position — the segment's first word, or one
+# after leading reserved words only (`if`, `then`, `elif`, `else`, `do`, `while`, `until`, `!`, `time`, `time -p`,
+# `coproc`) — opens the test, and until the next unquoted `]]` word those four are word tokens of the test. The test
+# ends early, as a separator, at anything bash rejects inside one or the tokenizer cannot follow: `;`, `;;`, `|`,
+# `|&`, a single `&`, a newline, a `{` / `}` separator, and a `)` right after the `[[` (a case pattern `[[)`, never a
+# test); a redirect operator stays one (bash reads `<` / `>` there as a comparison; read as a redirect it can only
+# refuse more). Ending early only splits more, which is the reading before K29. A substitution inside the test is
+# still collected as its own command. OPT-IN (`opts.cond`): POSIX sh (dash) has no `[[`, and runs `[[ a || cat f ]]`'s
+# `cat`, so only a caller that knows a shell with `[[` runs the text asks. Every other consumer (shell-commands.js,
+# worktree-write-targets.js) gets the tokens it got before. The guard asks for its top-level command only (depth 0:
+# Claude Code's shell, bash or zsh), under every reading; a body it rescans (`sh -c`, a heredoc or pipe into a shell,
+# a substitution) is read split, as before.
+out = once(out, "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n",
+           "// K29: the reserved words a `[[` may follow and still open a test (bash: a reserved word is recognised\n"
+           "// only in command position, and these keep it; `time -p` too).\n"
+           "const COND_LEADS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', 'time', 'coproc']);\n\n"
+           "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n"
+           "// opts.cond (K29, opt-in): inside a `[[ … ]]` test, `&&`, `||`, `(` and `)` are word tokens of the\n"
+           "// test's segment, not separators; a test ends at its `]]` word, or early at a separator. Ask for it only\n"
+           "// for text a shell with `[[` runs (bash, zsh, ksh): POSIX sh has none, and runs `[[ a || cat f ]]`'s `cat`.\n", 'K29-leads')
+out = once(out, "  let expectTag = null;\n  let unreadable = null;\n",
+           "  let expectTag = null;\n  let unreadable = null;\n"
+           "  // K29 (opts.cond, opt-in): `cmdPos` — no word or redirect yet in this segment but leading reserved words\n"
+           "  // (`timeLead`: the last was `time`, so `-p` keeps it); `cond` — inside a `[[ … ]]` test; `condFresh` —\n"
+           "  // nothing after its `[[` yet.\n"
+           "  const condReading = opts.cond === true;\n"
+           "  let cmdPos = true;\n"
+           "  let timeLead = false;\n"
+           "  let cond = false;\n"
+           "  let condFresh = false;\n", 'K29-decl')
+out = once(out, "      tokens.push(tok);\n    }\n    buf = '';\n",
+           "      condNote();\n      tokens.push(tok);\n    }\n    buf = '';\n", 'K29-flush')
+out = once(out, "  const sep = (text) => {\n    flush();\n    tokens.push({ kind: 'sep', text, quoted: 'none', seg });\n    seg++;\n",
+           "  const sep = (text) => {\n    flush();\n    tokens.push({ kind: 'sep', text, quoted: 'none', seg });\n    seg++;\n"
+           "    cond = false;\n    condFresh = false;\n    cmdPos = true;\n    timeLead = false;\n", 'K29-sep')
+out = once(out, "  const op = (text, read, dup) => {\n",
+           "  // K29: a word about to be pushed opens or closes a test, or ends command position.\n"
+           "  const condNote = () => {\n"
+           "    const plain = quoted === 'none' && !frags && wordSubs.length === 0;\n"
+           "    if (cond) {\n"
+           "      condFresh = false;\n"
+           "      if (plain && buf === ']]') cond = false;\n"
+           "    } else if (cmdPos) {\n"
+           "      if (plain && buf === '[[' && condReading) { cond = true; condFresh = true; cmdPos = false; }\n"
+           "      else if (plain && (COND_LEADS.has(buf) || (timeLead && buf === '-p'))) timeLead = buf === 'time';\n"
+           "      else cmdPos = false;\n"
+           "    }\n"
+           "  };\n"
+           "  // K29: inside a test, the `n` characters at `i` (`&&`, `||`, `(`, `)`) are a word of it. The word before\n"
+           "  // them is flushed first, so a `]]` written against them (`]]&&`) ends the test and they separate again.\n"
+           "  const condOp = (n) => {\n"
+           "    if (!cond) return false;\n"
+           "    flush();\n"
+           "    if (!cond || (condFresh && str[i] === ')')) return false;\n"
+           "    buf = str.slice(i, i + n);\n"
+           "    hasWord = true;\n"
+           "    wstart = i;\n"
+           "    wend = i + n;\n"
+           "    flush();\n"
+           "    return true;\n"
+           "  };\n"
+           "  const op = (text, read, dup) => {\n", 'K29-fns')
+out = once(out, "      tokens.push({ kind: 'word', text: str.slice(i, e + 1), quoted: 'none', seg, procsub: inner });\n",
+           "      tokens.push({ kind: 'word', text: str.slice(i, e + 1), quoted: 'none', seg, procsub: inner });\n"
+           "      cmdPos = false;\n      condFresh = false;\n", 'K29-procsub')
+out = once(out, "      } else {\n        flush();\n      }\n      let j = i;\n",
+           "      } else {\n        flush();\n      }\n      cmdPos = false;\n      let j = i;\n", 'K29-redirect')
+out = once(out, "    if (ch === '|') {\n      let text = '|';\n",
+           "    if (ch === '|' && str[i + 1] === '|' && condOp(2)) { i += 2; continue; }\n"
+           "    if (ch === '|') {\n      let text = '|';\n", 'K29-or')
+out = once(out, "    if (ch === '&') {\n      let text = '&';\n",
+           "    if (ch === '&' && str[i + 1] === '&' && condOp(2)) { i += 2; continue; }\n"
+           "    if (ch === '&') {\n      let text = '&';\n", 'K29-and')
+out = once(out, "    if (ch === '(' && str[i + 1] === '(' && !hasWord) {\n",
+           "    if ((ch === '(' || ch === ')') && condOp(1)) { i++; continue; }\n"
+           "    if (ch === '(' && str[i + 1] === '(' && !hasWord) {\n", 'K29-paren')
+
 # L: the tokenizer moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny re-evaluator and the
 # git destructive guard (dhx/lib/shell-commands.js): GSD #5255's dollar-quoting section (its readers and
 # decoders, which pass 1 calls) and pass 1, plus the readers' work budget cut out of pass 2 above. Sliced
@@ -2633,8 +2716,9 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 // 'bash', 'zsh' and 'dash' — and charge a reader work budget; plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
 // `braceBare` / `braceQuoted` / `braceEsc` brace flags, the per-word `globBare` / `globQuoted` glob flags, its `frags`
-// quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end
-// and the nested `${{…}}` end of the plain reading).
+// quoted fragments, opt-in word spans, the heredoc token's `tagEscaped`, the case-aware `$( )` end,
+// the nested `${{…}}` end of the plain reading, and, opted into with `cond`, one segment per `[[ … ]]`
+// test: its `&&`, `||`, `(` and `)` are words of the test, not separators).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan, through the internal entry points at the
@@ -4408,6 +4492,17 @@ out = once(out, "        for (const d of dirsNow()) {\n          const abs = pat
 out = once(out, "    for (const d of dirsNow()) {\n      if (/(^|[\\\\/])\\.aws[\\\\/]credentials$/i.test(path.resolve(d, expandHome(frag)))) { secretHit = false; return true; }\n",
            "    for (const abs of dirsResolve(frag)) {\n      if (/(^|[\\\\/])\\.aws[\\\\/]credentials$/i.test(abs)) { secretHit = false; return true; }\n",
            'K28-credentials')
+
+# K29, the guard's half: the top-level command (depth 0, the text Claude Code's shell runs) is tokenized with
+# `cond`, so a `[[ … ]]` test is one segment; a body rescanned at depth > 0 may be run by POSIX sh and is read split.
+out = once(out, "function tokenizeCharged(str, reading, chargeCharacters = false) {\n  if (chargeCharacters) chargeScan(str.length);\n"
+                "  const result = tokenizeReading(str, reading);\n",
+           "// K29: `cond` asks the tokenizer to keep each `[[ … ]]` test one segment — only for text a shell with `[[` runs.\n"
+           "function tokenizeCharged(str, reading, chargeCharacters = false, cond = false) {\n  if (chargeCharacters) chargeScan(str.length);\n"
+           "  const result = tokenizeReading(str, reading, cond ? { cond: true } : undefined);\n", 'K29-charged')
+out = once(out, "  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n",
+           "  // K29: the top-level command is Claude Code's shell's (bash or zsh: `[[` is a test there); a body may be sh's.\n"
+           "  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true, depth === 0);\n", 'K29-scan')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
