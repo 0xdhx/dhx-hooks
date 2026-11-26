@@ -10,6 +10,17 @@ registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostP
 registry connectorFileSend bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
 registry claudeChatsRead bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
 registry unfinishedCheck bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+producers dangerousRemoval raised=9
+producers backgroundOperator raised=3
+producers suspiciousWindowsPath raised=6
+producers isolatePeerMachines raised=10
+producers restrictedMode raised=11
+producers outsideReadsBlocked raised=17
+producers claudeSettingsFile raised=14
+producers internalHardDeny raised=2
+producers connectorFileSend raised=0 named=4
+producers claudeChatsRead raised=0 named=0
+producers unfinishedCheck raised=6
 reducer .ownCheck
 reducer .behavior
 reducer "deny"
@@ -101,11 +112,15 @@ bypass callee @5 function _0(_1){return _1!==void 0&&_2.has(_1.serverName)||_3(_
 bypass callee @6 function _0(_1){return _2.some((_3)=>_1.startsWith(_3))}
 bypass callee @7 function _0(_1,_2){let _3=_4(_1,_2),_5=_2.mode==="bypassPermissions"||_2.mode==="auto"||_6(_2.mode,_2.isBypassPermissionsModeAvailable);if(typeof _3==="string"&&_5)return _3;if(_5&&(_7(_1?.mcpInfo)||_8(_1?.mcpInfo)||_1?.excludedFromModeBypassAllow?.()===!0||_9(_1?.mcpInfo)&&_2.chromeClassifierFloorEnabled===!0&&!_10(_1,_2)))return _2.canAutoClassifierRun===!0?"auto":"default";return _2.mode}
 bypass callee @8 function _0(_1,_2,_3,_4,_5={}){let _6=_7(_1,_2,_3,_4,_5);if(_6!==null||_4==="allow"||_5.asSpelledOnly===!0)return _6;if(_3==="read"&&_4==="deny"){let _8=_9(_1);if(_8!==null)return _8}let _10=_11(_1,_2,_3,_4,_5);if(_10!==null)return _10;if(!_12()||_13(_2,_3,_4).size===0)return _6;let _14=_15(_16(_1)),_17=_14===void 0?null:_7(_14,_2,_3,_4,_5);if(_17!==null)_18(_3,_4);return _17}
-bypass callee @9 function _0(_1){if(_1!==_2&&_1!==_3||!_4())return!1;let _5=_6(_7,!1);return!(_5.value===!0&&_5.source==="payload"&&!_8())}
+bypass callee @9 function _0(_1){if(_1!==_2&&_1!==_3||!@14())return!1;let _4=@15(_5,!1);return!(_4.value===!0&&_4.source==="payload"&&!@16())}
 bypass callee @10 function _0(_1,_2){let _3=_4(_1,_5).find((_6)=>_7(_2,_6));return _3===void 0?null:_8(_3)}
 bypass callee @11 function _0(_1,_2){return[..._3(_1,_4,_2).keys()]}
-bypass callee @12 function _0(_1){return _2(_1)||_3.test(_1)}
+bypass callee @12 function _0(_1){return @17(_1)||_2.test(_1)}
 bypass callee @13 function _0(_1,_2,_3){let _4=_3&&_5(_3),_6=[_2,..._3!==void 0?[_3.name]:[],..._4!==void 0?[_4]:[]],_7=_6.some((_8)=>_9(_1,_8));if(!_10())return _7?"allow":"no-match";let _11=_3!==void 0&&_12(_3),_13=_6.some((_8)=>_14(_1,_8));if(_6.some((_8)=>_14(_1,_8)&&(_11||!_15(_8))))return"allow";if(!_7)return"no-match";return _13?"held-back-nonholder":"held-back-boundary"}
+bypass callee @14 function _0(){return _1(_2).value||_3.CLAUDE_CODE_PROJECTS_SESSION||_4(_5())}
+bypass callee @15 function _0(_1,_2,_3,_4){let _5=_6();return _4?_5.getFeatureValueWithSource(_1,_2,_3,!0):_5.getFeatureValueWithSource(_1,_2,_3)}
+bypass callee @16 function _0(){return _1().hasUsedNonDefaultHost()}
+bypass callee @17 function _0(_1){return _2.test(_1)}
 readers read 09937c19 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.bypassImmune===!0)}
 readers read 75fe799f function _0(_1){return _2(_1).some((_3)=>{let _4=_5[_3];return _4?.bypassImmune===!0&&!_4.waivableInBypass})}
 readers read 213c3883 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.servedUnplaceable===!0)}

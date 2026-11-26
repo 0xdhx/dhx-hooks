@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 420  (203 cells: 216-253 s standalone, 2026-11-25, CC 2.1.327-2.1.330 installed, after check 6's callee cells;
+# SUITE_TIMEOUT: 420  (212 cells: 370 s standalone at load ~95-119 on 32 cores, 2026-11-26, CC 2.1.327-2.1.332 installed,
+#                      after the Y/P cells and without the moved live cell; 203 cells: 216-253 s standalone, 2026-11-25, CC 2.1.327-2.1.330 installed, after check 6's callee cells;
 #                      192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
 #                      ~7 s helper extraction per live build; 177 cells: 205 s the same day before them;
 #                      177 cells: 100 s standalone at load ~54 falling to ~19, 2026-11-18, CC 2.1.319-2.1.327 installed;
@@ -108,6 +109,12 @@
 #    EMPTY (X9), and so is a nested helper whose enclosing function may bind the name (X10) — close
 #    review round 1. Every synthetic build declares each function the
 #    helpers and callers call (BYPASS_CALLEES_NOW), and V6's wrapper module imports its name test.
+#    SECOND LEVEL and PRODUCERS (2026-11-25, CC 2.1.332): a change one level below a callee the
+#    caller negates (the wrapper's name test) drifts (Y1), a consistent rename there is clean (Y2), and
+#    a callee not called negated keeps its calls numbered, the scope the operator chose (Y3); a first
+#    producer for a registered unraised key (P1), one through a constant (P2) and a second raising
+#    site (P3) drift. The monitor before this change exits 0 on Y1 and P1-P3
+#    (reports/2026-11-26-cc-circuit-breakers-second-level-producers/negative-control.txt).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
@@ -115,7 +122,8 @@
 #    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js) and the 2026-10-14
 #    never-skip / per-check row, the "cc-circuit-breakers monitor — 2.1.312 …" row (2026-10-27) and the
 #    snapshot-cache row (2026-10-27), and the "cc-circuit-breakers monitor — 2.1.316 bypass helper
-#    split" row (2026-10-30).
+#    split" row (2026-10-30), and the 2026-11-25 "cc-circuit-breakers: check 6 follows a negated
+#    exclusion one level further; per-key producer counts" row.
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 # 4. Not here since 2026-11-26: the committed baseline against the INSTALLED builds. That cell is
 #    probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26 row: where it
@@ -680,6 +688,54 @@ PY
 grep -qF 'function outer(){function CL(){return!0}function het(' "$TMP/x1"; ck $? "X10 fixture: the helper nested in a function that declares its own CL"
 rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'CL may be bound by a scope enclosing the declaration that calls it' "$TMP/err"
 ck $? "X10 a nested helper whose enclosing function declares a same-named CL: exit 2 EMPTY, scope not modelled (rc=$rc)"
+rm -f "$TMP/v"/* "$TMP"/x0 "$TMP"/x1
+
+# --- Check 6 SECOND LEVEL (2026-11-25, CC 2.1.332). A callee a caller calls NEGATED (`!X(`) in the
+# expression that consumes the helper's answer is a condition that takes the call OUT of bypass (the
+# wrapper's `&&!ome(e.name)`), so its own calls are followed one more level. 2.1.332 moved the WebFetch /
+# WebSearch test's disjunction into `aJi()`, below the callee line, where widening it read clean. Other
+# callees' calls stay numbered (operator ruling: reports/2026-11-25-presteer-cc-2-1-332-circuit-breakers-evidence/).
+# The monitor before this change exits 0 on Y1 and P1-P3 (negative control, same folder).
+OME_NOW='function ome(e){return e==="Chrome"}'
+Y_OME0='function ome(e){return e==="Chrome"||pj()}function pj(){return!1}'
+Y_OME1='function ome(e){return e==="Chrome"||pj()}function pj(){return!0}'
+Y_OMER='function ome(e){return e==="Chrome"||qk()}function qk(){return!1}'
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$OME_NOW"/"$Y_OME0"}" split_build "$TMP/x0"
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$OME_NOW"/"$Y_OME1"}" split_build "$TMP/x1"
+grep -qF "$Y_OME0" "$TMP/x0" && grep -qF "$Y_OME1" "$TMP/x1"; ck $? "Y1 fixture: the wrapper's negated name test ome calls pj, whose answer flips"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '< bypass callee @2 function _0(){return!1}' "$TMP/err" && grep -qF -- '> bypass callee @2 function _0(){return!0}' "$TMP/err" \
+  && grep -qF -- 'bypass callee @1 function _0(_1){return _1==="Chrome"||@2()}' "$TMP/x-base.txt"
+ck $? "Y1 a change one level below the wrapper's negated name test (pj flips): exit 1, the diff names the level-2 callee (rc=$rc)"
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$OME_NOW"/"$Y_OME0"}" split_build "$TMP/x0"
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$OME_NOW"/"$Y_OMER"}" split_build "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "Y2 the level-2 callee consistently renamed (pj -> qk): exit 0, silent (rc=$rc)"
+YD_NOW='function YD(e,n){return n===!0&&e==="auto"}'
+Y_YD0='function YD(e,n){return n===!0&&e==="auto"&&pj()}function pj(){return!1}'
+Y_YD1='function YD(e,n){return n===!0&&e==="auto"&&pj()}function pj(){return!0}'
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$YD_NOW"/"$Y_YD0"}" split_build "$TMP/x0"
+BYPASS_CALLEES="${BYPASS_CALLEES_NOW/"$YD_NOW"/"$Y_YD1"}" split_build "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 0 ] && grep -qF -- 'bypass callee @0 function _0(_1,_2){return _2===!0&&_1==="auto"&&_3()}' "$TMP/x-base.txt"
+ck $? "Y3 a callee NOT called negated (the helper's mode test YD) keeps its calls numbered: its pj flipping reads clean, the chosen scope (rc=$rc)"
+
+# --- Check 1 PRODUCERS (2026-11-25, CC 2.1.332). 2.1.332 registered `claudeChatsRead` (bypass-immune)
+# with no code raising it; its registry line cannot move when a producer arrives. `producers <key>
+# raised=<n>` (+ ` named=<m>` for an unraised key) makes that arrival, and any new raising site, a drift.
+REG_Z="$REG6,zKey:{bypassImmune:!0,classifierRouted:!1}"
+ZRAISE='function zp(){return{behavior:"ask",decisionReason:{type:"safetyCheck",circuitBreaker:"zKey"}}}'
+mk "$TMP/x0" "$REG_Z" "$GEN_OTHER"
+mk "$TMP/x1" "$REG_Z" "$GEN_OTHER"; printf '%s\n' "$ZRAISE" >> "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '< producers zKey raised=0 named=0' "$TMP/err" && grep -qF -- '> producers zKey raised=1' "$TMP/err" \
+  && [ "$(grep -c '^producers ' "$TMP/x-base.txt")" = 7 ]
+ck $? "P1 a first producer for a registered, unraised bypass-immune key: exit 1, its producers line moves; one line per key (rc=$rc)"
+mk "$TMP/x0" "$REG_Z" "$GEN_OTHER"
+mk "$TMP/x1" "$REG_Z" "$GEN_OTHER"; printf '%s\n' 'var zq="zKey";function zp(){return{behavior:"ask",decisionReason:{type:"safetyCheck",circuitBreaker:zq}}}' >> "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '> producers zKey raised=0 named=1' "$TMP/err"
+ck $? "P2 a producer that keeps the key in a constant first: exit 1, the unraised key's named count moves (rc=$rc)"
+mk "$TMP/x0" "$REG_Z" "$GEN_OTHER"; printf '%s\n' "$ZRAISE" >> "$TMP/x0"
+mk "$TMP/x1" "$REG_Z" "$GEN_OTHER"; printf '%s\n' "$ZRAISE" "${ZRAISE/zp/zr}" >> "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '< producers zKey raised=1' "$TMP/err" && grep -qF -- '> producers zKey raised=2' "$TMP/err"
+ck $? "P3 a second raising site for an already-raised key: exit 1 (rc=$rc)"
 rm -f "$TMP/v"/* "$TMP"/x0 "$TMP"/x1
 
 # --- Check 8, the reducer gate (2026-11-18, CC 2.1.327). 2.1.325's reducer allowed under bypass when

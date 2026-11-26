@@ -18,6 +18,14 @@
 #      first, every other flag after them sorted by name. A renamed key, a flipped flag, a new flag
 #      or a new key all surface; a member it cannot read is EMPTY, never a shorter table. The order
 #      of flags inside one entry is not monitored — the bundle reads the table by key only.
+#      PRODUCERS (2026-11-25, CC 2.1.332): beside each key, `producers <key> raised=<n>` — the raw
+#      count of `circuitBreaker:"<key>"` across the executable — and, for a key raised nowhere by that
+#      literal, ` named=<m>`, every quoted `"<key>"`. 2.1.332 registered `claudeChatsRead` (bypassImmune)
+#      with no code raising it, the shape of 2.1.327's read-deny stub: its registry line cannot move when
+#      a producer arrives, so that arrival read clean. Now a new raising site for any key, or the first
+#      naming of an unraised one, is a drift. `named` is printed only for unraised keys because it is
+#      noisy elsewhere (`dangerousRemoval` 52 -> 60 across 2.1.330 -> 2.1.332, also a removal-rule label).
+#      NOT MODELLED: a key built by concatenation or passed through a value never quoted in full.
 #   2. REDUCER — the ordered sequence of string literals and property names inside the
 #      permission reducer from `checkPermissions(` to the bypass-mode
 #      `return{behavior:"allow",updatedInput:` — the early-ask categories and their order.
@@ -106,6 +114,11 @@
 #      round 1). A callee declared twice, nowhere at top level, imported under an alias, exported by
 #      copies that print differently, or over 2000 tokens is EMPTY, and so is a helper or caller nested
 #      inside another function whose enclosing scopes may bind a name it calls.
+#      SECOND LEVEL (2026-11-25, CC 2.1.332): a callee a caller calls negated (`!X(`) in that consuming
+#      expression takes the call OUT of bypass (2.1.316's `&&!<by-name test>(e.name)`), so its own calls
+#      are followed one more level (cb-guards.js header § SECOND LEVEL). 2.1.332 moved the WebFetch /
+#      WebSearch exclusion's disjunction into a function of its own, below the callee line; widening it
+#      would make those tools ask under bypass and read clean. Other callees' calls stay numbered.
 #
 #   7. READERS — every function declaration that reads a registry flag, the module functions
 #      those readers call, and which readers the permission reducer references, in order
@@ -347,6 +360,27 @@ extract_registry() {
     seen="$seen|$out|"; printf '%s\n' "$out"; found=1
   done
   [ "$found" -eq 1 ]
+}
+
+# --- 1b. registry producers (header, check 1 PRODUCERS) --------------------------------------
+# One line per registry key, in table order: `producers <key> raised=<n>`, n the raw count across
+# the whole executable (every bundle copy and bytecode pool) of the literal `circuitBreaker:"<key>"`;
+# for a key raised nowhere by that literal, ` named=<m>` too, m the count of the quoted `"<key>"`
+# anywhere (a producer that keeps the key in a constant first still names it once). One grep pass,
+# ~1-2 s on 2.1.330 / 2.1.332. Keys come from the registry lines (stdin).
+extract_producers() {
+  local exe=$1 keys alt counts
+  keys=$(sed -n 's/^registry \([A-Za-z_$][A-Za-z0-9_$]*\) .*/\1/p')
+  [ -n "$keys" ] || return 1
+  alt=$(printf '%s\n' "$keys" | sed 's/\$/\\$/g' | paste -sd'|' -)
+  counts=$(LC_ALL=C command grep -aoE -- "(circuitBreaker:)?\"($alt)\"" "$exe" 2>/dev/null | LC_ALL=C sort | uniq -c)
+  printf '%s\n' "$keys" | while IFS= read -r k; do
+    r=$(printf '%s\n' "$counts" | awk -v t="circuitBreaker:\"$k\"" '$2 == t { print $1 }')
+    n=$(printf '%s\n' "$counts" | awk -v t="\"$k\"" '$2 == t { print $1 }')
+    r=${r:-0}; n=${n:-0}
+    if [ "$r" -eq 0 ]; then printf 'producers %s raised=0 named=%s\n' "$k" "$n"
+    else printf 'producers %s raised=%s\n' "$k" "$r"; fi
+  done
 }
 
 # --- 2. reducer fingerprint ------------------------------------------------------------------
@@ -680,12 +714,13 @@ snapshot() {
   # Every check runs, whichever failed before it. A check that cannot extract prints
   # `!failed <check>` in place of its lines, and the return is 2 when any did: the caller still
   # compares the checks that completed, so a drift elsewhere is shown, never hidden behind EMPTY.
-  local exe=$1 r rc copies="" failed=0 flags=""
+  local exe=$1 r rc p copies="" failed=0 flags=""
   r=$(extract_registry "$exe"); rc=$?
   if [ $rc -eq 0 ] && [ -n "$r" ]; then
     printf '%s\n' "$r"
     flags=$(printf '%s\n' "$r" | sed -n 's/^registry [^ ]* //p' | tr ' ' '\n' | sed 's/=.*//; s/\$/\\$/g' | sort -u | paste -sd'|' -)
-  else echo '!failed registry'; failed=1; fi
+    if p=$(printf '%s\n' "$r" | extract_producers "$exe"); then printf '%s\n' "$p"; else echo '!failed producers'; failed=1; fi
+  else printf '%s\n' '!failed registry' '!failed producers'; failed=1; fi
   r=$(extract_reducer "$exe"); rc=$?
   copies=$(printf '%s\n' "$r" | sed -n 's/^copies //p')
   r=$(printf '%s\n' "$r" | command grep -v '^copies ')

@@ -96,7 +96,15 @@
 //   builtins, method definitions (`a(){…}` lexes as a call; a call is never followed by `{`).
 //     <declaration>               the helper, whole, numbered, each followed call written `@k`
 //     caller <declaration>        a caller, the same way (`caller reducer` / `caller none` as before)
-//     callee @k <declaration>     the k-th followed function, whole and numbered; its own calls stay numbered
+//     callee @k <declaration>     the k-th followed function, whole and numbered; its own calls stay numbered,
+//                                 except under SECOND LEVEL
+//   SECOND LEVEL (2026-11-25, CC 2.1.332): a callee a caller calls NEGATED (`!X(`) inside the expression
+//   that consumes the helper's answer is a condition taking the call out of bypass (2.1.316's wrapper
+//   `return <helper>(…)&&!<by-name test>(e.name)`). Every plain call in such a callee is followed too, as
+//   further `callee @k` lines, and the callee's own line writes them `@k`. 2.1.332 moved the WebFetch /
+//   WebSearch test's disjunction into `aJi()`, one level below the callee line, where a widening read
+//   clean. On 2.1.332 it reaches `qUe` and one more negated callee (4 extra lines); on 2.1.330 it reaches
+//   the inline form of the same test.
 //   k counts distinct callees in the order first followed; identity is the name AND the numbered text,
 //   so bundle copies of one function are one callee. Names resolve as in HELPERS MODE, with two of
 //   resolveMany's options: `scoped` — only a module-top-level declaration binds (a same-named function
@@ -104,8 +112,9 @@
 //   imported), and `agreeing` — an import exported by several modules resolves when every candidate
 //   prints the same declaration, and is EMPTY when they differ. A helper or caller that is itself
 //   nested inside another function or block is EMPTY when a scope around it may bind a followed name.
-//   NOT MODELLED: calls a caller makes outside that expression; the callees' own calls; a function passed
-//   as a value rather than called.
+//   NOT MODELLED: calls a caller makes outside that expression; the callees' own calls (outside SECOND
+//   LEVEL); a function passed as a value rather than called; a negation written other than `!X(` (e.g.
+//   `X(…)===!1`, or through a local).
 //
 // NEVER SKIP: anything not covered above prints `fail <reason>` and the check is EMPTY.
 // NOT MODELLED: scope. A write to a same-named binding of a nested function prints an extra `gate set`
@@ -805,7 +814,7 @@ function bypass(file, alen, offs) {
     if (ref.kind !== 'caller') { sites.push({ line: `caller ${ref.kind}` }); continue; }
     const T = ref.m.T, cr = consumingRange(T, ref.t);
     if (!cr) return { out: [], fails: [`the reference to ${T.val(ref.t)} at ${ref.m.start + T.ts[ref.t]} sits in no statement of its declaration`] };
-    sites.push({ line: 'caller ', m: ref.m, at: ref.start, range: [ref.start, 0, ref.end], names: callNames(T, cr[0], cr[1], localsIn(T, ref.kw, ref.end), T.val(ref.t)) });
+    sites.push({ line: 'caller ', m: ref.m, at: ref.start, range: [ref.start, 0, ref.end], cr, names: callNames(T, cr[0], cr[1], localsIn(T, ref.kw, ref.end), T.val(ref.t)) });
   }
   // A site declared inside another function or block reaches a followed name through the scopes around
   // it before the module's; a name one of them may bind is not resolved (scope is not modelled), EMPTY.
@@ -815,32 +824,66 @@ function bypass(file, alen, offs) {
     const hit = x.names.find((n) => enc.has(n));
     if (hit !== undefined) return { out: [], fails: [`${hit} may be bound by a scope enclosing the declaration that calls it (at ${x.m.start + x.m.T.ts[x.at]}); scope is not modelled`] };
   }
-  const res = resolveMany(fd, size, moduleAt, sites.filter((x) => x.m).flatMap((x) => x.names.map((name) => ({ m: x.m, name }))),
-    { local: new Map(), imported: new Map() }, { agreeing: true, scoped: true });
+  const memo = { local: new Map(), imported: new Map() }, ropts = { agreeing: true, scoped: true };
+  const res = resolveMany(fd, size, moduleAt, sites.filter((x) => x.m).flatMap((x) => x.names.map((name) => ({ m: x.m, name }))), memo, ropts);
   // k counts distinct callees in the order first followed. Identity is the callee's name AND its
   // numbered declaration: bundle copies of one function (same name, same text) are one callee, and two
   // functions whose numbered text agrees but whose names differ stay two.
-  const units = [], index = new Map();
-  for (const x of sites) {
-    if (!x.m) continue;
-    x.links = new Map();
-    for (const name of x.names) {
-      const v = res.get(`${x.m.start}\0${name}`);
-      if (v.fail) return { out: [], fails: [v.fail] };
+  const units = [], index = new Map(), unitSrc = [];
+  // Follow each name of `names` (called from module m) to its declaration and give it a unit; fills
+  // `links` name -> k. Returns a fail string or undefined.
+  const follow = (m, names, links, r) => {
+    for (const name of names) {
+      const v = r.get(`${m.start}\0${name}`);
+      if (v.fail) return v.fail;
       if (v.builtin) continue;
       const range = declRange(v.m.T, v.kw);
-      if (!range) return { out: [], fails: [`the callee ${name} has no body`] };
-      if (range[2] - range[0] + 1 > MAX_STMT) return { out: [], fails: [`the callee ${name} spans ${range[2] - range[0] + 1} tokens, over ${MAX_STMT}; re-derive the check`] };
+      if (!range) return `the callee ${name} has no body`;
+      if (range[2] - range[0] + 1 > MAX_STMT) return `the callee ${name} spans ${range[2] - range[0] + 1} tokens, over ${MAX_STMT}; re-derive the check`;
       const text = numberedText(v.m.T, v.m.src, range[0], range[2], createNumbering());
       const id = `${name}\0${text}`;
       if (!index.has(id)) {
-        if (units.length >= MAX_UNITS) return { out: [], fails: [`more than ${MAX_UNITS} followed functions; re-derive the check`] };
-        index.set(id, units.length); units.push(text);
+        if (units.length >= MAX_UNITS) return `more than ${MAX_UNITS} followed functions; re-derive the check`;
+        index.set(id, units.length); units.push(text); unitSrc.push({ m: v.m, kw: v.kw, range, name });
       }
-      x.links.set(name, index.get(id));
+      links.set(name, index.get(id));
     }
+    return undefined;
+  };
+  for (const x of sites) {
+    if (!x.m) continue;
+    x.links = new Map();
+    const f = follow(x.m, x.names, x.links, res);
+    if (f !== undefined) return { out: [], fails: [f] };
   }
   const linked = (links) => { const num = createNumbering(); return (name) => (links.has(name) ? `@${links.get(name)}` : num(name)); };
+  // SECOND LEVEL, for exclusions only (2026-11-25, CC 2.1.332): a callee a caller calls NEGATED (`!X(`)
+  // inside the expression that consumes the helper's answer is a condition that takes the call OUT of
+  // bypass (2.1.316's wrapper: `return <helper>(…)&&!<by-name test>(e.name)`). 2.1.332 moved that test's
+  // disjunction into a function of its own (`aJi`, called from `qUe`), one level below what the callee
+  // line prints, so widening it — WebFetch / WebSearch asking under bypass — read clean. Every plain
+  // call in such a callee's body is followed too, printed as further `callee @k` lines, and the callee's
+  // own line writes those calls as links. Other callees' calls stay numbered (the operator chose this
+  // over following every callee two levels; reports/2026-11-25-presteer-cc-2-1-332-circuit-breakers-evidence/).
+  const neg = [];
+  for (const x of sites) {
+    if (!x.cr) continue;
+    const T = x.m.T;
+    for (let i = x.cr[0]; i <= x.cr[1]; i++) {
+      if (!isCall(T, i) || i === 0 || T.val(i - 1) !== '!' || !x.links.has(T.val(i))) continue;
+      const k = x.links.get(T.val(i));
+      if (!neg.includes(k)) neg.push(k);
+    }
+  }
+  neg.sort((a, b) => a - b);
+  for (const k of neg) {
+    const u = unitSrc[k], T = u.m.T;
+    const names = callNames(T, u.range[0], u.range[2], localsIn(T, u.kw, u.range[2]), u.name);
+    const links = new Map();
+    const f = follow(u.m, names, links, resolveMany(fd, size, moduleAt, names.map((name) => ({ m: u.m, name })), memo, ropts));
+    if (f !== undefined) return { out: [], fails: [f] };
+    units[k] = numberedText(T, u.m.src, u.range[0], u.range[2], linked(links));
+  }
   const out = [];
   for (const x of sites) out.push(x.m ? `${x.line}${numberedText(x.m.T, x.m.src, x.range[0], x.range[2], linked(x.links))}` : x.line);
   units.forEach((text, k) => out.push(`callee @${k} ${text}`));
