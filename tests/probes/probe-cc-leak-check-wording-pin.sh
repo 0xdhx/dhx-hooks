@@ -16,8 +16,8 @@
 #     into a systemMessage and is silent on a match.
 #
 # Not here since 2026-11-26: the committed baseline against the INSTALLED build (cell [14] until then).
-# It is probe-cc-leak-check-wording-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26 row: where
-# it lives until it joins tests/probes/): a Claude Code update flipped it with the repo unchanged, which
+# It is tests/probes/probe-cc-leak-check-wording-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26
+# installed-build-cells row): a Claude Code update flipped it with the repo unchanged, which
 # in the hermetic tier held back delivery of every later commit. Every cell left here reads synthetic
 # files only.
 #

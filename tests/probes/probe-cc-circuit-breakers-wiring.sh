@@ -126,8 +126,8 @@
 #    exclusion one level further; per-key producer counts" row.
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 # 4. Not here since 2026-11-26: the committed baseline against the INSTALLED builds. That cell is
-#    probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26 row: where it
-#    lives until it joins tests/probes/); every cell left here runs on the repo's bytes and synthetic
+#    tests/probes/probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26
+#    installed-build-cells row); every cell left here runs on the repo's bytes and synthetic
 #    executables. The timings in
 #    SUITE_TIMEOUT above before that date include its uncached extraction of each installed build.
 set -uo pipefail
@@ -1194,7 +1194,7 @@ ck $? "S10 writing an entry drops entries for builds no longer installed and the
 rm -rf "$TMP/sv"
 
 # The cell comparing the committed baseline with the INSTALLED builds (section C until 2026-11-26) is
-# probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (header item 4): a Claude Code update flipped it
+# tests/probes/probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (header item 4): a Claude Code update flipped it
 # with the repo unchanged, which in this tier held back delivery of every later commit.
 
 echo "---"
