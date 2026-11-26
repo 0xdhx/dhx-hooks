@@ -71,6 +71,8 @@ K31 rebuilds a filled word mixing quoting with an unquoted reference to a patter
 `cat "./"$p`) as K25 rebuilds a `globs` word, every pattern character bare.
 K32 lets the gate's cwd half test each directory a cd / pushd / wrapper directory option in the text steps to, as it
 tests the payload cwd (an unknown target is K28's unknown head), so `cd .. && cat */*/*` reaches the analyzer.
+K33 judges a word made only of `.` / `..` components, and the `.` a grep -r / rg reads when given no file operand,
+as the directory it resolves to from every directory in the set: inside a secret dir it is the whole dir.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -419,6 +421,19 @@ HEADER = f"""#!/usr/bin/env node
 // dir's path. Text-level, as the other halves (a keyword inside a quoted body is read too). The analyzer is
 // unchanged: a bare-run-only word after a head with no tail is still not read (K28's stated residual), now from any
 // payload cwd.
+//
+// A RECURSIVE READ OF `.` (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor transform K33). A word
+// made only of `.` / `..` components holds no protected word, so no name test read it, and grep -r / rg given no file
+// operand read `.` with no word at all: `grep -r x .`, `grep -r THROW` and `rg THROW` standing in a secret dir, or
+// after `cd docker/secrets`, printed every secret with exit 0 while `grep -r x docker/secrets` was refused. Such a
+// word, and that implicit `.`, is now resolved against every directory in the set (the payload cwd, each cd / pushd /
+// wrapper directory, each unknown head's literal tail) and judged as a written directory is: inside a secret dir or
+// /run/secrets it reads the dir. Any reading command's operand takes the test, as a written dir's does (`tar cf - .`);
+// GNU grep and the bundled ugrep read `.` with -r / -R / -d recurse and no file operand whatever stdin is, rg unless
+// its stdin is a pipe or a redirect (`--files` reads no file), a loop or `if` body's command read behind its reserved
+// words (`do grep -r x`). A `.` that is a program's argument rather than a path
+// (`jq .`, `cut -d .`) is refused there too: a false deny, only inside a secret dir. The parent residual stands
+// (`grep -r x .` from the dir holding the secret dir, `rg THROW` from the repo), as does K28's head with no tail.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -4996,6 +5011,90 @@ out = once(out, "// The Bash gate's cwd half: inside a secret dir, /run/secrets,
            "      if (glob && (c === '/' || r.startsWith(c + '/'))) return true;\n    }\n  }\n"
            "  // K32: each directory a cd / pushd / wrapper directory option in the text steps to, tested as the payload cwd is.\n"
            "  return cdTargetGate(command, glob);\n}\n", 'K32-gate')
+
+# K33: A RECURSIVE READ OF `.` (2026-11-26; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-26-key-read-guard-reads-no-secret-in-a-recursive-read-of-dot-inside-a-secret-dir-prompt.md).
+# A word made only of `.` / `..` components names no protected word, so no name test read it, and grep -r / rg
+# given no file operand read `.` with no word at all: `grep -r x .` and `rg THROW` standing in a secret dir, or after
+# `cd docker/secrets`, printed every secret with exit 0. Such a word (and that implicit `.`) is now resolved against
+# every directory in the set and judged as a written directory is: inside a secret dir or /run/secrets.
+DOTROOT = r"""// A RECURSIVE READ OF `.` (K33). A word made only of `.` / `..` components (`.`, `./`, `..`, `../..`) holds no
+// protected word, so the name tests never read it; the directory it resolves to, from every directory in the set (and
+// each unknown head's tail), is judged as a written directory is: inside a secret dir or /run/secrets reads the dir.
+// The word reduces to its count of `..` components, and the verdict is kept per directory set (the set is a new
+// array at every step), so a command repeating dot words resolves each spelling once (review round 1: 100,000 `.`
+// words after 31 unknown heads took 5.7 s uncached, past Claude Code's hook timeout).
+const DOT_ROOT_RE = /^\.\.?(?:\/+\.\.?)*\/*$/;
+let _dotRootFor;
+let _dotRoot = new Map();
+function dotRootNamesProtected(tok) {
+  if (typeof tok !== 'string' || !DOT_ROOT_RE.test(tok)) return false;
+  const set = cdDirs || hookCwd;
+  if (set !== _dotRootFor) { _dotRootFor = set; _dotRoot = new Map(); }
+  const up = tok.split('/').filter((c) => c === '..').length;
+  let hit = _dotRoot.get(up);
+  if (hit === undefined) {
+    const inv = secretInventory();
+    hit = dirsResolve(up === 0 ? '.' : Array(up).fill('..').join('/'))
+      .some((abs) => RUN_SECRETS_RE.test(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/')));
+    _dotRoot.set(up, hit);
+  }
+  if (hit) secretHit = true;
+  return hit;
+}
+
+"""
+out = once(out, "// The AWS credentials file through a pattern (K23). Does the pattern `p` select the name `name`? Both of bash's\n",
+           DOTROOT + "// The AWS credentials file through a pattern (K23). Does the pattern `p` select the name `name`? Both of bash's\n",
+           'K33-dotroot-fn')
+out = once(out, "  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok);\n",
+           "  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n",
+           'K33-nameskey')
+IMPLICIT = r"""// K33: the directory a grep -r / rg reads when given no file operand. GNU grep and the bundled ugrep search `.` with
+// -r / -R / --recursive / --dereference-recursive / -d recurse and no file operand, whatever stdin is; rg searches `.`
+// with no path operand unless its stdin is a pipe or a redirect (`--files` lists names and reads none). Read with each
+// grep model, true when any reads it so; a parse that stops counts when a word there could ask for recursion.
+const GREP_RECURSE = new Set(['-r', '-R', '--recursive', '--dereference-recursive']);
+// The command behind a segment's leading reserved words (`do`, `then`, `!` …), or null when it starts with none.
+function behindKeywords(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  return i === 0 ? null : resolveCommand(words.slice(i));
+}
+const GREP_RECURSE_WORD_RE = /^-[^-]*[rRd]|^--(?:recursive|dereference-recursive|directories)/;
+function readsImplicitRoot(base, operands, stdinFed) {
+  if (GREP_FAMILY.has(base)) {
+    return GREP_MODELS.some((sp) => {
+      const r = getoptScan(operands, 0, sp);
+      if (r.stop !== -1) return operands.some((w) => GREP_RECURSE_WORD_RE.test(w.text));
+      const rec = r.opts.some((o) => GREP_RECURSE.has(o.name)
+        || ((o.name === '-d' || o.name === '--directories') && o.val !== null && o.val.text === 'recurse'));
+      if (!rec) return false;
+      // A lone `-` is stdin to ugrep (`stdinDash`), so it reads no directory there.
+      if (sp.stdinDash && operands.some((w) => w.text === '-')) return false;
+      const pat = patternSkips(operands, sp);
+      return r.pos.every((i) => pat.has(i));
+    });
+  }
+  if (base !== 'rg' || stdinFed()) return false;
+  const r = getoptScan(operands, 0, RG);
+  if (r.stop !== -1) return true;
+  if (r.opts.some((o) => o.name === '--files' || o.name === '--type-list')) return false;
+  const pat = patternSkips(operands, RG);
+  return r.pos.every((i) => pat.has(i));
+}
+
+"""
+out = once(out, "// The configured-secret half of namesKey, for operands the key class may pass (key use).\n",
+           IMPLICIT + "// The configured-secret half of namesKey, for operands the key class may pass (key use).\n", 'K33-implicit-fn')
+out = once(out, "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n    }\n  }\n  } finally {\n",
+           "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n    }\n"
+           "    // K33: a recursive grep / rg given no file operand reads its directory, judged as `.` written.\n"
+           "    const stdinFed = () => hereStrings.length > 0 || heredocs.length > 0\n"
+           "      || segTokens.some((t) => t.kind === 'op' && !t.dup && /^0?<$/.test(t.text))\n"
+           "      || ['|', '|&'].includes(precedingOp(s, bySeg, sepAfter).op);\n"
+           "    // A loop or `if` body's command stands behind its reserved words (`do grep -r x`), as K14 reads a container there.\n    const rooted = behindKeywords(words) || cmd;\n    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n"
+           "  }\n  } finally {\n", 'K33-implicit-call')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

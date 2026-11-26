@@ -670,6 +670,39 @@ expect('K32: cd "$T" && cat repo/*/*/* (an unknown head with no tail, then a pat
 expect('K32: 64 × cd . then cd .. && cat */*/* (past the step bound the call goes to the analyzer)', sbash('cd . && '.repeat(64) + 'cd .. && cat */*/*', other), 'block', S);
 expect('K32: cd .. && cat */README.md (the prompt\'s ALLOW cell)', sbash('cd .. && cat */README.md', other), 'allow');
 expect('K32: cd .. && ls */*/* (a listing reads nothing)', sbash('cd .. && ls */*/*', other), 'allow');
+// A recursive read of `.` (K33, prompt 2026-11-26-key-read-guard-reads-no-secret-in-a-recursive-read-of-dot-inside-a-
+// secret-dir). Every BLOCK cell exits 0 on 845ab1fa's build (HEAD's before K33): a word of `.` / `..` components holds no
+// protected word, and grep -r / rg given no file operand read `.` with no word at all. cwd = the secret dir unless named.
+const dockerOther = path.join(repo, 'docker', 'other');
+expect('K33: grep -r x . in the secret dir (the prompt\'s row)', sbash('grep -r x .', secDir), 'block', S);
+expect('K33: grep -r THROW in the secret dir (no operand: grep reads .; the prompt\'s row)', sbash('grep -r THROW', secDir), 'block', S);
+expect('K33: cd docker/secrets && grep -r THROW . from the repo (the prompt\'s row)', sbash('cd docker/secrets && grep -r THROW .'), 'block', S);
+expect('K33: rg THROW in the secret dir (no path: rg reads .)', sbash('rg THROW', secDir), 'block', S);
+expect('K33: rg THROW . in the secret dir', sbash('rg THROW .', secDir), 'block', S);
+expect('K33: grep -r x ./ in the secret dir', sbash('grep -r x ./', secDir), 'block', S);
+expect('K33: cd ../secrets && grep -r x . from docker/other', sbash('cd ../secrets && grep -r x .', dockerOther), 'block', S);
+expect('K33: cd docker/secrets && grep -r THROW (no operand after a cd)', sbash('cd docker/secrets && grep -r THROW'), 'block', S);
+expect('K33: grep -r x .. from a dir under the secret dir', sbash('grep -r x ..', path.join(secDir, 'sub')), 'block', S);
+expect('K33: grep -rn x / grep -d recurse x in the secret dir (recursion spelled two more ways)', sbash('grep -rn x; grep -d recurse x', secDir), 'block', S);
+expect('K33: grep -r -e x in the secret dir (a pattern by -e, no operand)', sbash('grep -r -e x', secDir), 'block', S);
+expect('K33: env -C docker/secrets grep -r x from the repo (a wrapper directory)', sbash('env -C docker/secrets grep -r x'), 'block', S);
+expect('K33: tar cf - . in the secret dir (any reading command, as the dir written)', sbash('tar cf - .', secDir), 'block', S);
+expect('K33: d=.; grep -r x "$d" in the secret dir (a filled value)', sbash('d=.; grep -r x "$d"', secDir), 'block', S);
+expect('K33: cd "$X/docker/secrets" && grep -r x . (an unknown head whose tail ends at the secret dir)', sbash('cd "$X/docker/secrets" && grep -r x .', other), 'block', S);
+// Review round 1 (F1): a loop or `if` body's command stands behind its reserved words.
+expect('K33: for i in 1; do grep -r THROW; done in the secret dir (a loop body)', sbash('for i in 1; do grep -r THROW; done', secDir), 'block', S);
+expect('K33: if true; then rg THROW; fi in the secret dir (an if body)', sbash('if true; then rg THROW; fi', secDir), 'block', S);
+expect('K33: ! rg THROW in the secret dir (a negated pipeline)', sbash('! rg THROW', secDir), 'block', S);
+expect('K33: for i in 1; do echo hi | rg x; done in the secret dir (rg reads its piped stdin)', sbash('for i in 1; do echo hi | rg x; done', secDir), 'allow');
+expect('K33: grep -r x docker/ from the repo (the parent residual, stated)', sbash('grep -r x docker/'), 'allow');
+expect('K33: grep -r x . from docker/other (the prompt\'s ALLOW cell)', sbash('grep -r x .', dockerOther), 'allow');
+expect('K33: rg THROW from the repo (the implicit root is a parent: the residual)', sbash('rg THROW'), 'allow');
+expect('K33: echo hi | rg x in the secret dir (rg reads its piped stdin)', sbash('echo hi | rg x', secDir), 'allow');
+expect('K33: grep x in the secret dir (no -r: grep reads stdin)', sbash('grep x', secDir), 'allow');
+expect('K33: grep -r x - in the secret dir (a lone - is stdin)', sbash('grep -r x -', secDir), 'allow');
+expect('K33: rg --files in the secret dir (lists names, reads none)', sbash('rg --files', secDir), 'allow');
+expect('K33: ls . in the secret dir (a listing reads nothing)', sbash('ls .', secDir), 'allow');
+expect('K33: cd "$(git rev-parse --show-toplevel)" && grep -r x . (a head with no tail: K28\'s residual)', sbash(`${TOPLEVEL} && grep -r x .`, other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
 // secret-path-a-substitution-prints; operator rulings: the pattern check, a variable assigned from the substitution).
 // Every BLOCK cell exits 0 on 4e71590b's build: producedKeyName read a substitution only when the key-class text was in
@@ -1180,7 +1213,7 @@ expectMutant('negative control: ending a span at the next ), the case-pattern ce
 // K23 negative controls: each rule decides its cell, and the leading-dot rule the `*/credentials` ALLOW cell.
 const NO_AWS_GLOB = ["    return /(^|[\\\\/])\\.aws[\\\\/][^\\\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));\n", '    return false;\n'];
 const NO_AWS_DIR_PATTERN = ['          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }\n', ''];
-const NO_CREDENTIALS_IN_DIRS = ['  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok);\n', '  if (!key && !sec) return bare === true && patternNamesProtected(tok);\n'];
+const NO_CREDENTIALS_IN_DIRS = ['  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', '  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || dotRootNamesProtected(tok);\n'];
 const NO_SUB_LEAF = ['      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n', ''];
 const NO_LEAF_GATE = ['  if (credentialsLeafGate(command)) return true;\n', ''];
 const NO_DOT_RULE = ["  if (name[0] === '.' && p[0] !== '.' && p[0] !== '[' && !p.startsWith('\\\\.') && !/dotglob|GLOBIGNORE/.test(bashCommandText)) return false;\n", ''];
@@ -1293,6 +1326,13 @@ expectMutant('negative control: without the head\'s tail run, cd "$T/repo" && ca
 expectMutant('negative control: resolving from the payload cwd only, cd .. && cd .. && cat */*/* from repo/other/sub passes', mutant('no-gate-order', [NO_GATE_ORDER]), sbash('cd .. && cd .. && cat */*/*', otherSub), 'allow');
 const GATE_BOUND_DROPS = ['    if (steps.length >= MAX_GATE_STEPS) return null;\n', '    if (steps.length >= MAX_GATE_STEPS) break;\n'];
 expectMutant('negative control: dropping the steps past the bound, 64 × cd . then cd .. && cat */*/* passes', mutant('gate-bound-drops', [GATE_BOUND_DROPS]), sbash('cd . && '.repeat(64) + 'cd .. && cat */*/*', other), 'allow');
+
+const NO_DOT_ROOT = [' || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', ' || credentialsInDirs(tok);\n'];
+const NO_IMPLICIT_ROOT = ["    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n", ''];
+const NO_BEHIND_KEYWORDS = ['    const rooted = behindKeywords(words) || cmd;\n', '    const rooted = cmd;\n'];
+expectMutant('negative control: without the dot-root test, grep -r x . in the secret dir passes', mutant('no-dot-root', [NO_DOT_ROOT]), sbash('grep -r x .', secDir), 'allow');
+expectMutant('negative control: without the implicit root, grep -r THROW in the secret dir passes', mutant('no-implicit-root', [NO_IMPLICIT_ROOT]), sbash('grep -r THROW', secDir), 'allow');
+expectMutant('negative control: reading the reserved word as the command, for i in 1; do grep -r THROW; done passes', mutant('no-behind-keywords', [NO_BEHIND_KEYWORDS]), sbash('for i in 1; do grep -r THROW; done', secDir), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
