@@ -432,7 +432,8 @@ HEADER = f"""#!/usr/bin/env node
 // ~/.ssh, the key-class arm). Any reading command's operand takes the test, as a written dir's does (`tar cf - .`);
 // GNU grep and the bundled ugrep read `.` with -r / -R / -d recurse and no file operand whatever stdin is, rg unless
 // its stdin is a pipe or a redirect (`--files` reads no file), a loop or `if` body's command read behind its reserved
-// words (`do grep -r x`). A `.` that is a program's argument rather than a path
+// words (`do grep -r x`); the Grep tool's root is read against the payload cwd, an omitted path as `.` (the Grep
+// arm). A `.` that is a program's argument rather than a path
 // (`jq .`, `cut -d .`) is refused there too: a false deny, only inside a secret dir. The parent residual stands
 // (`grep -r x .` from the dir holding the secret dir, `rg THROW` from the repo), as does K28's head with no tail.
 //
@@ -5102,6 +5103,19 @@ out = once(out, "      const built = subBuiltCredentials(w);\n      if (built !=
            "      || ['|', '|&'].includes(precedingOp(s, bySeg, sepAfter).op);\n"
            "    // A loop or `if` body's command stands behind its reserved words (`do grep -r x`), as K14 reads a container there.\n    const rooted = behindKeywords(words) || cmd;\n    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n"
            "  }\n  } finally {\n", 'K33-implicit-call')
+
+# K33 GREP ARM (2026-11-26; an extension of K33's run): the Grep tool's search root resolved against the process cwd (the
+# payload cwd was read only after the path test) and an omitted path was never judged, so a Grep search with no path, or
+# with `path: "."`, from a secret dir read it with exit 0 while the dir written was refused. The payload cwd is read
+# first, and an omitted path is judged as `.`, the directory the Grep tool searches.
+out = once(out, "        if (namesKey(grepPath)) emitBlock('key-read', tool, grepPath);\n"
+                "        const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';\n"
+                "        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n",
+           "        // K33 Grep arm: the root resolves against the payload cwd, and an omitted path searches the cwd itself.\n"
+           "        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
+           "        const grepRoot = grepPath === '' ? '.' : grepPath;\n"
+           "        if (namesKey(grepRoot)) emitBlock('key-read', tool, grepRoot);\n"
+           "        const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';\n", 'K33-grep-arm')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

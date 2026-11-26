@@ -315,7 +315,8 @@
 // ~/.ssh, the key-class arm). Any reading command's operand takes the test, as a written dir's does (`tar cf - .`);
 // GNU grep and the bundled ugrep read `.` with -r / -R / -d recurse and no file operand whatever stdin is, rg unless
 // its stdin is a pipe or a redirect (`--files` reads no file), a loop or `if` body's command read behind its reserved
-// words (`do grep -r x`). A `.` that is a program's argument rather than a path
+// words (`do grep -r x`); the Grep tool's root is read against the payload cwd, an omitted path as `.` (the Grep
+// arm). A `.` that is a program's argument rather than a path
 // (`jq .`, `cut -d .`) is refused there too: a false deny, only inside a secret dir. The parent residual stands
 // (`grep -r x .` from the dir holding the secret dir, `rg THROW` from the repo), as does K28's head with no tail.
 //
@@ -4246,9 +4247,11 @@ function main() {
       if (tool === 'Grep') {
         const grepPath = typeof data.tool_input.path === 'string' ? data.tool_input.path
           : (typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '');
-        if (namesKey(grepPath)) emitBlock('key-read', tool, grepPath);
-        const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';
+        // K33 Grep arm: the root resolves against the payload cwd, and an omitted path searches the cwd itself.
         hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+        const grepRoot = grepPath === '' ? '.' : grepPath;
+        if (namesKey(grepRoot)) emitBlock('key-read', tool, grepRoot);
+        const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';
         if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }
         if (glob !== '' && /\.ssh|\.aws/i.test(grepPath + ' ' + glob)) {
           const verdict = grepGlobVerdict(glob);

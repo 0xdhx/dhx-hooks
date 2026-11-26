@@ -704,6 +704,16 @@ expect('K33 key arm: cd .ssh && grep -r BEGIN . from the home dir', sbash('cd .s
 expect('K33 key arm: grep -r x .. from a dir under .ssh', sbash('grep -r x ..', path.join(sshCwd, 'sub')), 'block', K);
 expect('K33 key arm: grep -r x . from the home dir (a parent of .ssh: the residual)', sbash('grep -r x .', path.join(tmp, 'home')), 'allow');
 expect('K33 key arm: grep -r x . from a dir under .ssh (not the whole dir, as ~/.ssh/sub written)', sbash('grep -r x .', path.join(sshCwd, 'sub')), 'allow');
+// The Grep arm (K33, an extension): the Grep tool's root resolves against the payload cwd, and an omitted path searches
+// the cwd. Every BLOCK cell exits 0 on 496d1db1's build (the key arm's): the root was read against the hook process's
+// cwd, and an omitted path never.
+const gtool = (cwd, p) => ({ tool_name: 'Grep', cwd, tool_input: p === undefined ? { pattern: 'x' } : { pattern: 'x', path: p } });
+expect('K33 Grep arm: Grep tool with no path in the secret dir', gtool(secDir), 'block', S);
+expect('K33 Grep arm: Grep tool path . in the secret dir', gtool(secDir, '.'), 'block', S);
+expect('K33 Grep arm: Grep tool path .. from a dir under the secret dir', gtool(path.join(secDir, 'sub'), '..'), 'block', S);
+expect('K33 Grep arm: Grep tool with no path in .ssh (key class)', gtool(path.join(tmp, 'home', '.ssh')), 'block', K);
+expect('K33 Grep arm: Grep tool with no path in the repo (a parent: the residual)', gtool(repo), 'allow');
+expect('K33 Grep arm: Grep tool path docker/other in the repo', gtool(repo, 'docker/other'), 'allow');
 expect('K33: grep -r x docker/ from the repo (the parent residual, stated)', sbash('grep -r x docker/'), 'allow');
 expect('K33: grep -r x . from docker/other (the prompt\'s ALLOW cell)', sbash('grep -r x .', dockerOther), 'allow');
 expect('K33: rg THROW from the repo (the implicit root is a parent: the residual)', sbash('rg THROW'), 'allow');
@@ -1345,6 +1355,8 @@ expectMutant('negative control: without the implicit root, grep -r THROW in the 
 expectMutant('negative control: reading the reserved word as the command, for i in 1; do grep -r THROW; done passes', mutant('no-behind-keywords', [NO_BEHIND_KEYWORDS]), sbash('for i in 1; do grep -r THROW; done', secDir), 'allow');
 const NO_DOT_KEY_ARM = ['      if (/[\\\\/]\\.(?:ssh|aws)$/i.test(abs)) hit = 2;\n', ''];
 expectMutant('negative control: without the key-class arm, grep -r BEGIN . in .ssh passes', mutant('no-dot-key-arm', [NO_DOT_KEY_ARM]), sbash('grep -r BEGIN .', path.join(tmp, 'home', '.ssh')), 'allow');
+const NO_GREP_ROOT = ["        const grepRoot = grepPath === '' ? '.' : grepPath;\n", '        const grepRoot = grepPath;\n'];
+expectMutant('negative control: without the omitted-path root, a Grep tool search with no path in the secret dir passes', mutant('no-grep-root', [NO_GREP_ROOT]), { tool_name: 'Grep', cwd: secDir, tool_input: { pattern: 'x' } }, 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
