@@ -82,10 +82,11 @@
 // `cat < $x`. When the scan above finds nothing, dhx/lib/shell-commands.js extracts the command
 // with every reference it can compute filled in (fillTopLevel; altValues reads `${x+w}` /
 // `${x:+w}`; srcWords keeps each filled command's words as written; readTargets lists each filled
-// input-redirect target). Each filled command is rebuilt as quoted words and scanned with this
-// guard's own rules, and it denies only when the as-written rebuild does not: the deny is the
-// value's, never a wrapper or keyword the extractor strips and this parser does not. A filled
-// one-word input-redirect value is checked like a written one. A reference with no computable
+// input-redirect target). Each filled command is rebuilt as quoted words (a word bash may
+// pathname-expand keeps its pattern characters bare, K25) and scanned with this guard's own rules,
+// and it denies only when the as-written rebuild does not: the deny is the value's, never a wrapper
+// or keyword the extractor strips and this parser does not. A filled one-word input-redirect value
+// is checked like a written pattern word (K25). A reference with no computable
 // value is not denied; an extraction past its work budget adds nothing (the scan above ran).
 // Residuals: a name the string assigns twice offers both values (the table is order-blind),
 // and inside one command already deniable as written the value's deny is not reported.
@@ -198,6 +199,17 @@
 // each directory in the set, `~name` as that user's home from /etc/passwd (an unknown name stays literal). Not
 // read (stated): a value no rule shows (an unassigned variable, `$(git rev-parse --show-toplevel)`, `$(cat f)`)
 // takes no step; an `$OLDPWD` inherited from before the call is unknown; a user only NSS knows stays literal.
+//
+// A PATTERN HELD IN A VARIABLE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K25).
+// bash does no pathname expansion on an assignment and does on an unquoted reference, but the FILLED VALUES pass
+// rebuilt each filled word single-quoted, so `p=openai_api_ke?; cat $p`, `d=~/.s?h; cat $d/*`,
+// `d=~/.a?s/cred*; cat $d` and `p=openai_api_ke?; cat < $p` read the file with exit 0 while the same words
+// written literally are refused. A filled word the shared extractor marks as globbed (its `globs`) is now rebuilt
+// with `*`, `?`, `[`, `]` and a leading `~` bare, so every pattern rule judges it as it judges a written pattern. A
+// quoted reference (`cat "$p"`) stays the literal name bash opens. A filled input-redirect target is judged as a
+// pattern whatever its quoting (operator ruling 2026-11-25): `cat < "$p"` holding a literal `?` that selects a
+// protected name is a false deny. Not read (stated): a word mixing quoting with a filled pattern (`cat "./"$p`),
+// which the extractor does not list in `globs` and its record cannot tell from a wholly double-quoted word.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3284,17 +3296,33 @@ function normalizeKimiPayload(data) {
 // check 4 selects this guard's replays by the extraction they give (scripts/extractor-stream-split.js).
 const FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
 
+// A filled word rebuilt for the rescan with bash's pattern characters unquoted (K25): `*`, `?`, `[` and `]`,
+// the bracket-expression characters and a leading `~` stay bare, every other run is single-quoted.
+function shQuotePattern(s) {
+  let out = '';
+  let run = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (/[*?[\]A-Za-z0-9_.\/,:=+%@^!-]/.test(ch) || (ch === '~' && i === 0)) {
+      if (run !== '') { out += shQuote(run); run = ''; }
+      out += ch;
+    } else run += ch;
+  }
+  return run !== '' ? out + shQuote(run) : out;
+}
 // FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
 function filledValueRead(command) {
   if (!command.includes('$')) return null;
   const ex = filledExtraction(command);
   for (const r of ex.reads || []) {
     if (namesKeyOperand(r.src)) continue;
-    for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };
+    // K25: a filled redirect target is judged as a pattern (operator ruling 2026-11-25).
+    for (const v of r.vals) if (namesKeyOperand(v, true)) return { code: 'key-read', text: v };
   }
   for (const c of ex.commands) {
     if (!Array.isArray(c.src) || !Array.isArray(c.words) || !c.words.length) continue;
-    const hit = scanBashCommand(c.words.map(shQuote).join(' '));
+    const pat = new Set(c.globs || []);
+    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w) : shQuote(w))).join(' '));
     if (hit === null) continue;
     // The deny text is chosen from these two (emitBlock); the as-written rescan may reset them.
     const code = hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code;

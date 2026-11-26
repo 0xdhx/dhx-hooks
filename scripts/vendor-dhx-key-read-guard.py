@@ -53,6 +53,8 @@ component selecting `.aws`, a literal `credentials` in a directory-set `.aws`, a
 K23 also reads a pattern directory component selecting `.ssh`, and a pattern last component as the whole `.ssh` / `.aws`.
 K24 steps the directory set for a target held in a variable or built by a substitution: a value the shared extractor
 fills, `$PWD` / `$OLDPWD` / `$HOME` and `~+` / `~-` / `~user`, and the operands of a name-producing substitution.
+K25 rebuilds a filled word bash may pathname-expand (the extractor's `globs`) with its pattern characters bare, and
+judges every filled input-redirect target as a pattern.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -179,10 +181,11 @@ HEADER = f"""#!/usr/bin/env node
 // `cat < $x`. When the scan above finds nothing, dhx/lib/shell-commands.js extracts the command
 // with every reference it can compute filled in (fillTopLevel; altValues reads `${{x+w}}` /
 // `${{x:+w}}`; srcWords keeps each filled command's words as written; readTargets lists each filled
-// input-redirect target). Each filled command is rebuilt as quoted words and scanned with this
-// guard's own rules, and it denies only when the as-written rebuild does not: the deny is the
-// value's, never a wrapper or keyword the extractor strips and this parser does not. A filled
-// one-word input-redirect value is checked like a written one. A reference with no computable
+// input-redirect target). Each filled command is rebuilt as quoted words (a word bash may
+// pathname-expand keeps its pattern characters bare, K25) and scanned with this guard's own rules,
+// and it denies only when the as-written rebuild does not: the deny is the value's, never a wrapper
+// or keyword the extractor strips and this parser does not. A filled one-word input-redirect value
+// is checked like a written pattern word (K25). A reference with no computable
 // value is not denied; an extraction past its work budget adds nothing (the scan above ran).
 // Residuals: a name the string assigns twice offers both values (the table is order-blind),
 // and inside one command already deniable as written the value's deny is not reported.
@@ -295,6 +298,17 @@ HEADER = f"""#!/usr/bin/env node
 // each directory in the set, `~name` as that user's home from /etc/passwd (an unknown name stays literal). Not
 // read (stated): a value no rule shows (an unassigned variable, `$(git rev-parse --show-toplevel)`, `$(cat f)`)
 // takes no step; an `$OLDPWD` inherited from before the call is unknown; a user only NSS knows stays literal.
+//
+// A PATTERN HELD IN A VARIABLE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K25).
+// bash does no pathname expansion on an assignment and does on an unquoted reference, but the FILLED VALUES pass
+// rebuilt each filled word single-quoted, so `p=openai_api_ke?; cat $p`, `d=~/.s?h; cat $d/*`,
+// `d=~/.a?s/cred*; cat $d` and `p=openai_api_ke?; cat < $p` read the file with exit 0 while the same words
+// written literally are refused. A filled word the shared extractor marks as globbed (its `globs`) is now rebuilt
+// with `*`, `?`, `[`, `]` and a leading `~` bare, so every pattern rule judges it as it judges a written pattern. A
+// quoted reference (`cat "$p"`) stays the literal name bash opens. A filled input-redirect target is judged as a
+// pattern whatever its quoting (operator ruling 2026-11-25): `cat < "$p"` holding a literal `?` that selects a
+// protected name is a false deny. Not read (stated): a word mixing quoting with a filled pattern (`cat "./"$p`),
+// which the extractor does not list in `globs` and its record cannot tell from a wholly double-quoted word.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3986,6 +4000,41 @@ out = once(out, "  return steps.filter((w) => w.text !== '');\n}\n",
 # The FILLED VALUES pass reads the shared extraction.
 out = once(out, "  if (!command.includes('$')) return null;\n  const ex = extractCommands(command, { ...FILLED_OPTIONS });\n",
            "  if (!command.includes('$')) return null;\n  const ex = filledExtraction(command);\n", 'K24-filled-shared')
+
+# K25: A PATTERN HELD IN A VARIABLE (2026-11-25; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-reads-a-pattern-held-in-a-variable-as-literal-text-prompt.md, scope widened
+# by the operator to every redirect value). bash does no pathname expansion on an assignment and does on an unquoted
+# reference, but the FILLED VALUES pass rebuilt each filled command with every word single-quoted, so
+# `p=openai_api_ke?; cat $p`, `d=~/.s?h; cat $d/*` and `p=openai_api_ke?; cat < $p` read the file with exit 0. A word
+# the extractor marks as globbed (`c.globs`) is rebuilt with its `*`, `?` and `[` unquoted; a filled redirect
+# target is judged as a pattern (operator ruling: a quoted `< "$p"` holding a literal `?` is refused too, a false
+# deny measured on the corpus). A word mixing quoting with a filled pattern (`"./"$p`) is not in `globs` and stays
+# literal: the extractor's record cannot tell it from a wholly double-quoted word (filed).
+FILLEDPAT = r"""// A filled word rebuilt for the rescan with bash's pattern characters unquoted (K25): `*`, `?`, `[` and `]`,
+// the bracket-expression characters and a leading `~` stay bare, every other run is single-quoted.
+function shQuotePattern(s) {
+  let out = '';
+  let run = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (/[*?[\]A-Za-z0-9_.\/,:=+%@^!-]/.test(ch) || (ch === '~' && i === 0)) {
+      if (run !== '') { out += shQuote(run); run = ''; }
+      out += ch;
+    } else run += ch;
+  }
+  return run !== '' ? out + shQuote(run) : out;
+}
+"""
+out = once(out, "// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.\n",
+           FILLEDPAT + "// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.\n",
+           'K25-fns')
+out = once(out, "    for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };\n",
+           "    // K25: a filled redirect target is judged as a pattern (operator ruling 2026-11-25).\n"
+           "    for (const v of r.vals) if (namesKeyOperand(v, true)) return { code: 'key-read', text: v };\n", 'K25-reads')
+out = once(out, "    const hit = scanBashCommand(c.words.map(shQuote).join(' '));\n",
+           "    const pat = new Set(c.globs || []);\n"
+           "    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w) : shQuote(w))).join(' '));\n",
+           'K25-rebuild')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

@@ -519,6 +519,34 @@ expect('K24: cd ~nosuchuser/x && cat * (an unknown user stays literal)', sbash('
 expect('K24: d=<secret dir>; cd $d && ls', sbash('d=docker/secrets; cd $d && ls'), 'allow');
 expect('K24: d=<secret dir>; env -C $d true; cat * (the wrapper moves no shell)', sbash('d=docker/secrets; env -C $d true; cat *'), 'allow');
 expect('K24: cd "$(git rev-parse --show-toplevel)" && cat * (an unknown output takes no step)', sbash('cd "$(git rev-parse --show-toplevel)" && cat *'), 'allow');
+// A pattern held in a variable (K25, prompt 2026-11-25-key-read-guard-reads-a-pattern-held-in-a-variable-as-literal-
+// text; every redirect value a pattern by operator ruling). bash does not glob an assignment and does glob an unquoted
+// reference (reports/2026-11-25-key-read-guard-pattern-in-a-variable-evidence/bash-expansion.out). Every BLOCK cell
+// but the K24 edge exits 0 on 13e26615's build (HEAD's before K25); cwd = repo/other, as the prompt measured.
+const other = path.join(repo, 'other');
+expect('K25: p=openai_api_ke?; cat $p', sbash('p=openai_api_ke?; cat $p', other), 'block', S);
+expect('K25: d=~/.s?h; cat $d/*', bash('d=~/.s?h; cat $d/*'), 'block', K);
+expect('K25: d=~/.a?s/cred*; cat $d', bash('d=~/.a?s/cred*; cat $d'), 'block', K);
+expect('K25: p=openai_api_ke?; cat < $p (an input redirect)', sbash('p=openai_api_ke?; cat < $p', other), 'block', S);
+expect('K25: p=openai_api_ke?; cat 0< $p', sbash('p=openai_api_ke?; cat 0< $p', other), 'block', S);
+expect('K25: p=openai_api_ke?; cat < "$p" (every redirect value is a pattern: a false deny when the name is literal)', sbash('p=openai_api_ke?; cat < "$p"', other), 'block', S);
+expect('K25: p=openai_api_ke?; cat ${p}', sbash('p=openai_api_ke?; cat ${p}', other), 'block', S);
+expect("K25: p='openai_api_ke?'; cat $p (a quoted assignment still stores the pattern)", sbash("p='openai_api_ke?'; cat $p", other), 'block', S);
+expect('K25: p=openai_api_[j-l]ey; cat $p (a bracket expression)', sbash('p=openai_api_[j-l]ey; cat $p', other), 'block', S);
+expect('K25: p=openai_api_ke?; for f in $p; do cat "$f"; done', sbash('p=openai_api_ke?; for f in $p; do cat "$f"; done', other), 'block', S);
+expect('K25: d=~/.s?h; grep -r x $d (the whole .ssh directory)', bash('d=~/.s?h; grep -r x $d'), 'block', K);
+expect('K25 x K24: d=docker/secre?s; cd $d && cat * (a pattern cd target held in a variable)', sbash('d=docker/secre?s; cd $d && cat *'), 'block', S);
+expect('K25: p=openai_api_ke?; cat "$p" (a quoted reference: bash opens the literal name)', sbash('p=openai_api_ke?; cat "$p"', other), 'allow');
+expect('K25: d=~/.s?h; cat $d/*.pub', bash('d=~/.s?h; cat $d/*.pub'), 'allow');
+expect('K25: d=~/.a?s; cat $d/config', bash('d=~/.a?s; cat $d/config'), 'allow');
+expect('K25: p=README?; cat $p', sbash('p=README?; cat $p', other), 'allow');
+expect("K25: p='*.md'; cat $p", sbash("p='*.md'; cat $p"), 'allow');
+expect('K25: p=docker/secrets/*; ls $p (a listing reads nothing)', sbash('p=docker/secrets/*; ls $p'), 'allow');
+expect('K25: p=README?; cat < "$p" (a redirect value selecting no protected name)', sbash('p=README?; cat < "$p"', other), 'allow');
+// A wholly double-quoted word holding a loop variable over a pattern is never globbed: only `globs` words are
+// rebuilt as patterns (a rule taking every unknown pattern word refused this shape, ten such calls on the corpus).
+expect('K25: for f in */x.md; do sed -i "s/^| $f \\(| [^|]* \\)| x |/y/" t.md; done (a quoted sed program)',
+  sbash('for f in */x.md; do sed -i "s/^| $f \\(| [^|]* \\)| x |/y/" t.md; done'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -974,6 +1002,12 @@ expectMutant('negative control: without the variable rule on a filled value, d=$
 expectMutant('negative control: without the substitution reading, cd "$(echo <secret dir>)" && cat * passes', mutant('no-subst-dirs', [NO_SUBST_DIRS]), sbash('cd "$(echo docker/secrets)" && cat *'), 'allow');
 expectMutant('negative control: without the user lookup, cd ~<user>/… && cat * passes', mutant('no-user-home', [NO_USER_HOME]), sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'allow');
 expectMutant('negative control: dropping a substitution-only wrapper value, env -C "$(echo <secret dir>)" cat * passes', mutant('no-wrap-subs', [NO_WRAP_SUBS]), sbash('env -C "$(echo docker/secrets)" cat *'), 'allow');
+
+// K25 negative controls: each half of the pattern rebuild decides its cell.
+const NO_PATTERN_REBUILD = ['(pat.has(i) ? shQuotePattern(w) : shQuote(w))', 'shQuote(w)'];
+const NO_PATTERN_REDIRECT = ['    for (const v of r.vals) if (namesKeyOperand(v, true)) return', '    for (const v of r.vals) if (namesKeyOperand(v)) return'];
+expectMutant('negative control: without the pattern rebuild, p=openai_api_ke?; cat $p passes', mutant('no-pattern-rebuild', [NO_PATTERN_REBUILD]), sbash('p=openai_api_ke?; cat $p', other), 'allow');
+expectMutant('negative control: without the pattern redirect, p=openai_api_ke?; cat < $p passes', mutant('no-pattern-redirect', [NO_PATTERN_REDIRECT]), sbash('p=openai_api_ke?; cat < $p', other), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
