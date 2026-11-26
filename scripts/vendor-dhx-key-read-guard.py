@@ -69,6 +69,8 @@ every other producer's operands as patterns where the unquoted substitution's ou
 find tests for a pipe into xargs and for find's own -exec.
 K31 rebuilds a filled word mixing quoting with an unquoted reference to a pattern (the extractor's `globsMixed`,
 `cat "./"$p`) as K25 rebuilds a `globs` word, every pattern character bare.
+K32 lets the gate's cwd half test each directory a cd / pushd / wrapper directory option in the text steps to, as it
+tests the payload cwd (an unknown target is K28's unknown head), so `cd .. && cat */*/*` reaches the analyzer.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -209,7 +211,8 @@ HEADER = f"""#!/usr/bin/env node
 // inside one (`cat openai_api_ke?`) or a bare `*` after `cd <secret dir>` was never parsed. The Bash
 // gate now also passes a command holding a pattern word one of whose components selects a protected
 // name, a secret dir's basename, `.ssh` or `.aws`, and every command run inside a protected dir (or,
-// when it holds a pattern character, in an ancestor of a secret dir). A word bash expands (the
+// when it holds a pattern character, in an ancestor of a secret dir), at the payload cwd or, since K32, after a cd /
+// pushd / wrapper directory option in its text. A word bash expands (the
 // tokenizer's K15 `globBare`) that holds no protected word reaches the tests too: the DIRECTORY tests
 // first — the word resolved against every directory the command may be in (the payload cwd plus each
 // literal `cd` / `pushd` target, in order, never removed), a pattern matched component by component
@@ -402,6 +405,20 @@ HEADER = f"""#!/usr/bin/env node
 // `cd "$(git rev-parse --show-toplevel)" && cat *` stays allowed (stated, not read: `… && grep -r x *` and
 // `… && cat */*/*` after a head with no tail). The set never drops a head, so an absolute cd after one keeps it
 // (a false deny, never a miss).
+//
+// THE GATE READS CD TARGETS (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor transform K32). The
+// gate's cwd half tested the payload cwd only, and its pattern half skips a bare `*` / `?` run, so a command that cds
+// to an ancestor of a secret dir and reads through bare patterns only (`cd .. && cat */*/*`, `pushd .. && head */*/*`
+// from a subdirectory of the repo) never reached the analyzer, which refuses it: every secret in the dir was read with
+// exit 0. Operator ruling (2026-11-26, read literal cd targets): the cwd half also tests each directory a cd / pushd /
+// wrapper directory option (`env -C`, `sudo -D`) in the text steps to, in text order from the payload cwd (relative
+// targets resolved against every directory before them, none dropped), as it tests the payload cwd: inside a secret
+// dir, /run/secrets, .ssh or .aws always, an ancestor of a secret dir with a pattern character. A target holding an
+// expansion is K28's unknown head holding its literal tail: with no tail it may stand anywhere, so a command holding a
+// pattern character goes to the analyzer; with a tail, it is tested at each place that tail can run along a secret
+// dir's path. Text-level, as the other halves (a keyword inside a quoted body is read too). The analyzer is
+// unchanged: a bare-run-only word after a head with no tail is still not read (K28's stated residual), now from any
+// payload cwd.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -4777,6 +4794,208 @@ out = once(out, "const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);\n",
 out = once(out, "    const pat = new Set(c.globs || []);\n",
            "    // K31: a mixed-quoting word bash globs (`globsMixed`) is rebuilt as a pattern too.\n"
            "    const pat = new Set((c.globs || []).concat(c.globsMixed || []));\n", 'K31-rebuild')
+
+# K32: THE GATE READS CD TARGETS (2026-11-26; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-gate-reads-the-pattern-cwd-half-from-the-payload-cwd-only-prompt.md; operator
+# ruling: read literal cd targets). The gate's cwd half tested the payload cwd only and its pattern half skips a bare
+# `*` / `?` run, so `cd .. && cat */*/*` from a subdirectory of a repo holding a secret dir never reached the analyzer
+# (rc 0; the analyzer refuses it). The cwd half now also tests each directory a cd / pushd / wrapper directory option in
+# the text steps to, in text order from the payload cwd, as it tests the payload cwd; an unknown target is K28's
+# unknown head: with no literal tail it may stand anywhere (admitted when the command holds a pattern character), with
+# one it is tested where that tail can run.
+CDGATE = r"""// THE GATE READS CD TARGETS (dhx, 2026-11-26; vendor transform K32, operator ruling: read literal cd targets). The
+// cwd half also tests each directory a `cd` / `pushd` / wrapper directory option (`env -C`, `sudo -D`) in the text
+// steps to, in text order from the payload cwd (relative targets resolved against every directory before them, none
+// dropped), as it tests the payload cwd. A target holding an expansion is an unknown head holding its literal tail,
+// as K28 keeps it: with no tail it may stand anywhere, so a command holding a pattern character is admitted; with a
+// tail it is tested at each place that tail can run along a secret dir's path (inside: always; above: with a pattern
+// character). Text-level, as the other halves: a keyword anywhere in the text is read (inside a quoted body too, so
+// the dequoted pass reads `bash -c 'cd .. && …'`), over-approximating which steps run.
+const GATE_CD_ANY_RE = /(?:^|[\s;&|(){}!`'"])(?:cd|pushd|env|sudo)(?=[\s;&|)]|$)/;
+const GATE_CD_RE = /(?:^|[\s;&|(){}!`'"])(cd|pushd|env|sudo)(?=[\s;&|)]|$)/g;
+const GATE_WORD_END_RE = /[\s;&|()<>]/;
+const GATE_UNKNOWN = '\0';
+// Past MAX_GATE_STEPS steps, MAX_GATE_WORDS words read, or characters read beyond four times the text's length plus
+// MAX_GATE_CHARS (a word can run to the end of the text: an unclosed `${`), the scan stops and the call goes to the
+// analyzer; the bound keeps the scan linear in the text (a hook past its timeout runs the call unjudged).
+const MAX_GATE_STEPS = 64;
+const MAX_GATE_WORDS = 4096;
+const MAX_GATE_CHARS = 65536;
+function gateEsc(ch) { return /[*?[\]\\]/.test(ch) ? '\\' + ch : ch; }
+// The end (exclusive) of the expansion opening at text[j] === '$', or -1 for a literal `$`.
+function gateExpansionEnd(text, j) {
+  const n = text[j + 1];
+  if (n === '(') { const e = findParenClose(text, j + 2); return e === -1 ? text.length : e + 1; }
+  if (n === '{') {
+    let depth = 0;
+    let k = j + 1;
+    for (; k < text.length; k++) { if (text[k] === '{') depth++; else if (text[k] === '}' && --depth === 0) break; }
+    return k < text.length ? k + 1 : text.length;
+  }
+  if (n === "'") {
+    let k = j + 2;
+    while (k < text.length && text[k] !== "'") k += text[k] === '\\' ? 2 : 1;
+    return Math.min(k + 1, text.length);
+  }
+  if (n !== undefined && /[A-Za-z_]/.test(n)) { let k = j + 1; while (k < text.length && /\w/.test(text[k])) k++; return k; }
+  if (n !== undefined && /[0-9@*#?$!-]/.test(n)) return j + 2;
+  return -1;
+}
+function gateTickEnd(text, j) {
+  let k = j + 1;
+  while (k < text.length && text[k] !== '`') k += text[k] === '\\' ? 2 : 1;
+  return Math.min(k + 1, text.length);
+}
+// One shell word of `text` from `i`: quoting removed, a quoted or escaped pattern character escaped, each expansion
+// (and a `~name` / `~+` / `~-` head) replaced by GATE_UNKNOWN, a `~` head by the home directory. { text, end }, text
+// null at the end of a simple command.
+function gateWordAt(text, i) {
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i >= text.length || GATE_WORD_END_RE.test(text[i])) return { text: null, end: i };
+  const tilde = text[i] === '~';
+  let out = '';
+  while (i < text.length && !GATE_WORD_END_RE.test(text[i])) {
+    const c = text[i];
+    if (c === '\\') { if (i + 1 < text.length && text[i + 1] !== '\n') out += gateEsc(text[i + 1]); i += 2; continue; }
+    if (c === "'") { let k = i + 1; for (; k < text.length && text[k] !== "'"; k++) out += gateEsc(text[k]); i = k + 1; continue; }
+    if (c === '$' && text[i + 1] === '"') { i++; continue; }
+    if (c === '"') {
+      let k = i + 1;
+      while (k < text.length && text[k] !== '"') {
+        const d = text[k];
+        if (d === '\\' && k + 1 < text.length && '$`"\\\n'.includes(text[k + 1])) {
+          if (text[k + 1] !== '\n') out += gateEsc(text[k + 1]);
+          k += 2;
+          continue;
+        }
+        if (d === '$' && text[k + 1] !== "'") {
+          const e = gateExpansionEnd(text, k);
+          if (e !== -1) { out += GATE_UNKNOWN; k = e; continue; }
+        }
+        if (d === '`') { out += GATE_UNKNOWN; k = gateTickEnd(text, k); continue; }
+        out += gateEsc(d);
+        k++;
+      }
+      i = k + 1;
+      continue;
+    }
+    if (c === '$') {
+      const e = gateExpansionEnd(text, i);
+      if (e !== -1) { out += GATE_UNKNOWN; i = e; continue; }
+    }
+    if (c === '`') { out += GATE_UNKNOWN; i = gateTickEnd(text, i); continue; }
+    out += c;
+    i++;
+  }
+  if (tilde && out[0] === '~') {
+    const slash = out.indexOf('/');
+    const user = slash === -1 ? out.slice(1) : out.slice(1, slash);
+    const rest = slash === -1 ? '' : out.slice(slash);
+    out = user === '' ? joinTail([], os.homedir().split('/'), false).map((x) => '/' + x).join('') + rest : GATE_UNKNOWN + rest;
+  }
+  return { text: out, end: i };
+}
+// The directory steps the text's cd / pushd / wrapper directory options take, in text order: each target word as
+// gateWordAt gives it, null for the home directory (a cd with no target). null past the step or word bound.
+function gateCdSteps(text) {
+  const steps = [];
+  let read = 0;
+  let chars = 0;
+  const charBound = 4 * text.length + MAX_GATE_CHARS;
+  GATE_CD_RE.lastIndex = 0;
+  let m;
+  while ((m = GATE_CD_RE.exec(text)) !== null) {
+    if (steps.length >= MAX_GATE_STEPS) return null;
+    const cd = m[1] === 'cd' || m[1] === 'pushd';
+    const words = [];
+    let j = m.index + m[0].length;
+    while (words.length < MAX_GATE_STEPS) {
+      if (++read > MAX_GATE_WORDS) return null;
+      const w = gateWordAt(text, j);
+      chars += w.end - j;
+      if (chars > charBound) return null;
+      if (w.text === null) break;
+      words.push(w.text);
+      j = w.end;
+      if (cd && !(w.text === '--' || /^-[LPe@n]+$/.test(w.text) || /^[+-]\d+$/.test(w.text))) break;
+    }
+    if (cd) {
+      const t = cdTargetWord(words.map((text) => ({ text })));
+      steps.push(t === null ? null : t.text);
+    } else {
+      // As scanCommand: a wrapper's directory option is read only when a command follows it (resolveCommand).
+      const ws = [m[1], ...words].map((text) => ({ text, subs: [] }));
+      if (resolveCommand(ws)) for (const w of wrapperChdirs(ws)) steps.push(w.text);
+    }
+  }
+  return steps;
+}
+// Whether a directory the command may stand in is tested in: `{ head, comps }`, an absolute path's components (or,
+// head true, an unknown head's tail), pattern components bare and literal ones escaped.
+function gateDirAdmits(e, glob) {
+  if (e.head && e.comps.length === 0) return glob;
+  if (!e.head && e.comps.some((c) => /^\.(?:ssh|aws)$/i.test(c))) return true;
+  const inv = secretInventory();
+  const above = [...inv.roots, '/run/secrets'];
+  for (const r of [...above, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')]) {
+    const ts = r.split('/').filter((c) => c !== '');
+    const last = e.head ? ts.length - 1 : 0;
+    for (let k = 0; k <= last; k++) {
+      const n = Math.min(e.comps.length, ts.length - k);
+      if (!componentsMatch(e.comps.slice(0, n), ts.slice(k, k + n))) continue;
+      if (e.comps.length >= ts.length - k) return true;
+      if (glob && above.includes(r)) return true;
+    }
+  }
+  return false;
+}
+function cdTargetGate(command, glob) {
+  if (!GATE_CD_ANY_RE.test(command)) return false;
+  let steps;
+  try { steps = gateCdSteps(command); } catch (e) {
+    if (e === SCAN_BUDGET_SPENT || e instanceof RangeError) return true;
+    throw e;
+  }
+  if (steps === null) return true;
+  let set = [];
+  if (typeof hookCwd === 'string' && hookCwd.startsWith('/')) set.push({ head: false, comps: joinTail([], hookCwd.split('/'), false) });
+  const home = joinTail([], os.homedir().split('/'), false);
+  for (const t of steps) {
+    if (t === '' || t === '-') continue;
+    const next = [...set];
+    const add = (e) => {
+      if (next.length < MAX_CD_DIRS && !next.some((x) => x.head === e.head && x.comps.join('/') === e.comps.join('/'))) next.push(e);
+    };
+    if (t === null) add({ head: false, comps: home });
+    else if (t.includes(GATE_UNKNOWN)) {
+      const tail = t.slice(t.lastIndexOf(GATE_UNKNOWN) + 1);
+      const slash = tail.indexOf('/');
+      add({ head: true, comps: slash === -1 ? [] : joinTail([], tail.slice(slash + 1).split('/'), true) });
+    } else if (t.startsWith('/')) add({ head: false, comps: joinTail([], t.split('/'), true) });
+    else for (const e of set) add({ head: e.head, comps: joinTail(e.comps, t.split('/'), true) });
+    set = next;
+  }
+  return set.some((e) => gateDirAdmits(e, glob));
+}
+
+"""
+out = once(out, "// The Bash gate's cwd half: inside a secret dir, /run/secrets, .ssh or .aws always; in an ancestor of a\n"
+                "// secret dir when the command holds a pattern character (`cat */*` from the parent reads the dir).\n"
+                "function cwdGate(command) {\n  const c = hookCwd;\n  if (typeof c !== 'string' || c === '') return false;\n"
+                "  if (/[\\\\/]\\.(?:ssh|aws)(?:[\\\\/]|$)/i.test(c)) return true;\n  const glob = /[*?[]/.test(command);\n"
+                "  for (const r of [...secretInventory().roots, '/run/secrets']) {\n    if (c === r || c.startsWith(r + '/')) return true;\n"
+                "    if (glob && (c === '/' || r.startsWith(c + '/'))) return true;\n  }\n  return false;\n}\n",
+           CDGATE +
+           "// The Bash gate's cwd half: inside a secret dir, /run/secrets, .ssh or .aws always; in an ancestor of a\n"
+           "// secret dir when the command holds a pattern character (`cat */*` from the parent reads the dir). The payload\n"
+           "// cwd, then (K32) each directory a cd / pushd / wrapper directory option in the text steps to.\n"
+           "function cwdGate(command) {\n  const c = hookCwd;\n  const glob = /[*?[]/.test(command);\n"
+           "  if (typeof c === 'string' && c !== '') {\n"
+           "    if (/[\\\\/]\\.(?:ssh|aws)(?:[\\\\/]|$)/i.test(c)) return true;\n"
+           "    for (const r of [...secretInventory().roots, '/run/secrets']) {\n      if (c === r || c.startsWith(r + '/')) return true;\n"
+           "      if (glob && (c === '/' || r.startsWith(c + '/'))) return true;\n    }\n  }\n"
+           "  // K32: each directory a cd / pushd / wrapper directory option in the text steps to, tested as the payload cwd is.\n"
+           "  return cdTargetGate(command, glob);\n}\n", 'K32-gate')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

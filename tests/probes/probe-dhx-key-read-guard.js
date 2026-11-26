@@ -650,6 +650,26 @@ expect('K28: cd "$REPO" && cd <secret dir> && ls', sbash('cd "$REPO" && cd docke
 expect('K28: cd "$REPO/docker/other" && cat ../README.md', sbash('cd "$REPO/docker/other" && cat ../README.md', other), 'allow');
 expect('K28: cd "$REPO" && cd "docker/secre?s" && cat * (a quoted pattern cd is the literal name)', sbash('cd "$REPO" && cd "docker/secre?s" && cat *', other), 'allow');
 expect('K28: cd "$REPO/docker/secre?s" && cat ../other/* (a quoted pattern tail stays literal in the head)', sbash('cd "$REPO/docker/secre?s" && cat ../other/*', other), 'allow');
+// The gate reads cd targets (K32, prompt 2026-11-25-key-read-guard-gate-reads-the-pattern-cwd-half-from-the-payload-
+// cwd-only; operator ruling: read literal cd targets). cwd = repo/other (or repo/other/sub), an ancestor of no secret
+// dir; every word a bare `*` run. Every BLOCK cell exits 0 on 70ca3d05's build (HEAD's before K32): the gate's cwd half
+// tested the payload cwd only, so none reached the analyzer; real bash prints the secret for each
+// (reports/2026-11-26-key-read-guard-gate-cd-targets-evidence/).
+const otherSub = path.join(other, 'sub');
+expect('K32: cd .. && cat */*/* (the prompt\'s row)', sbash('cd .. && cat */*/*', other), 'block', S);
+expect('K32: cd .. && head -n 5 */*/*', sbash('cd .. && head -n 5 */*/*', other), 'block', S);
+expect('K32: pushd .. && cat */*/*', sbash('pushd .. && cat */*/*', other), 'block', S);
+expect('K32: (cd .. && cat */*/*) (a subshell)', sbash('(cd .. && cat */*/*)', other), 'block', S);
+expect("K32: bash -c 'cd .. && cat */*/*' (a quoted body: the dequoted pass)", sbash("bash -c 'cd .. && cat */*/*'", other), 'block', S);
+expect('K32: cd ".." && cat */*/* (a quoted target)', sbash('cd ".." && cat */*/*', other), 'block', S);
+expect('K32: cd <repo, absolute> && cat */*/*', sbash(`cd ${repo} && cat */*/*`, other), 'block', S);
+expect('K32: cd ../.. && cat */*/* from repo/other/sub', sbash('cd ../.. && cat */*/*', otherSub), 'block', S);
+expect('K32: cd .. && cd .. && cat */*/* from repo/other/sub (resolved in order)', sbash('cd .. && cd .. && cat */*/*', otherSub), 'block', S);
+expect('K32: cd "$T/repo" && cat */*/* (an unknown head whose tail runs above the secret dir)', sbash('cd "$T/repo" && cat */*/*', other), 'block', S);
+expect('K32: cd "$T" && cat repo/*/*/* (an unknown head with no tail, then a pattern)', sbash('cd "$T" && cat repo/*/*/*', other), 'block', S);
+expect('K32: 64 × cd . then cd .. && cat */*/* (past the step bound the call goes to the analyzer)', sbash('cd . && '.repeat(64) + 'cd .. && cat */*/*', other), 'block', S);
+expect('K32: cd .. && cat */README.md (the prompt\'s ALLOW cell)', sbash('cd .. && cat */README.md', other), 'allow');
+expect('K32: cd .. && ls */*/* (a listing reads nothing)', sbash('cd .. && ls */*/*', other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
 // secret-path-a-substitution-prints; operator rulings: the pattern check, a variable assigned from the substitution).
 // Every BLOCK cell exits 0 on 4e71590b's build: producedKeyName read a substitution only when the key-class text was in
@@ -1260,6 +1280,19 @@ expectMutant('negative control: without the read from a head, cd "$(git rev-pars
 expectMutant('negative control: without the cd from a head, cd "$(git rev-parse …)" && cd <secret dir> && cat * passes', mutant('no-head-cd', [NO_HEAD_CD]), sbash(`${TOPLEVEL} && cd docker/secrets && cat *`, other), 'allow');
 expectMutant('negative control: taking a bare run alone, cd "$(git rev-parse …)" && cat * is refused', mutant('any-run', [ANY_RUN]), sbash(`${TOPLEVEL} && cat *`), 'block', S);
 expectMutant('negative control: without the literal escape, cd "$REPO/docker/secre?s" && cat * is refused', mutant('no-escape', [NO_ESCAPE]), sbash('cd "$REPO/docker/secre?s" && cat *'), 'block', S);
+
+// K32 negative controls: the cd-target term, the unknown head with no tail, the head's tail run and the in-order
+// resolution each decide a cell.
+const NO_CD_TARGET_GATE = ['  return cdTargetGate(command, glob);\n', '  return false;\n'];
+const NO_GATE_HEAD_ANYWHERE = ['  if (e.head && e.comps.length === 0) return glob;\n', '  if (e.head && e.comps.length === 0) return false;\n'];
+const NO_GATE_HEAD_RUN = ['    const last = e.head ? ts.length - 1 : 0;\n', '    const last = 0;\n'];
+const NO_GATE_ORDER = ['    else for (const e of set) add(', '    else for (const e of set.slice(0, 1)) add('];
+expectMutant('negative control: without the cd-target term, cd .. && cat */*/* from repo/other passes', mutant('no-cd-target-gate', [NO_CD_TARGET_GATE]), sbash('cd .. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the head-anywhere rule, cd "$T" && cat repo/*/*/* passes', mutant('no-gate-head-anywhere', [NO_GATE_HEAD_ANYWHERE]), sbash('cd "$T" && cat repo/*/*/*', other), 'allow');
+expectMutant('negative control: without the head\'s tail run, cd "$T/repo" && cat */*/* passes', mutant('no-gate-head-run', [NO_GATE_HEAD_RUN]), sbash('cd "$T/repo" && cat */*/*', other), 'allow');
+expectMutant('negative control: resolving from the payload cwd only, cd .. && cd .. && cat */*/* from repo/other/sub passes', mutant('no-gate-order', [NO_GATE_ORDER]), sbash('cd .. && cd .. && cat */*/*', otherSub), 'allow');
+const GATE_BOUND_DROPS = ['    if (steps.length >= MAX_GATE_STEPS) return null;\n', '    if (steps.length >= MAX_GATE_STEPS) break;\n'];
+expectMutant('negative control: dropping the steps past the bound, 64 × cd . then cd .. && cat */*/* passes', mutant('gate-bound-drops', [GATE_BOUND_DROPS]), sbash('cd . && '.repeat(64) + 'cd .. && cat */*/*', other), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
