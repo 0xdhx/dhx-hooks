@@ -104,7 +104,8 @@
 // then the NAME test anywhere: a pattern selecting a protected name is refused from any cwd, as a
 // literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: `cd -` adds nothing
 // (the set already holds every directory the command stood in); a target held in a variable or a substitution
-// steps to a value K24 can show, else to each secret dir its literal tail can end (K26); a cd inside a subshell is kept for the rest of the command (a false
+// steps to a value K24 can show, else to each secret dir its literal tail can end (K26) and stays in the set as an
+// unknown head a later relative word is tail-matched from (K28); a cd inside a subshell is kept for the rest of the command (a false
 // deny, never a miss); CDPATH is not read.
 //
 // WORDS NO PROGRAM OPENS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
@@ -224,10 +225,9 @@
 // call scans from a word holding a substitution (`d=$(echo …)`, `export d="$(…)/x"`, backticks), is read as that
 // word followed by the target's rest, as K24 reads a substitution written in the target (a known producer's
 // operands; an unknown one by its tail). Assignments are taken together and order-blind, as the filled targets are.
-// A target the extractor fills, or whose head such an assignment shows, takes no tail step. Not read (stated): a
-// tail naming a PARENT of a secret dir (`cd "$REPO/docker" && cat secrets/*`); an unknown target with no tail
-// followed by a relative cd (`cd "$REPO" && cd docker/secrets`, judged from the payload cwd only); a head reference
-// after the first component (`cd "$PWD/$d"`) is read by its tail only.
+// A target the extractor fills, or whose head such an assignment shows, takes no tail step. A relative word after
+// such a target (no tail, or a tail naming a parent of a secret dir) is read from its unknown head since K28. Not
+// read (stated): a head reference after the first component (`cd "$PWD/$d"`) is read by its tail only.
 //
 // A CONFIGURED SECRET PATH A SUBSTITUTION PRINTS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
 // transform K27). A read operand built by a name-producing substitution (producedKeyName) was read only when the key-
@@ -242,6 +242,23 @@
 // by the operand's rest, for both classes; an input-redirect target built either way is read as such an operand is.
 // Not read (stated): a producer operand bash does not pathname-expand that the unquoted substitution's own output
 // expansion does (`cat $(echo 'docker/secret?/o*y')`), and a `find -name` pattern.
+//
+// AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
+// K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
+// naming a parent of a secret dir, a later relative word was judged from the payload cwd only:
+// `cd "$(git rev-parse --show-toplevel)" && cat docker/secrets/*`, `… && cd docker/secrets && cat *` and
+// `cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*` read every secret in the dir with exit 0 from a
+// subdirectory of the repo. Operator ruling (2026-11-25, the unknown-cwd marker): such a target also leaves an
+// UNKNOWN HEAD in the set, holding its literal tail (possibly none). A later relative cd from it joins the set as a
+// head holding the combined tail (the head's components, then the target's; `.` dropped, `..` taking back one) and
+// steps to every secret dir and ~/.ssh / ~/.aws that combined tail ends, as K26 steps a target. A later relative read
+// word is read from each place the head can stand: each proper ancestor of a secret dir, a secret file, ~/.ssh or
+// ~/.aws down which the combined tail runs, the word then judged there by the directory tests as any word is. A
+// component of a word bash does not pathname-expand is kept literal. On that path at least one component must be
+// more than a bare `*` / `?` run: a bare run alone names no directory, as the name test anywhere leaves it, so
+// `cd "$(git rev-parse --show-toplevel)" && cat *` stays allowed (stated, not read: `… && grep -r x *` and
+// `… && cat */*/*` after a head with no tail). The set never drops a head, so an absolute cd after one keeps it
+// (a false deny, never a miss).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -758,7 +775,79 @@ function fragmentNamesSecret(frag) {
 // in order and never removed (a subshell's cd stays: a false deny, never a miss). Reset per Bash call.
 const MAX_CD_DIRS = 32;
 let cdDirs = null;
-function dirsNow() { return cdDirs || [hookCwd]; }
+function dirsNow() { return dirsAll().filter((d) => d[0] !== UNKNOWN_HEAD); }
+// AN UNKNOWN HEAD IN THE DIRECTORY SET (K28, operator ruling 2026-11-25: the unknown-cwd marker). A cd target whose
+// head no rule shows leaves an entry: UNKNOWN_HEAD, then its literal tail's components `/`-joined (a component of a
+// word bash does not pathname-expand stored with its pattern characters escaped). dirsNow() holds the real
+// directories only; a relative cd or read word is also tail-matched from each head (joinTail, tailEnds, unknownPaths).
+const UNKNOWN_HEAD = '\0';
+function dirsAll() { return cdDirs || [hookCwd]; }
+function unknownTails() {
+  const out = [];
+  for (const d of dirsAll()) if (d[0] === UNKNOWN_HEAD) out.push(d.slice(1).split('/').filter((c) => c !== ''));
+  return out;
+}
+function addUnknownHead(comps) {
+  const all = dirsAll();
+  const m = UNKNOWN_HEAD + comps.join('/');
+  if (!all.includes(m) && all.length < MAX_CD_DIRS) cdDirs = [...all, m];
+}
+// `parts` after the components `base`: `.` and empty dropped, `..` taking back the last one (with none left, the
+// unknown head absorbs it); a part of a word bash does not pathname-expand (`bare` false) holding a pattern character
+// is escaped, so it matches only itself.
+function joinTail(base, parts, bare) {
+  const out = [...base];
+  for (const c of parts) {
+    if (c === '' || c === '.') continue;
+    if (c === '..') out.pop();
+    else out.push(!bare && /[*?[\]]/.test(c) ? c.replace(/[*?[\]\\]/g, '\\$&') : c);
+  }
+  return out;
+}
+// Every secret dir and ~/.ssh / ~/.aws whose path ENDS with the components `comps`, each matched as a pattern
+// component (an escaped one is literal): K26's tail match, shared with K28's relative cd from a head.
+function tailEnds(comps) {
+  if (!comps.length) return [];
+  const out = [];
+  for (const r of [...secretInventory().roots, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')]) {
+    const cs = r.split('/').filter((c) => c !== '');
+    if (cs.length < comps.length) continue;
+    if (componentsMatch(comps, cs.slice(cs.length - comps.length))) out.push({ text: r, globBare: false });
+  }
+  return out;
+}
+// The absolute paths a relative word `f` names from each unknown head in the set: from each proper ancestor of a
+// secret dir, a secret file, ~/.ssh or ~/.aws down which the combined tail (the head's components, then the word's)
+// runs, with at least one component on that path more than a bare `*` / `?` run (a bare run alone names no
+// directory, as the name test anywhere leaves it). [] for an absolute word or a set with no head.
+function unknownPaths(f) {
+  const tails = unknownTails();
+  if (!tails.length || typeof f !== 'string' || f === '') return [];
+  const e = expandHome(f);
+  if (path.isAbsolute(e)) return [];
+  const inv = secretInventory();
+  const targets = [...inv.roots, ...inv.files, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')];
+  const out = new Set();
+  for (const m of tails) {
+    const cs = joinTail(m, e.split('/'), true);
+    if (!cs.length) continue;
+    for (const tgt of targets) {
+      const ts = tgt.split('/').filter((c) => c !== '');
+      for (let k = 0; k < ts.length; k++) {
+        const on = cs.slice(0, ts.length - k);
+        if (on.every((c) => /^[*?]+$/.test(c)) || !componentsMatch(on, ts.slice(k, k + on.length))) continue;
+        out.add('/' + [...ts.slice(0, k), ...cs].join('/'));
+      }
+    }
+  }
+  return [...out];
+}
+// The absolute paths a word names: resolved against every directory in the set, then from each unknown head.
+function dirsResolve(f) {
+  const out = dirsNow().map((d) => path.resolve(d, expandHome(f)));
+  for (const p of unknownPaths(f)) out.push(p);
+  return out;
+}
 
 // A word's fragments as the name tests read them, cut at `sep` everywhere except inside a bracket expression
 // bash reads (dhx/lib/bash-bracket.js parseBracket): in bash `=` and `,` are ordinary word characters, and the
@@ -866,8 +955,7 @@ function pathPatternSelectsSecret(pat) {
 // or a pattern path selecting one.
 function dirsSelectSecret(f) {
   const inv = secretInventory();
-  for (const d of dirsNow()) {
-    const abs = path.resolve(d, expandHome(f));
+  for (const abs of dirsResolve(f)) {
     if (/[*?[]/.test(abs)) {
       if ((expandBraces(abs) || [abs]).some(pathPatternSelectsSecret)) return true;
       continue;
@@ -916,8 +1004,8 @@ function credentialsInDirs(tok) {
   if (!/credentials/i.test(tok) || tok.includes('$') || tok.includes('`')) return false;
   for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
     if (!/credentials$/i.test(frag)) continue;
-    for (const d of dirsNow()) {
-      if (/(^|[\\/])\.aws[\\/]credentials$/i.test(path.resolve(d, expandHome(frag)))) { secretHit = false; return true; }
+    for (const abs of dirsResolve(frag)) {
+      if (/(^|[\\/])\.aws[\\/]credentials$/i.test(abs)) { secretHit = false; return true; }
     }
   }
   return false;
@@ -962,8 +1050,7 @@ function patternNamesProtected(tok) {
       if (f === '' || !/[*?[]/.test(f)) continue;
       if (!f.includes('$') && !f.includes('`')) {
         if (dirsSelectSecret(f)) { secretHit = true; return true; }
-        for (const d of dirsNow()) {
-          const abs = path.resolve(d, expandHome(f));
+        for (const abs of dirsResolve(f)) {
           if (/[\\/]\.(?:ssh|aws)[\\/]/i.test(abs) && fragmentNamesKey(abs)) { secretHit = false; return true; }
           if (keyDirPatternSelects(abs)) { secretHit = false; return true; }
         }
@@ -994,12 +1081,14 @@ function stepDirs(operands, reading) {
 // each value heldDirTargets shows it holds (K24; `held`: a value, never expanded again).
 function stepDirTo(w, reading, held) {
   if (w !== null && w.text === '-') return;
+  if (w !== null && Array.isArray(w.unknownTail)) { addUnknownHead(w.unknownTail); return; }
   if (w !== null && (w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) {
     if (held !== true) for (const v of heldDirTargets(w, reading)) stepDirTo(v, reading, true);
     return;
   }
   const t = w === null || w.text === '~' ? os.homedir() : expandHome(w.text);
-  const next = new Set(dirsNow());
+  const heads = unknownTails();
+  const next = new Set(dirsAll());
   for (const d of dirsNow()) {
     if (next.size >= MAX_CD_DIRS) break;
     const abs = path.resolve(d, t);
@@ -1010,6 +1099,15 @@ function stepDirTo(w, reading, held) {
         if ((expandBraces(abs) || [abs]).some((a) => { const ps = a.split('/'); return ps.length === cs.length && componentsMatch(ps, cs); })) next.add(r);
       }
     } else next.add(abs);
+  }
+  // K28: from each unknown head, a relative target's combined tail joins the set as a head, and every secret dir,
+  // ~/.ssh and ~/.aws it ends is stepped to (K26's tail match).
+  if (w !== null && !path.isAbsolute(t)) {
+    for (const m of heads) {
+      const comps = joinTail(m, t.split('/'), w.globBare === true);
+      for (const r of tailEnds(comps)) if (next.size < MAX_CD_DIRS) next.add(r.text);
+      if (next.size < MAX_CD_DIRS) next.add(UNKNOWN_HEAD + comps.join('/'));
+    }
   }
   cdDirs = [...next];
 }
@@ -1089,29 +1187,17 @@ function lastRefEnd(t) {
 }
 // A target whose head no rule shows: every secret dir and ~/.ssh / ~/.aws whose path ENDS with the whole literal
 // components after its last expansion (the head, and a component it only begins, read as any leading components;
-// `.` dropped, `..` taking back the component before it). [] when no whole component follows.
+// `.` dropped, `..` taking back the component before it), none when no whole component follows; then (K28) its
+// unknown head, `{ unknownTail }`.
 function tailDirTargets(w) {
   const t = w.text;
   let end = lastRefEnd(t);
   if (Array.isArray(w.subPos)) for (const p of w.subPos) if (p && typeof p.at === 'number' && p.at > end) end = p.at;
   const tail = t.slice(end);
   const slash = tail.indexOf('/');
-  if (slash === -1) return [];
-  const comps = [];
-  for (const c of tail.slice(slash + 1).split('/')) {
-    if (c === '' || c === '.') continue;
-    if (c === '..') comps.pop();
-    else comps.push(c);
-  }
-  if (!comps.length) return [];
-  const out = [];
-  for (const r of [...secretInventory().roots, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')]) {
-    const cs = r.split('/').filter((c) => c !== '');
-    if (cs.length < comps.length) continue;
-    const last = cs.slice(cs.length - comps.length);
-    if (w.globBare === true ? componentsMatch(comps, last) : comps.every((c, i) => c === last[i])) out.push({ text: r, globBare: false });
-  }
-  return out;
+  const comps = slash === -1 ? [] : joinTail([], tail.slice(slash + 1).split('/'), w.globBare === true);
+  // K28: the target also leaves its unknown head, holding this tail (possibly none).
+  return [...tailEnds(comps), { text: '', unknownTail: comps }];
 }
 // A VARIABLE HOLDING A SUBSTITUTION (K26, operator ruling 2026-11-25: the guard reads the assignment). Every
 // `NAME=` word built from a substitution in any text this call scanned (`d=$(echo …)`, `export d="$(…)"`), by

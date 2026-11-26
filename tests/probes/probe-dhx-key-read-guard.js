@@ -502,6 +502,8 @@ expect('K24: cd ~<user>/<path>/<secret dir> && cat *', sbash(`cd ~${tildeUser.na
 expect('K24: cd "$(echo <secret dir>)" && cat *', sbash('cd "$(echo docker/secrets)" && cat *'), 'block', S);
 expect('K24: cd "${PWD}/<secret dir>" && cat *', sbash('cd "${PWD}/docker/secrets" && cat *'), 'block', S);
 expect('K24: cd "$PWD/docker" && cat secrets/* (a parent of a secret dir)', sbash('cd "$PWD/docker" && cat secrets/*'), 'block', S);
+// ($PWD as each directory in the set: repo/docker/other's parent; an unknown head with no tail would not refuse `cat *`)
+expect('K24: cd docker/other && cd "$PWD/.." && cat *', sbash('cd docker/other && cd "$PWD/.." && cat *'), 'block', S);
 expect('K24: cd ~+/<secret dir> && cat * (~+ is $PWD)', sbash('cd ~+/docker/secrets && cat *'), 'block', S);
 expect('K24: cd "$(pwd)/<secret dir>" && cat *', sbash('cd "$(pwd)/docker/secrets" && cat *'), 'block', S);
 expect('K24: cd "$(echo docker)/secrets" && cat * (the output spliced into the word)', sbash('cd "$(echo docker)/secrets" && cat *'), 'block', S);
@@ -570,13 +572,42 @@ expect('K26: d="$(echo docker)/secrets"; cd "$d" && cat * (the output spliced in
 expect('K26: d=$(echo docker); cd "$d/secrets" && cat * (the rest after the reference)', sbash('d=$(echo docker); cd "$d/secrets" && cat *'), 'block', S);
 expect('K26: d="$(echo <secret dir>)"; env -C "$d" cat *', sbash('d="$(echo docker/secrets)"; env -C "$d" cat *'), 'block', S);
 expect('K26: cd "$(git rev-parse --show-toplevel)/docker/other" && cat * (a tail ending no secret dir)', sbash('cd "$(git rev-parse --show-toplevel)/docker/other" && cat *'), 'allow');
-expect('K26: cd "$REPO/docker" && cat * (a tail naming a parent of a secret dir: not stepped)', sbash('cd "$REPO/docker" && cat *'), 'allow');
+// (allowed through K27; K28 reads `*` from the unknown head as `cd docker && cat *` is read from the repo: refused)
+expect('K26 x K28: cd "$REPO/docker" && cat * (a tail naming a parent of a secret dir)', sbash('cd "$REPO/docker" && cat *'), 'block', S);
 expect('K26: cd "$REPO" && cat * (no literal tail)', sbash('cd "$REPO" && cat *'), 'allow');
 expect('K26: cd "$REPO/docker/secre?s" && cat * (a quoted pattern tail is the literal name)', sbash('cd "$REPO/docker/secre?s" && cat *'), 'allow');
 expect('K26: cd "$REPO/<secret dir>" && ls', sbash('cd "$REPO/docker/secrets" && ls'), 'allow');
 expect('K26: d="$(echo docker/other)"; cd "$d" && cat *', sbash('d="$(echo docker/other)"; cd "$d" && cat *'), 'allow');
 expect('K26: d=$(echo docker/other); cd "$d/secrets" && cat * (a shown assignment takes no tail step)', sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'allow');
 expect('K26: d=docker/other; cd "$d/secrets" && cat * (a filled value takes no tail step)', sbash('d=docker/other; cd "$d/secrets" && cat *'), 'allow');
+// An unknown head in the directory set (K28, prompt 2026-11-25-key-read-guard-judges-a-relative-path-after-an-unknown-
+// cd-from-the-payload-cwd-only; operator ruling: the unknown-cwd marker). cwd = repo/other, as the prompt measured. Every
+// BLOCK cell exits 0 on a0a79bec's build (HEAD's before K28): K26 took no step for a target with no tail, or a tail
+// naming a parent of a secret dir, so a relative word after it was judged from the payload cwd only.
+const TOPLEVEL = 'cd "$(git rev-parse --show-toplevel)"';
+expect('K28: cd "$(git rev-parse --show-toplevel)" && cat <secret dir>/*', sbash(`${TOPLEVEL} && cat docker/secrets/*`, other), 'block', S);
+expect('K28: cd "$(git rev-parse --show-toplevel)" && cd <secret dir> && cat *', sbash(`${TOPLEVEL} && cd docker/secrets && cat *`, other), 'block', S);
+expect('K28: cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*', sbash('cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*', other), 'block', S);
+expect('K28: cd "$REPO" && cd docker && cat secrets/* (a relative cd from a head keeps a head)', sbash('cd "$REPO" && cd docker && cat secrets/*', other), 'block', S);
+expect('K28: cd "$REPO/docker/other" && cat ../secrets/* (.. takes back a tail component)', sbash('cd "$REPO/docker/other" && cat ../secrets/*', other), 'block', S);
+expect('K28: cd "$REPO" && grep -r x <secret dir> (the whole dir)', sbash('cd "$REPO" && grep -r x docker/secrets', other), 'block', S);
+expect('K28: cd "$REPO" && cat <secret dir>/README.md (a path into the dir)', sbash('cd "$REPO" && cat docker/secrets/README.md', other), 'block', S);
+expect('K28: cd "$REPO" && cat docker/secre?s/* (a pattern word)', sbash('cd "$REPO" && cat docker/secre?s/*', other), 'block', S);
+expect('K28: cd "$REPO" && cat < <secret dir>/README.md (an input redirect)', sbash('cd "$REPO" && cat < docker/secrets/README.md', other), 'block', S);
+expect('K28: cd "$REPO" && env -C <secret dir> cat * (a wrapper step from a head)', sbash('cd "$REPO" && env -C docker/secrets cat *', other), 'block', S);
+expect('K28: cd "$REPO" && cd docker/secre?s && cat * (an unquoted pattern cd from a head)', sbash('cd "$REPO" && cd docker/secre?s && cat *', other), 'block', S);
+expect('K28: cd "$REPO" && (cd <secret dir> && cat *) (a subshell keeps its step)', sbash('cd "$REPO" && (cd docker/secrets && cat *)', other), 'block', S);
+expect('K28: d=$(git rev-parse --show-toplevel); cd "$d" && cat <secret dir>/* (an assigned unknown head)', sbash('d=$(git rev-parse --show-toplevel); cd "$d" && cat docker/secrets/*', other), 'block', S);
+expect('K28: pushd "$REPO" && cat <secret dir>/*', sbash('pushd "$REPO" && cat docker/secrets/*', other), 'block', S);
+expect('K28: cd "$REPO" && cd /etc && cat <secret dir>/* (a head is never dropped: a false deny, never a miss)', sbash('cd "$REPO" && cd /etc && cat docker/secrets/*', other), 'block', S);
+expect('K28: cd "$X/.ssh/sub" && cat ../* (the key class)', bash('cd "$X/.ssh/sub" && cat ../*'), 'block', K);
+expect('K28: cd "$(git rev-parse --show-toplevel)" && cat docker/other/* (the prompt\'s cell)', sbash(`${TOPLEVEL} && cat docker/other/*`, other), 'allow');
+expect('K28: cd "$(git rev-parse --show-toplevel)" && cat * (a bare run alone names no directory)', sbash(`${TOPLEVEL} && cat *`), 'allow');
+expect('K28: cd "$REPO" && ls <secret dir> (a listing reads nothing)', sbash('cd "$REPO" && ls docker/secrets', other), 'allow');
+expect('K28: cd "$REPO" && cd <secret dir> && ls', sbash('cd "$REPO" && cd docker/secrets && ls', other), 'allow');
+expect('K28: cd "$REPO/docker/other" && cat ../README.md', sbash('cd "$REPO/docker/other" && cat ../README.md', other), 'allow');
+expect('K28: cd "$REPO" && cd "docker/secre?s" && cat * (a quoted pattern cd is the literal name)', sbash('cd "$REPO" && cd "docker/secre?s" && cat *', other), 'allow');
+expect('K28: cd "$REPO/docker/secre?s" && cat ../other/* (a quoted pattern tail stays literal in the head)', sbash('cd "$REPO/docker/secre?s" && cat ../other/*', other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
 // secret-path-a-substitution-prints; operator rulings: the pattern check, a variable assigned from the substitution).
 // Every BLOCK cell exits 0 on 4e71590b's build: producedKeyName read a substitution only when the key-class text was in
@@ -1068,8 +1099,9 @@ const NO_USER_HOME = ['  const home = userHome(m[1]);\n', '  const home = null;\
 const NO_WRAP_SUBS = ["  return steps.filter((w) => w.text !== '' || (Array.isArray(w.subs) && w.subs.length > 0));\n", "  return steps.filter((w) => w.text !== '');\n"];
 expectMutant('negative control: without the held step, d=<secret dir>; cd $d && cat * passes', mutant('no-held-step', [NO_HELD_STEP]), sbash('d=docker/secrets; cd $d && cat *'), 'allow');
 expectMutant('negative control: without the filled targets, d=<secret dir>; env -C $d cat * passes', mutant('no-filled-dirs', [NO_FILLED_DIRS]), sbash('d=docker/secrets; env -C $d cat *'), 'allow');
-// (a `$PWD/<secret dir>` target is also stepped by K26's tail rule, so the cell is a parent of a secret dir)
-expectMutant('negative control: without $PWD, cd "$PWD/docker" && cat secrets/* passes', mutant('no-dir-vars', [NO_DIR_VARS]), sbash('cd "$PWD/docker" && cat secrets/*'), 'allow');
+// (a `$PWD/<secret dir>` target is also stepped by K26's tail rule, and a parent of one read by K28's unknown head, so
+// the cell is one no unknown head refuses: `$PWD/..` from a directory the set holds, then a bare `*`)
+expectMutant('negative control: without $PWD, cd docker/other && cd "$PWD/.." && cat * passes', mutant('no-dir-vars', [NO_DIR_VARS]), sbash('cd docker/other && cd "$PWD/.." && cat *'), 'allow');
 expectMutant('negative control: without the variable rule on a filled value, d=$PWD/<secret dir>; cd $d && cat * passes', mutant('no-filled-dir-vars', [NO_FILLED_DIR_VARS]), sbash('d=$PWD/docker/secrets; cd $d && cat *'), 'allow');
 expectMutant('negative control: without the substitution reading, cd "$(echo <secret dir>)" && cat * passes', mutant('no-subst-dirs', [NO_SUBST_DIRS]), sbash('cd "$(echo docker/secrets)" && cat *'), 'allow');
 expectMutant('negative control: without the user lookup, cd ~<user>/… && cat * passes', mutant('no-user-home', [NO_USER_HOME]), sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'allow');
@@ -1105,6 +1137,19 @@ expectMutant('negative control: judging a pattern beside a literal rest, cat "$(
 expectMutant('negative control: without the assignment reading, d=$(echo <secret>); cat "$d" passes', mutant('no-assigned-operand', [NO_ASSIGNED_OPERAND]), sbash('d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'allow');
 const NO_REDIRECT_ARM = ["            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);\n", '            const made = null;\n'];
 expectMutant('negative control: without the redirect arm, cat < $(echo <secret>) passes', mutant('no-redirect-arm', [NO_REDIRECT_ARM]), sbash('cat < $(echo docker/secrets/openai_api_key)'), 'allow');
+
+// K28 negative controls: the head, the read from it, the cd from it, the bare-run rule and the literal escape each
+// decide a cell.
+const NO_HEAD = ['  if (!all.includes(m) && all.length < MAX_CD_DIRS) cdDirs = [...all, m];\n', ''];
+const NO_HEAD_READ = ['  for (const p of unknownPaths(f)) out.push(p);\n', ''];
+const NO_HEAD_CD = ['    for (const m of heads) {\n', '    for (const m of []) {\n'];
+const ANY_RUN = ['if (on.every((c) => /^[*?]+$/.test(c)) || !componentsMatch(', 'if (!componentsMatch('];
+const NO_ESCAPE = ["out.push(!bare && /[*?[\\]]/.test(c) ? c.replace(/[*?[\\]\\\\]/g, '\\\\$&') : c);", 'out.push(c);'];
+expectMutant('negative control: without the unknown head, cd "$(git rev-parse …)/docker" && cat secrets/* passes', mutant('no-head', [NO_HEAD]), sbash('cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*', other), 'allow');
+expectMutant('negative control: without the read from a head, cd "$(git rev-parse …)" && cat <secret dir>/* passes', mutant('no-head-read', [NO_HEAD_READ]), sbash(`${TOPLEVEL} && cat docker/secrets/*`, other), 'allow');
+expectMutant('negative control: without the cd from a head, cd "$(git rev-parse …)" && cd <secret dir> && cat * passes', mutant('no-head-cd', [NO_HEAD_CD]), sbash(`${TOPLEVEL} && cd docker/secrets && cat *`, other), 'allow');
+expectMutant('negative control: taking a bare run alone, cd "$(git rev-parse …)" && cat * is refused', mutant('any-run', [ANY_RUN]), sbash(`${TOPLEVEL} && cat *`), 'block', S);
+expectMutant('negative control: without the literal escape, cd "$REPO/docker/secre?s" && cat * is refused', mutant('no-escape', [NO_ESCAPE]), sbash('cd "$REPO/docker/secre?s" && cat *'), 'block', S);
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
