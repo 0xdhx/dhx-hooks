@@ -116,7 +116,7 @@
 //
 // Check 10's design was settled by a /dhx:discuss mini pre-steer release; the commit-time evidence gate
 // reads the pointer line in the block comment below as a line of its own. BYPASS MODE carries out
-// .planning/backlog/2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-not-followed.md
+// .planning/backlog/shipped/2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-not-followed.md
 // (its evidence: reports/2026-11-25-cc-circuit-breakers-bypass-callees-evidence/).
 /*
 presteer-evidence: reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/presteer-release-1.json
