@@ -608,6 +608,15 @@ expect('K27: cat $(ls docker/othe?/READM?.md) (a pattern selecting no protected 
 expect('K27: d=$(echo <secret>); ls "$d"', sbash('d=$(echo docker/secrets/openai_api_key); ls "$d"'), 'allow');
 expect('K27: d=$(echo docker/other/README.md); cat "$d"', sbash('d=$(echo docker/other/README.md); cat "$d"'), 'allow');
 expect('K27: d=$(git rev-parse --show-toplevel); cat "$d/README.md" (an unknown producer)', sbash('d=$(git rev-parse --show-toplevel); cat "$d/README.md"'), 'allow');
+// The input-redirect arm (K27, its own commit): a redirect target built by a substitution, or held in a variable assigned
+// from one, read as an operand built so is. Every BLOCK cell exits 0 on 4d1fb15e's build, both classes.
+expect('K27 redirect: cat < $(echo <secret>)', sbash('cat < $(echo docker/secrets/openai_api_key)'), 'block', S);
+expect('K27 redirect: cat < "$(ls docker/secret?/openai_api_ke?)" (a pattern operand)', sbash('cat < "$(ls docker/secret?/openai_api_ke?)"'), 'block', S);
+expect('K27 redirect: d=$(echo <secret>); cat < "$d"', sbash('d=$(echo docker/secrets/openai_api_key); cat < "$d"'), 'block', S);
+expect('K27 redirect: cat < $(echo ~/.ssh/id_rsa) (key class)', bash('cat < $(echo ~/.ssh/id_rsa)'), 'block', K);
+expect('K27 redirect: d=$(echo ~/.ssh/id_rsa); cat < "$d" (key class)', bash('d=$(echo ~/.ssh/id_rsa); cat < "$d"'), 'block', K);
+expect('K27 redirect: cat < $(echo docker/other/README.md)', sbash('cat < $(echo docker/other/README.md)'), 'allow');
+expect('K27 redirect: echo x > $(echo <secret>) (an output redirect reads nothing)', sbash('echo x > $(echo docker/secrets/openai_api_key)'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -1094,6 +1103,8 @@ expectMutant('negative control: without the pattern flag, cat $(echo docker/secr
 const PATTERN_BESIDE_REST = ['namesKey(w.text, whole === true && w.globBare === true)) return w.text;', 'namesKey(w.text, w.globBare === true)) return w.text;'];
 expectMutant('negative control: judging a pattern beside a literal rest, cat "$(ls -d ~/.a?s)"/config is refused', mutant('pattern-beside-rest', [PATTERN_BESIDE_REST]), bash('cat "$(ls -d ~/.a?s)"/config'), 'block', K);
 expectMutant('negative control: without the assignment reading, d=$(echo <secret>); cat "$d" passes', mutant('no-assigned-operand', [NO_ASSIGNED_OPERAND]), sbash('d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'allow');
+const NO_REDIRECT_ARM = ["            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);\n", '            const made = null;\n'];
+expectMutant('negative control: without the redirect arm, cat < $(echo <secret>) passes', mutant('no-redirect-arm', [NO_REDIRECT_ARM]), sbash('cat < $(echo docker/secrets/openai_api_key)'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

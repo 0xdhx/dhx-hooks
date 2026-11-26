@@ -59,7 +59,7 @@ K26 steps a directory target whose head no rule shows to every secret dir and .s
 reads a `NAME=` assignment built from a substitution for a `$NAME` target.
 K27 reads a name-producing substitution the call's gate admits for configured secrets and patterns too (not only the
 key class), judges a bare pattern operand of its producer as a pattern when the output is the whole operand, and
-reads a `$NAME` read operand through a `NAME=` assignment built from a substitution.
+reads a `$NAME` read operand through a `NAME=` assignment built from a substitution; an input-redirect target too.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -343,9 +343,9 @@ HEADER = f"""#!/usr/bin/env node
 // producer operand bash pathname-expands is judged as a pattern, as the operand loop judges a written one (beside a
 // literal rest, `"$(ls -d ~/.a?s)"/config`, the operand is still judged as literal text). A read operand whose head is `$NAME` / `${{NAME}}`, NAME assigned
 // from a substitution in a text this call scans (K26's assignment reader), is read as that assignment's word followed
-// by the operand's rest, for both classes. Not read (stated): a producer operand bash does not pathname-expand that
-// the unquoted substitution's own output expansion does (`cat $(echo 'docker/secret?/o*y')`), a `find -name`
-// pattern, and an input-redirect target built by a substitution.
+// by the operand's rest, for both classes; an input-redirect target built either way is read as such an operand is.
+// Not read (stated): a producer operand bash does not pathname-expand that the unquoted substitution's own output
+// expansion does (`cat $(echo 'docker/secret?/o*y')`), and a `find -name` pattern.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -4249,6 +4249,15 @@ out = once(out, "      const produced = producedKeyName(w.subs, reading);\n     
            "      const produced = producedKeyName(w.subs, reading, w.text === '');\n      if (produced) return secretRead(produced);\n"
            "      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n"
            "      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n", 'K27-operand')
+# K27, the input-redirect arm (2026-11-25, its own commit; hooks docs/decisions.md row of that date): an input-redirect
+# target built by a name-producing substitution, or held in a variable assigned from one, was read by neither class
+# (`cat < $(echo ~/.ssh/id_rsa)`, `d=$(echo …); cat < "$d"`, exit 0); it is read as a read operand built so is.
+out = once(out, "          else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));\n",
+           "          else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));\n"
+           "          else if (t.read) {\n"
+           "            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);\n"
+           "            if (made) return secretRead(made);\n"
+           "          }\n", 'K27-redirect')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

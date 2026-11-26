@@ -239,9 +239,9 @@
 // producer operand bash pathname-expands is judged as a pattern, as the operand loop judges a written one (beside a
 // literal rest, `"$(ls -d ~/.a?s)"/config`, the operand is still judged as literal text). A read operand whose head is `$NAME` / `${NAME}`, NAME assigned
 // from a substitution in a text this call scans (K26's assignment reader), is read as that assignment's word followed
-// by the operand's rest, for both classes. Not read (stated): a producer operand bash does not pathname-expand that
-// the unquoted substitution's own output expansion does (`cat $(echo 'docker/secret?/o*y')`), a `find -name`
-// pattern, and an input-redirect target built by a substitution.
+// by the operand's rest, for both classes; an input-redirect target built either way is read as such an operand is.
+// Not read (stated): a producer operand bash does not pathname-expand that the unquoted substitution's own output
+// expansion does (`cat $(echo 'docker/secret?/o*y')`), and a `find -name` pattern.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -3058,6 +3058,10 @@ function scanCommand(command, depth, reading) {
           // Input redirects are reads regardless of the command's exemption.
           else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);
           else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));
+          else if (t.read) {
+            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);
+            if (made) return secretRead(made);
+          }
         }
         continue;
       }
