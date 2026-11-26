@@ -311,7 +311,8 @@
 // after `cd docker/secrets`, printed every secret with exit 0 while `grep -r x docker/secrets` was refused. Such a
 // word, and that implicit `.`, is now resolved against every directory in the set (the payload cwd, each cd / pushd /
 // wrapper directory, each unknown head's literal tail) and judged as a written directory is: inside a secret dir or
-// /run/secrets it reads the dir. Any reading command's operand takes the test, as a written dir's does (`tar cf - .`);
+// /run/secrets it reads the dir, and the whole `.ssh` / `.aws` directory reads every key in it (`grep -r BEGIN .` in
+// ~/.ssh, the key-class arm). Any reading command's operand takes the test, as a written dir's does (`tar cf - .`);
 // GNU grep and the bundled ugrep read `.` with -r / -R / -d recurse and no file operand whatever stdin is, rg unless
 // its stdin is a pipe or a redirect (`--files` reads no file), a loop or `if` body's command read behind its reserved
 // words (`do grep -r x`). A `.` that is a program's argument rather than a path
@@ -1025,7 +1026,8 @@ function dirsSelectSecret(f) {
 
 // A RECURSIVE READ OF `.` (K33). A word made only of `.` / `..` components (`.`, `./`, `..`, `../..`) holds no
 // protected word, so the name tests never read it; the directory it resolves to, from every directory in the set (and
-// each unknown head's tail), is judged as a written directory is: inside a secret dir or /run/secrets reads the dir.
+// each unknown head's tail), is judged as a written directory is: inside a secret dir or /run/secrets reads the dir,
+// and a whole `.ssh` / `.aws` directory reads every key in it (the key class).
 // The word reduces to its count of `..` components, and the verdict is kept per directory set (the set is a new
 // array at every step), so a command repeating dot words resolves each spelling once (review round 1: 100,000 `.`
 // words after 31 unknown heads took 5.7 s uncached, past Claude Code's hook timeout).
@@ -1040,12 +1042,17 @@ function dotRootNamesProtected(tok) {
   let hit = _dotRoot.get(up);
   if (hit === undefined) {
     const inv = secretInventory();
-    hit = dirsResolve(up === 0 ? '.' : Array(up).fill('..').join('/'))
-      .some((abs) => RUN_SECRETS_RE.test(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/')));
+    hit = 0;
+    for (const abs of dirsResolve(up === 0 ? '.' : Array(up).fill('..').join('/'))) {
+      if (RUN_SECRETS_RE.test(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/'))) { hit = 1; break; }
+      // The key class: the whole `.ssh` / `.aws` directory, as fragmentNamesKey reads one written (K33 key arm).
+      if (/[\\/]\.(?:ssh|aws)$/i.test(abs)) hit = 2;
+    }
     _dotRoot.set(up, hit);
   }
-  if (hit) secretHit = true;
-  return hit;
+  if (hit === 0) return false;
+  secretHit = hit === 1;
+  return true;
 }
 
 // The AWS credentials file through a pattern (K23). Does the pattern `p` select the name `name`? Both of bash's

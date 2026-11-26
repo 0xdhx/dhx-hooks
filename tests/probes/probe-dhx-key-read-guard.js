@@ -694,6 +694,16 @@ expect('K33: for i in 1; do grep -r THROW; done in the secret dir (a loop body)'
 expect('K33: if true; then rg THROW; fi in the secret dir (an if body)', sbash('if true; then rg THROW; fi', secDir), 'block', S);
 expect('K33: ! rg THROW in the secret dir (a negated pipeline)', sbash('! rg THROW', secDir), 'block', S);
 expect('K33: for i in 1; do echo hi | rg x; done in the secret dir (rg reads its piped stdin)', sbash('for i in 1; do echo hi | rg x; done', secDir), 'allow');
+// The key-class arm (K33, an extension): standing in a `.ssh` / `.aws` directory, `.` is the whole directory, as the
+// name written is (`grep -r BEGIN ~/.ssh/` is refused above). Every BLOCK cell exits 0 on 46b3940f's build (K33's).
+const sshCwd = path.join(tmp, 'home', '.ssh');
+expect('K33 key arm: grep -r BEGIN . in .ssh', sbash('grep -r BEGIN .', sshCwd), 'block', K);
+expect('K33 key arm: rg BEGIN in .ssh (no path: rg reads .)', sbash('rg BEGIN', sshCwd), 'block', K);
+expect('K33 key arm: grep -r x in .aws (no operand)', sbash('grep -r x', awsCwd), 'block', K);
+expect('K33 key arm: cd .ssh && grep -r BEGIN . from the home dir', sbash('cd .ssh && grep -r BEGIN .', path.join(tmp, 'home')), 'block', K);
+expect('K33 key arm: grep -r x .. from a dir under .ssh', sbash('grep -r x ..', path.join(sshCwd, 'sub')), 'block', K);
+expect('K33 key arm: grep -r x . from the home dir (a parent of .ssh: the residual)', sbash('grep -r x .', path.join(tmp, 'home')), 'allow');
+expect('K33 key arm: grep -r x . from a dir under .ssh (not the whole dir, as ~/.ssh/sub written)', sbash('grep -r x .', path.join(sshCwd, 'sub')), 'allow');
 expect('K33: grep -r x docker/ from the repo (the parent residual, stated)', sbash('grep -r x docker/'), 'allow');
 expect('K33: grep -r x . from docker/other (the prompt\'s ALLOW cell)', sbash('grep -r x .', dockerOther), 'allow');
 expect('K33: rg THROW from the repo (the implicit root is a parent: the residual)', sbash('rg THROW'), 'allow');
@@ -1333,6 +1343,8 @@ const NO_BEHIND_KEYWORDS = ['    const rooted = behindKeywords(words) || cmd;\n'
 expectMutant('negative control: without the dot-root test, grep -r x . in the secret dir passes', mutant('no-dot-root', [NO_DOT_ROOT]), sbash('grep -r x .', secDir), 'allow');
 expectMutant('negative control: without the implicit root, grep -r THROW in the secret dir passes', mutant('no-implicit-root', [NO_IMPLICIT_ROOT]), sbash('grep -r THROW', secDir), 'allow');
 expectMutant('negative control: reading the reserved word as the command, for i in 1; do grep -r THROW; done passes', mutant('no-behind-keywords', [NO_BEHIND_KEYWORDS]), sbash('for i in 1; do grep -r THROW; done', secDir), 'allow');
+const NO_DOT_KEY_ARM = ['      if (/[\\\\/]\\.(?:ssh|aws)$/i.test(abs)) hit = 2;\n', ''];
+expectMutant('negative control: without the key-class arm, grep -r BEGIN . in .ssh passes', mutant('no-dot-key-arm', [NO_DOT_KEY_ARM]), sbash('grep -r BEGIN .', path.join(tmp, 'home', '.ssh')), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
