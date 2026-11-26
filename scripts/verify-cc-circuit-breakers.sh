@@ -91,6 +91,18 @@
 #      an unaliased import of its unaliased export; anything ambiguous is EMPTY, never skipped.
 #      A caller is bounded at 2000 tokens, not the helper's 500 (2026-11-15: 2.1.325's read-permission
 #      check calls the inner helper directly and spans 853); past that it is EMPTY.
+#      CALLEES (2026-11-25, CC 2.1.330; scripts/lib/cb-guards.js bypass): numbered, a call to an outside
+#      function was a number, so the helper calling a different existing function, or a change inside
+#      the function it calls, read clean (2.1.327 -> 2.1.329 changed the body of the allow-rule lookup
+#      one caller consults, and no line moved). Every plain call in the helper, and every plain call a
+#      caller makes in the expression that consumes the helper's answer (the `if(` head, the `return`
+#      value or the one declarator holding it), is followed to its one declaration and written `@k`;
+#      `bypass callee @k <declaration>` prints each followed function whole, numbered, k in order first
+#      followed. Calls elsewhere in a caller, and the callees' own calls, stay numbered. Names resolve as
+#      check 10's do (caller's module, or an unaliased import of the one exporting source module), except
+#      that two exporting copies whose declarations print the same are one: 2.1.327 / 2.1.329 export one
+#      callee from two bundle copies that differ elsewhere. A callee declared twice, nowhere, imported
+#      under an alias, exported by copies that print differently, or over 2000 tokens is EMPTY.
 #
 #   7. READERS — every function declaration that reads a registry flag, the module functions
 #      those readers call, and which readers the permission reducer references, in order
@@ -534,20 +546,22 @@ extract_units() {
 }
 
 # Then every declaration that references that helper (header, check 6 CALLERS): the wrapper the
-# reducer calls since 2.1.316, any direct caller beside it, or the reducer itself (<= 2.1.312).
+# reducer calls since 2.1.316, any direct caller beside it, or the reducer itself (<= 2.1.312); and the
+# functions the helper calls and the callers call around it (header, check 6 CALLEES). The unit loop
+# above still bounds and judges every anchor occurrence (NEVER SKIP); the lines printed are
+# cb-guards.js bypass's, which render the same declarations with each followed call written `@k`.
 extract_bypass() {
-  local exe=$1 anchor='.excludedFromModeBypassAllow?.()!==!0' u offs out ver
+  local exe=$1 anchor='.excludedFromModeBypassAllow?.()!==!0' offs out ver
   ver=$(basename "$exe")
-  u=$(extract_units "$exe" "$anchor" '"bypassPermissions"' bypass 'bypass predicate' '"bypassPermissions"') || return 1
+  extract_units "$exe" "$anchor" '"bypassPermissions"' bypass 'bypass predicate' '"bypassPermissions"' >/dev/null || return 1
   offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
   # shellcheck disable=SC2086  # offsets are digits; one argument each
-  out=$(node "$REPO/scripts/lib/cb-bypass-callers.js" "$exe" "${#anchor}" $offs) \
-    || { echo "$TAG bypass helper callers not read in $ver: cb-bypass-callers.js failed" >&2; return 1; }
+  out=$(node "$REPO/scripts/lib/cb-guards.js" bypass "$exe" "${#anchor}" $offs) \
+    || { echo "$TAG bypass helper callers not read in $ver: cb-guards.js failed" >&2; return 1; }
   if command grep -q '^fail ' <<< "$out"; then
     printf '%s\n' "$out" | sed -n "s/^fail /$TAG bypass helper callers not read in $ver: /p" >&2; return 1
   fi
   [ -n "$out" ] || { echo "$TAG bypass helper callers not read in $ver: no output" >&2; return 1; }
-  printf '%s\n' "$u"
   printf '%s\n' "$out" | sed 's/^/bypass /'
 }
 

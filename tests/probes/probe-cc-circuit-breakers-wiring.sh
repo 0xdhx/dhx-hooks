@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 420  (192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
+# SUITE_TIMEOUT: 420  (203 cells: 216-253 s standalone, 2026-11-25, CC 2.1.327-2.1.330 installed, after check 6's callee cells;
+#                      192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
 #                      ~7 s helper extraction per live build; 177 cells: 205 s the same day before them;
 #                      177 cells: 100 s standalone at load ~54 falling to ~19, 2026-11-18, CC 2.1.319-2.1.327 installed;
 #                      139 cells: 111 s standalone at load ~33 on 32 cores after the S cells, 2026-10-27; 128 cells:
@@ -95,6 +96,16 @@
 #    H4 (negative control, reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/impl/).
 #    Every synthetic build declares each function its reducer calls (HELPERS_NOW), and V6's reducer
 #    module imports the wrapper it calls, as a real bundle does.
+#    2026-11-25: check 6 follows the calls the bypass helper makes, and the calls each caller makes in
+#    the expression that consumes the helper's answer, printing each callee whole as `bypass callee @k`
+#    (scripts/lib/cb-guards.js bypass). The helper's call retargeted from CL to an existing ALT drifts
+#    (X1, the brief's reproducer; the monitor at b023fe0a and at the commit before this one exit 0 on
+#    it: reports/2026-11-25-cc-circuit-breakers-bypass-callees-evidence/negative-control/), so do a
+#    callee's changed body (X2), the wrapper's name test retargeted (X3) and a read-check caller's rule
+#    matcher (X4); a call outside that expression stays numbered (X4b); a callee declared twice or
+#    nowhere is EMPTY (X5, X6); a callee imported from two module copies resolves when they print it
+#    the same (X7) and is EMPTY when they do not (X8). Every synthetic build declares each function the
+#    helpers and callers call (BYPASS_CALLEES_NOW), and V6's wrapper module imports its name test.
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
@@ -162,6 +173,7 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
   {
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
     [ -z "$helper" ] || printf '%s\n' "$helper"
+    printf '%s\n' "${BYPASS_CALLEES:-$BYPASS_CALLEES_NOW}"
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf '%s\n' "${HELPERS:-$HELPERS_NOW}"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
@@ -192,6 +204,11 @@ GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-c
 INLINE_PRED='(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name)'
 HELPER_P='(s==="bypassPermissions"||CL(s,r.isBypassPermissionsModeAvailable)&&n.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!Qse(e.name)'
 HELPER_NOW="function het(e,n,r,s){return${HELPER_P}}"
+# Check 6 follows the calls the bypass helper makes, and the calls each caller makes in the expression
+# that consumes the helper's answer (2026-11-25), so every synthetic build declares each function they
+# call: CL/Qse (2.1.300's mode and name tests), YD/ome (2.1.316's), eN/tae and Z1/K7 (the same bodies
+# under a minifier rename), W7 (T24's new term) and h (T31b's negating call).
+BYPASS_CALLEES_NOW='function CL(e,n){return n===!0&&e==="auto"}function Qse(e){return e==="Chrome"}function YD(e,n){return n===!0&&e==="auto"}function ome(e){return e==="Chrome"}function eN(e,n){return n===!0&&e==="auto"}function tae(e){return e==="Chrome"}function Z1(e,n){return n===!0&&e==="auto"}function K7(e){return e==="Chrome"}function W7(e){return e?.serverName==="x"}function h(e){return e}'
 # Check 10's helpers (2026-11-21): a declaration for every function the synthetic reducer calls, so the
 # helper check resolves each one. Gl is the 2.1.329 org-limit ask helper's shape (`let ae=wjo(e,z);if(ae)
 # return ae`), Gm its byte-identical twin at a second site, Wj a wrapper whose result is a decision (so
@@ -495,7 +512,7 @@ rm -f "$TMP/v/9.0.2"
 
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
 sed -i 's/&&!Qse(e.name)}/\&\&!Qse(e.name)\&\&!W7(e.mcpInfo)}/' "$TMP/v/9.0.1"
-rc=$(run --no-cache); [ "$rc" = 1 ] && grep -qF '> bypass function _0(_1,_2,_3,_4){' "$TMP/err" && grep -qF '&&!_6(_1.name)&&!_7(_1.mcpInfo)}' "$TMP/err"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -qF '> bypass function _0(_1,_2,_3,_4){' "$TMP/err" && grep -qF '&&!@1(_1.name)&&!@2(_1.mcpInfo)}' "$TMP/err"
 ck $? "T24 a NEW term in the bypass helper: exit 1, diff names it (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
@@ -523,7 +540,7 @@ split_build() {
 }
 crun() { CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$1" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?; }
 rm -f "$TMP/v"/*
-WRAP_LINE='bypass caller function _0(_1,_2,_3,_4){return _5(_1,_4,_3.isBypassPermissionsModeAvailable,_2.forRemoteExecution)&&!_6(_1.name)}'
+WRAP_LINE='bypass caller function _0(_1,_2,_3,_4){return _5(_1,_4,_3.isBypassPermissionsModeAvailable,_2.forRemoteExecution)&&!@1(_1.name)}'
 mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
 bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/c-old.txt" 2>/dev/null
 grep -qx 'bypass caller reducer' "$TMP/c-old.txt"
@@ -532,7 +549,7 @@ split_build "$TMP/v/9.0.1"
 grep -qF 'U=JJe(e,r,F,B);' "$TMP/v/9.0.1"; ck $? "V1 fixture: the reducer calls the wrapper"
 rm -f "$TMP/v/9.0.0"
 rc=$(crun "$TMP/c-old.txt"); [ "$rc" = 1 ] && grep -qF -- '< bypass caller reducer' "$TMP/err" && grep -qF -- "> $WRAP_LINE" "$TMP/err" \
-  && grep -qF -- '> bypass function _0(_1,_2,_3,_4){return(_2==="bypassPermissions"||_5(_2,_3)&&_4!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0}' "$TMP/err"
+  && grep -qF -- '> bypass function _0(_1,_2,_3,_4){return(_2==="bypassPermissions"||@0(_2,_3)&&_4!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0}' "$TMP/err"
 ck $? "V1 the 2.1.312 -> 2.1.316 split: exit 1, the diff shows the name test moving into the wrapper, not vanishing (rc=$rc)"
 bash "$MON" --print "$TMP/v/9.0.1" > "$TMP/c-split.txt" 2>/dev/null
 grep -qxF "$WRAP_LINE" "$TMP/c-split.txt" && ! grep -qx 'bypass caller reducer' "$TMP/c-split.txt"
@@ -544,7 +561,7 @@ split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER/&&!ome(e.name)/}"
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- "< $WRAP_LINE" "$TMP/err"
 ck $? "V3 the name test dropped from the wrapper (helper line unchanged): exit 1 (rc=$rc)"
 split_build "$TMP/v/9.0.1" "${SPLIT_HELPER%\}}&&!ome(e.name)}" "${SPLIT_WRAPPER/&&!ome(e.name)/}"
-rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- '!==!0&&!_6(_1.name)}' "$TMP/err" && grep -qF -- "< $WRAP_LINE" "$TMP/err"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- '!==!0&&!@1(_1.name)}' "$TMP/err" && grep -qF -- "< $WRAP_LINE" "$TMP/err"
 ck $? "V4 the name test moved back from the wrapper into the helper: exit 1, both lines in the diff (rc=$rc)"
 split_build "$TMP/v/9.0.1" 'function Q9a(a,b,c,d){return(b==="bypassPermissions"||Z1(b,c)&&d!==!0)&&a.excludedFromModeBypassAllow?.()!==!0}' \
   'function W2b(a,b,c,d){return Q9a(a,d,c.isBypassPermissionsModeAvailable,b.forRemoteExecution)&&!K7(a.name)}'
@@ -554,7 +571,7 @@ ck $? "V5 helper, wrapper and every name in them minifier-renamed: exit 0, silen
 # Across modules, as on the real build: the helper exported from its module, the wrapper importing it.
 # The reducer's module imports the wrapper it calls and the wrapper's module exports it, as a real bundle
 # does (check 10 resolves every call the reducer makes, and a call to an unbound name is EMPTY there).
-split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{Pz,x_r,Qa};" '' "import{Fo,x_r}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}export{JJe};"
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{Pz,x_r,Qa,ome};" '' "import{Fo,x_r,ome}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}export{JJe};"
 sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/v/9.0.1"
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
 ck $? "V6 the wrapper in another module, importing the helper unaliased: the same lines, exit 0 (rc=$rc)"
@@ -582,6 +599,62 @@ split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}$(big_caller 520)"
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 2 ] && grep -q "the caller's function declaration spans [0-9]* tokens, over the 2000 a bypass helper caller may take" "$TMP/err"
 ck $? "V12 a caller over 2000 tokens: exit 2 EMPTY, named as a caller (rc=$rc)"
 rm -f "$TMP/v"/*
+
+# --- Check 6 callees (2026-11-25; brief 2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-
+# not-followed). Numbered, a call to an outside function was a number: the helper calling CL and the
+# helper calling a different, existing ALT both printed `_5(…)`. Every call the helper makes, and every
+# call a caller makes in the expression that consumes the helper's answer, is now followed to its one
+# declaration and printed `bypass callee @k <declaration>`, the call written `@k`. The monitor before
+# this change exits 0 on X1 (negative control: reports/2026-11-25-cc-circuit-breakers-bypass-callees-evidence/).
+xrun() {  # xrun <baseline build> <changed build>: --print the first, check the second against it
+  rm -f "$TMP/v"/*; mv "$1" "$TMP/v/9.0.0"
+  bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/x-base.txt" 2>"$TMP/err" || { echo "print-failed"; return; }
+  rm -f "$TMP/v/9.0.0"; mv "$2" "$TMP/v/9.0.1"
+  CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/x-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?
+}
+SWAP_CALLEES='function CL(){return!1}function ALT(){return!0}function Qse(e){return e==="Chrome"}'
+BYPASS_CALLEES=$SWAP_CALLEES helper_build "$TMP/x0" 'return @P@'
+BYPASS_CALLEES=$SWAP_CALLEES helper_build "$TMP/x1" "return ${HELPER_P/CL(s,/ALT(s,}"
+grep -qF 'ALT(s,r.isBypassPermissionsModeAvailable)' "$TMP/x1" && grep -qF 'function CL(){return!1}function ALT(){return!0}' "$TMP/x1"
+ck $? "X1 fixture: both builds define CL and ALT; the changed helper calls ALT(s,r.isBypassPermissionsModeAvailable)"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '< bypass callee @0 function _0(){return!1}' "$TMP/err" && grep -qF -- '> bypass callee @0 function _0(){return!0}' "$TMP/err"
+ck $? "X1 the helper's call retargeted from CL to an existing ALT (the helper's answer false -> true): exit 1, the diff names the callee (rc=$rc)"
+helper_build "$TMP/x0" 'return @P@'
+BYPASS_CALLEES=${BYPASS_CALLEES_NOW/n===!0&&e===\"auto\"/n===!0} helper_build "$TMP/x1" 'return @P@'
+grep -qF 'function CL(e,n){return n===!0}' "$TMP/x1"; ck $? "X2 fixture: the mode test CL drops its \"auto\" test, the helper unchanged"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '> bypass callee @0 function _0(_1,_2){return _2===!0}' "$TMP/err" && ! grep -q '> bypass function' "$TMP/err"
+ck $? "X2 the body of a function the helper calls changes, the helper's own line does not: exit 1 (rc=$rc)"
+split_build "$TMP/x0"
+split_build "$TMP/x1" "$SPLIT_HELPER" "${SPLIT_WRAPPER/!ome(/!W7(}"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '< bypass callee @1 function _0(_1){return _1==="Chrome"}' "$TMP/err" && grep -qF -- '> bypass callee @1 function _0(_1){return _1?.serverName==="x"}' "$TMP/err"
+ck $? "X3 the wrapper's name test retargeted to another existing function (ome -> W7), its line unchanged: exit 1 (rc=$rc)"
+READ_CALLER='function rd(e,n,r){let H=g(e);if(H&&!(x_r(e,n,r,!1)&&R.some((k)=>Ia(k,e))))return H;return null}'
+split_build "$TMP/x0" "$SPLIT_HELPER" "${SPLIT_WRAPPER}${READ_CALLER}function Ia(e,n){return e===n.name}function g(e){return e.x}"
+split_build "$TMP/x1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}${READ_CALLER}function Ia(e,n){return e!==n.name}function g(e){return e.x}"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 1 ] && grep -qF -- '> bypass callee @2 function _0(_1,_2){return _1!==_2.name}' "$TMP/err" \
+  && grep -qF -- 'if(_4&&!(_6(_1,_2,_3,!1)&&_7.some((_8)=>@2(_8,_1))))return _4' "$TMP/x-base.txt"
+ck $? "X4 a caller's read-check shape: the rule matcher in the expression that consumes the helper (Ia) is followed, and its changed body drifts (rc=$rc)"
+grep -qF -- 'let _4=_5(_1);' "$TMP/x-base.txt"; ck $? "X4b a call outside that expression (the caller's g) stays numbered, not followed"
+split_build "$TMP/x0"
+split_build "$TMP/x1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}function YD(e){return e}"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'bypass helper callers not read in 9.0.1: YD is declared 2 times' "$TMP/err"
+ck $? "X5 a callee declared twice in its module: exit 2 EMPTY, named — never a guess (rc=$rc)"
+split_build "$TMP/x0"
+split_build "$TMP/x1" "$SPLIT_HELPER" "${SPLIT_WRAPPER/!ome(/!Nope(}"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'Nope is neither declared as a function nor imported' "$TMP/err"
+ck $? "X6 a callee declared nowhere and imported nowhere: exit 2 EMPTY, named (rc=$rc)"
+# Bundle copies: 2.1.327 and 2.1.329 export one caller's callee from two copies whose modules differ
+# elsewhere. Copies that print the same declaration resolve; copies that print differently are EMPTY.
+CROSS_A="${SPLIT_HELPER}export{Pz,x_r,Qa,ome};"; CROSS_W="import{Fo,x_r,ome}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}export{JJe};"
+split_build "$TMP/x0" "$CROSS_A" '' "$CROSS_W"; sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/x0"
+split_build "$TMP/x1" "$CROSS_A" '' "$CROSS_W" 'var other=1;function ome(e){return e==="Chrome"}export{ome};'; sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "X7 a callee imported from two module copies that print it the same: resolves, the same lines, exit 0 (rc=$rc)"
+split_build "$TMP/x0" "$CROSS_A" '' "$CROSS_W"; sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/x0"
+split_build "$TMP/x1" "$CROSS_A" '' "$CROSS_W" 'function ome(e){return e!=="Chrome"}export{ome};'; sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/x1"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'ome is imported, and 2 modules declare and export it unaliased, printing differently' "$TMP/err"
+ck $? "X8 a callee imported while two modules export it with different bodies: exit 2 EMPTY, never a guess (rc=$rc)"
+rm -f "$TMP/v"/* "$TMP"/x0 "$TMP"/x1
 
 # --- Check 8, the reducer gate (2026-11-18, CC 2.1.327). 2.1.325's reducer allowed under bypass when
 # `Ne=<wrapper>(e,r,xe,Fe)` held; 2.1.327 made it `Ge=ke&&<wrapper>(e,o,xe,Ie)`, with `ke` set only after
@@ -766,7 +839,7 @@ helper_cell "T29 an OUTER group around the whole predicate, a conjunct ANDed in 
 helper_cell "T30 a conjunct ANDed in front of a regex literal holding \`(\` (AC-1)" \
   'return /\(/.test(e.name)&&@P@' 'return !e.newBypassExclusion&&/\(/.test(e.name)&&@P@' '{return !_1.newBypassExclusion&&/\(/.test(_1.name)&&(_4==="bypassPermissions"'
 helper_cell "T31a a ternary whose test takes the predicate out" 'return @P@' 'return e.newX?!1:@P@' '{return _1.newX?!1:('
-helper_cell "T31b the predicate wrapped in a negating call" 'return @P@' 'return !h(@P@)' '{return !_5((_4==="bypassPermissions"'
+helper_cell "T31b the predicate wrapped in a negating call" 'return @P@' 'return !h(@P@)' '{return !@0((_4==="bypassPermissions"'
 helper_cell "T31c a leading conjunct comparing a string literal that holds ( and a quote" 'return @P@' 'return "a(\"b"!==e.name&&@P@' '{return "a(\"b"!==_1.name&&('
 helper_cell "T31d a leading conjunct comparing a template literal that holds (" 'return @P@' 'return `${e.name}(`!==e.x&&@P@' '{return `${_1.name}(`!==_1.x&&('
 helper_cell "T31e a leading conjunct followed by a comment that holds (" 'return @P@' 'return !e.x/*(*/&&@P@' '{return !_1.x/*(*/&&('
@@ -780,19 +853,19 @@ helper_cell "T31f a leading conjunct with a division, not a regex" 'return @P@' 
 helper_cell "W1 an early return statement added before the predicate" \
   'return @P@' 'if(e.newBypassExclusion)return!1;return @P@' '{if(_1.newBypassExclusion)return!1;return (_4==="bypassPermissions"'
 helper_cell "W2 the predicate moved into an arrow called at once, ANDed with false" \
-  'return @P@' 'return(()=>@P@)()&&!1' '{return(()=>(_4==="bypassPermissions"' '!_6(_1.name))()&&!1}'
+  'return @P@' 'return(()=>@P@)()&&!1' '{return(()=>(_4==="bypassPermissions"' '!@1(_1.name))()&&!1}'
 helper_cell "W3 the comma operator: the predicate's value discarded" \
-  'return @P@' 'return @P@,!1' '!_6(_1.name),!1}'
+  'return @P@' 'return @P@,!1' '!@1(_1.name),!1}'
 helper_cell "W4 the predicate assigned inside a group, ANDed with false" \
-  'return @P@' 'return(e.t=@P@)&&!1' '{return(_1.t=(_4==="bypassPermissions"' '!_6(_1.name))&&!1}'
+  'return @P@' 'return(e.t=@P@)&&!1' '{return(_1.t=(_4==="bypassPermissions"' '!@1(_1.name))&&!1}'
 helper_cell "W5 the predicate interpolated into a template compared with a string" \
-  'return @P@' 'return`${@P@}`==="false"' '{return`${(_4==="bypassPermissions"' '!_6(_1.name)}`==="false"}'
+  'return @P@' 'return`${@P@}`==="false"' '{return`${(_4==="bypassPermissions"' '!@1(_1.name)}`==="false"}'
 helper_cell "W6 the predicate as one property of an object literal, another property returned" \
-  'return @P@' 'return{a:@P@,b:!1}.b' '{return{a:(_4==="bypassPermissions"' '!_6(_1.name),b:!1}.b}'
+  'return @P@' 'return{a:@P@,b:!1}.b' '{return{a:(_4==="bypassPermissions"' '!@1(_1.name),b:!1}.b}'
 helper_cell "W7 the predicate moved into a callback" \
   'return @P@' 'return[e].some(x=>@P@)' '{return[_1].some(_5=>(_4==="bypassPermissions"'
 helper_cell "W8 the predicate in a function expression called at once (the unit is the declaration, not the expression)" \
-  'return @P@' 'return(function(){return @P@})()&&!1' '{return(function(){return (_4==="bypassPermissions"' '!_6(_1.name)})()&&!1}'
+  'return @P@' 'return(function(){return @P@})()&&!1' '{return(function(){return (_4==="bypassPermissions"' '!@1(_1.name)})()&&!1}'
 # Codex pre-steer pass 2026-10-18, Q3: a class method NAMED `function` read as a declaration made the
 # method the unit, so `&&!1` after its call fell outside the line (monitor rc=0, Node: true -> false).
 helper_cell "W9 the predicate in a class method named \`function\`, ANDed with false outside it" \
@@ -813,9 +886,9 @@ helper_cell "W12 two object method names swapped" \
 # or a changed binding read the same — the blind spot the managed-settings monitor dropped
 # 2026-10-17. Each edit below leaves the erased expression byte-identical.
 helper_cell "N1 an argument swapped: CL(s, …) -> CL(r, …) (erased, both read _(_,_.…))" \
-  'return @P@' "return ${HELPER_P/CL(s,/CL(r,}" '_5(_3,_3.isBypassPermissionsModeAvailable)'
+  'return @P@' "return ${HELPER_P/CL(s,/CL(r,}" '@0(_3,_3.isBypassPermissionsModeAvailable)'
 helper_cell "N2 a different binding read: Qse(e.name) -> Qse(n.name) (erased, both read _(_.name))" \
-  'return @P@' "return ${HELPER_P/Qse(e.name)/Qse(n.name)}" '&&!_6(_2.name)}'
+  'return @P@' "return ${HELPER_P/Qse(e.name)/Qse(n.name)}" '&&!@1(_2.name)}'
 
 # NEVER SKIP (operator ruling 2026-10-14): an anchor the lexer places inside a string, comment,
 # regex or template is NOT trusted to be harmless — a mis-lexed real predicate reads exactly so

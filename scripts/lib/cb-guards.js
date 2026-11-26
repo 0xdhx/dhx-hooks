@@ -2,7 +2,8 @@
 // cb-guards.js — checks 8, 9 and 10 of scripts/verify-cc-circuit-breakers.sh: the bindings that decide
 // whether the permission reducer's bypass-mode allow is reached at all (`gate`), the function the
 // file-read checks consult before their "does not read this file" deny (`readdeny`), and the functions
-// the reducer consults ahead of that allow (`helpers`).
+// the reducer consults ahead of that allow (`helpers`); and check 6's lines, the bypass helper, its
+// callers and the functions they call around it (`bypass`).
 //
 // WHY (2026-11-18, CC 2.1.327). Two decisions moved into bindings no check printed:
 //  - GATE. 2.1.325's reducer allowed under bypass when `Ne=tkt(e,r,xe,Fe)` held; 2.1.327 made it
@@ -78,16 +79,42 @@
 //   which module an import specifier names (the name is matched against every exporting module, and
 //   two exporters are EMPTY). Residuals: .planning/backlog/2026-11-21-cc-circuit-breakers-reducer-helpers-residuals.md.
 //
+// BYPASS MODE — node cb-guards.js bypass <file> <anchor-length> <offset>...   (2026-11-25, CC 2.1.330)
+//   WHY. Check 6 printed the helper and its callers whole with every identifier numbered, so a call to
+//   an outside function was a number: the helper calling CL and the helper calling a different existing
+//   ALT both printed `_5(…)`, and a changed body inside the called function printed nothing (2.1.327 ->
+//   2.1.329 changed the allow-rule lookup one caller consults; no line moved).
+//   The offsets are check 6's anchor hits. cb-bypass-callers.js collect finds the helper and every
+//   declaration referencing it (same binding rules, same `caller reducer` / `caller none` lines). Then:
+//     the helper        every plain call in its declaration is followed;
+//     each caller       every plain call in the expression that consumes the helper's answer: climbing
+//                       from the reference out through calls, groups, indexes, objects and template
+//                       substitutions, the first statement head met (`if(…)` / `while(…)` / `for(…)`), or
+//                       else the `,`/`;`-delimited part of the statement holding it in the first block
+//                       (a `return` value, one declarator, one expression statement).
+//   Not followed: the helper's own name, parameters, locals and anything the function writes (localsIn),
+//   builtins, method definitions (`a(){…}` lexes as a call; a call is never followed by `{`).
+//     <declaration>               the helper, whole, numbered, each followed call written `@k`
+//     caller <declaration>        a caller, the same way (`caller reducer` / `caller none` as before)
+//     callee @k <declaration>     the k-th followed function, whole and numbered; its own calls stay numbered
+//   k counts distinct callees in the order first followed; identity is the name AND the numbered text,
+//   so bundle copies of one function are one callee. Names resolve as in HELPERS MODE, with
+//   resolveMany's `agreeing` option: an import exported by several modules resolves when every candidate
+//   prints the same declaration, and is EMPTY when they differ.
+//   NOT MODELLED: calls a caller makes outside that expression; the callees' own calls; a function passed
+//   as a value rather than called.
+//
 // NEVER SKIP: anything not covered above prints `fail <reason>` and the check is EMPTY.
 // NOT MODELLED: scope. A write to a same-named binding of a nested function prints an extra `gate set`
 //   line (a drift, never a hidden one); a write through `Object.assign`, `eval` or a getter is not seen.
-//   J's own callees are numbered, not followed (the check-6 residual,
-//   .planning/backlog/2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-not-followed.md).
+//   J's own callees are numbered, not followed.
 //
 //        node cb-guards.js --deps     every file it loads, one absolute path per line
 //
 // Check 10's design was settled by a /dhx:discuss mini pre-steer release; the commit-time evidence gate
-// reads the pointer line in the block comment below as a line of its own.
+// reads the pointer line in the block comment below as a line of its own. BYPASS MODE carries out
+// .planning/backlog/2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-not-followed.md
+// (its evidence: reports/2026-11-25-cc-circuit-breakers-bypass-callees-evidence/).
 /*
 presteer-evidence: reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/presteer-release-1.json
 */
@@ -96,7 +123,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { lex, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_TMPL, K_STMT, K_BLOCK, K_CALL, K_PARAMS } = require('./js-expr-bound.js');
 const { createNumbering } = require('./ident-numbering.js');
-const { tokenAt, bindingFacts } = require('./cb-bypass-callers.js');
+const { tokenAt, bindingFacts, collect } = require('./cb-bypass-callers.js');
 
 const ASSIGN = new Set('= += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??='.split(' '));
 const MAX_STMT = 2000;   // tokens: a `gate set` statement or a judge longer than this is re-derived, not printed
@@ -466,7 +493,12 @@ function callSites(T, lo, hi) {
 // unaliased. Returns Map key `${module start}\0${name}` -> { m, kw } | { builtin: true } | { fail }.
 // `memo` carries across calls: resolutions by (module content, name), and the cross-module scan's
 // result per imported name, so identical bundle copies cost nothing after the first.
-function resolveMany(fd, size, moduleAt, reqs, memo) {
+// opts.agreeing (check 6): an imported name two or more modules declare and export resolves anyway when
+// every one of those declarations prints the same numbered text (bundle copies whose modules differ
+// elsewhere: 2.1.327 / 2.1.329 export one caller's callee from two copies) — whichever the import binds
+// to, the printed line is the same. Candidates that print differently stay EMPTY. Check 10 does not pass
+// it.
+function resolveMany(fd, size, moduleAt, reqs, memo, opts = {}) {
   const out = new Map(), pending = new Map();      // name -> [keys]
   for (const { m, name } of reqs) {
     const key = `${m.start}\0${name}`;
@@ -539,12 +571,24 @@ function resolveMany(fd, size, moduleAt, reqs, memo) {
     const hits = found.get(name);
     let v;
     if (bad.has(name)) v = { fail: bad.get(name) };
-    else if (!hits || hits.size !== 1) v = { fail: `${name} is imported, and ${hits ? hits.size : 0} modules declare and export it unaliased` };
+    else if (hits && hits.size > 1 && opts.agreeing && agreeingText([...hits.values()])) v = [...hits.values()][0];
+    else if (!hits || hits.size !== 1) v = { fail: `${name} is imported, and ${hits ? hits.size : 0} modules declare and export it unaliased${hits && hits.size > 1 && opts.agreeing ? ', printing differently' : ''}` };
     else v = [...hits.values()][0];
     memo.imported.set(name, v);
     for (const key of keys) out.set(key, v);
   }
   return out;
+}
+
+// Do these resolved declarations ({ m, kw }) all print the same numbered text?
+function agreeingText(list) {
+  const texts = new Set();
+  for (const { m, kw } of list) {
+    const r = declRange(m.T, kw);
+    if (!r) return false;
+    texts.add(numberedText(m.T, m.src, r[0], r[2], createNumbering()));
+  }
+  return texts.size === 1;
 }
 
 // Names a module segment buf[from, to) may export: every name in an `export{…}` clause (both sides of
@@ -672,6 +716,104 @@ function helpersOf(fd, size, moduleAt, m, { f, kw, allow, cp }, memo) {
   return { lines };
 }
 
+// ---------------------------------------------------------------------------------------------
+// BYPASS MODE (check 6, 2026-11-25) — the bypass helper and every declaration that references it
+// (cb-bypass-callers.js collect), each printed whole with the calls it makes around the helper written
+// as links, then every function those links name. Header § BYPASS MODE has the rules.
+
+// The expression that consumes the reference at token t: climbing out through calls, groups, indexes,
+// objects and template substitutions, the contents of the first statement head met (`if(…)`,
+// `while(…)`, `for(…)`), or else, in the first block met, the `,`/`;`-delimited part of its statement
+// that holds the reference (a `return` value, one declarator, one expression statement). Null when no
+// block holds it.
+function consumingRange(T, t) {
+  for (let x = t; ;) {
+    const o = T.par[x];
+    if (o < 0) return null;
+    if (T.kind[o] === K_STMT) return [o + 1, T.mat[o] - 1];
+    if (T.val(o) === '{' && T.kind[o] === K_BLOCK) {
+      const st = statements(T, o).find(([a, b]) => a <= x && x <= b);
+      if (!st) return null;
+      const sep = (k) => T.par[k] === o && T.tt[k] === T_PUNCT && (T.val(k) === ',' || T.val(k) === ';');
+      let lo = x, hi = x;
+      while (lo > st[0] && !sep(lo - 1)) lo--;
+      while (hi < st[1] && !sep(hi + 1)) hi++;
+      return [lo, hi];
+    }
+    x = o;
+  }
+}
+
+// Distinct plain-call names in [lo, hi], in source order, skipping `locals` and `self`. A method
+// definition (`a(){…}` in a class or object literal) lexes as a call; a call is never followed by `{`,
+// a method's parameter list always is, so that shape is a name, not a call.
+function callNames(T, lo, hi, locals, self) {
+  const out = [];
+  for (let i = lo; i <= hi; i++) {
+    if (!isCall(T, i)) continue;
+    const close = T.mat[i + 1];
+    if (close >= 0 && close + 1 < T.n && T.val(close + 1) === '{') continue;
+    const n = T.val(i);
+    if (n !== self && !locals.has(n) && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+function bypass(file, alen, offs) {
+  const { fd, size } = openFile(file);
+  const moduleAt = moduleCache(fd, size);
+  const r = collect(fd, size, moduleAt, alen, offs);
+  if (r.fail !== undefined) return { out: [], fails: [r.fail] };
+  // The sites: each helper copy (every call in its body) and each referencing declaration (the calls
+  // in the expression that consumes the helper's answer).
+  const sites = [];
+  for (const [name, byStart] of r.helpers) {
+    for (const [start, kw] of byStart) {
+      const m = moduleAt(start, 1);
+      if (m.fail || m.start !== start) return { out: [], fails: [`the helper's module at ${start} could not be re-read`] };
+      const range = declRange(m.T, kw);
+      if (!range) return { out: [], fails: [`the helper ${name} has no body`] };
+      sites.push({ line: '', m, range, names: callNames(m.T, range[0], range[2], localsIn(m.T, kw, range[2]), name) });
+    }
+  }
+  for (const ref of r.refs) {
+    if (ref.kind !== 'caller') { sites.push({ line: `caller ${ref.kind}` }); continue; }
+    const T = ref.m.T, cr = consumingRange(T, ref.t);
+    if (!cr) return { out: [], fails: [`the reference to ${T.val(ref.t)} at ${ref.m.start + T.ts[ref.t]} sits in no statement of its declaration`] };
+    sites.push({ line: 'caller ', m: ref.m, range: [ref.start, 0, ref.end], names: callNames(T, cr[0], cr[1], localsIn(T, ref.kw, ref.end), T.val(ref.t)) });
+  }
+  const res = resolveMany(fd, size, moduleAt, sites.filter((x) => x.m).flatMap((x) => x.names.map((name) => ({ m: x.m, name }))),
+    { local: new Map(), imported: new Map() }, { agreeing: true });
+  // k counts distinct callees in the order first followed. Identity is the callee's name AND its
+  // numbered declaration: bundle copies of one function (same name, same text) are one callee, and two
+  // functions whose numbered text agrees but whose names differ stay two.
+  const units = [], index = new Map();
+  for (const x of sites) {
+    if (!x.m) continue;
+    x.links = new Map();
+    for (const name of x.names) {
+      const v = res.get(`${x.m.start}\0${name}`);
+      if (v.fail) return { out: [], fails: [v.fail] };
+      if (v.builtin) continue;
+      const range = declRange(v.m.T, v.kw);
+      if (!range) return { out: [], fails: [`the callee ${name} has no body`] };
+      if (range[2] - range[0] + 1 > MAX_STMT) return { out: [], fails: [`the callee ${name} spans ${range[2] - range[0] + 1} tokens, over ${MAX_STMT}; re-derive the check`] };
+      const text = numberedText(v.m.T, v.m.src, range[0], range[2], createNumbering());
+      const id = `${name}\0${text}`;
+      if (!index.has(id)) {
+        if (units.length >= MAX_UNITS) return { out: [], fails: [`more than ${MAX_UNITS} followed functions; re-derive the check`] };
+        index.set(id, units.length); units.push(text);
+      }
+      x.links.set(name, index.get(id));
+    }
+  }
+  const linked = (links) => { const num = createNumbering(); return (name) => (links.has(name) ? `@${links.get(name)}` : num(name)); };
+  const out = [];
+  for (const x of sites) out.push(x.m ? `${x.line}${numberedText(x.m.T, x.m.src, x.range[0], x.range[2], linked(x.links))}` : x.line);
+  units.forEach((text, k) => out.push(`callee @${k} ${text}`));
+  return { out, fails: [] };
+}
+
 function main() {
   const [mode, file, alen, ...offs] = process.argv.slice(2);
   if (mode === '--deps') {
@@ -679,10 +821,11 @@ function main() {
     process.exit(0);
   }
   const n = Number(alen);
-  if (!['gate', 'readdeny', 'helpers'].includes(mode) || !file || !Number.isInteger(n) || n < 1 || !offs.length) {
-    process.stderr.write('usage: cb-guards.js gate|readdeny|helpers <file> <anchor-length> <offset>... | --deps\n'); process.exit(2);
+  if (!['gate', 'readdeny', 'helpers', 'bypass'].includes(mode) || !file || !Number.isInteger(n) || n < 1 || !offs.length) {
+    process.stderr.write('usage: cb-guards.js gate|readdeny|helpers|bypass <file> <anchor-length> <offset>... | --deps\n'); process.exit(2);
   }
-  const { out, fails } = mode === 'gate' ? gate(file, n, offs) : mode === 'readdeny' ? readdeny(file, n, offs) : helpers(file, n, offs);
+  const run = { gate, readdeny, helpers, bypass }[mode];
+  const { out, fails } = run(file, n, offs);
   if (fails.length) { process.stdout.write(fails.map((x) => `fail ${x}`).join('\n') + '\n'); return; }
   const seen = new Set();
   process.stdout.write(out.filter((x) => (seen.has(x) ? false : seen.add(x))).join('\n') + '\n');

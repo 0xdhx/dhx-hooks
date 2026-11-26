@@ -42,6 +42,9 @@
 // (minifiers do not reuse an imported name locally; a shadow would print an extra caller, a drift,
 // never hide one).
 //
+// Since 2026-11-25 check 6 runs this file's `collect` from cb-guards.js bypass, which prints the same
+// lines with each followed call linked and the callees after them; this CLI prints the unlinked lines.
+//
 // Usage: node cb-bypass-callers.js <file> <anchor-length> <anchor-offset>...
 //        node cb-bypass-callers.js --deps     every file it loads, one absolute path per line
 
@@ -118,72 +121,59 @@ function bindingFacts(T, name) {
   return f;
 }
 
-function main() {
-  if (process.argv[2] === '--deps') {
-    process.stdout.write(Object.keys(require.cache).filter((f) => f.startsWith('/')).sort().join('\n') + '\n');
-    process.exit(0);
+// collect(fd, size, moduleAt, anchorLen, offs): the helpers and every reference to them, without
+// printing — the CLI below prints it, and cb-guards.js `bypass` (check 6 since 2026-11-25) follows the
+// calls around each reference. `moduleAt(off, len)` returns { start, src, T, sha } or { fail } (this
+// file's own cache, or cb-guards.js moduleCache). Returns { fail } or
+//   { helpers: Map(name -> Map(module start -> `function` token)),
+//     refs: [{ kind: 'reducer' } | { kind: 'none' } | { kind: 'caller', m, t, kw, start, end, unit }] }
+// in print order, one entry per distinct printed line (copies collapse by line equality, as before).
+function collect(fd, size, moduleAt, anchorLen, offs) {
+  class Fail { constructor(msg) { this.msg = msg; } }
+  const say = (msg) => { throw new Fail(msg); };
+  try {
+    return collectInner();
+  } catch (e) {
+    if (e instanceof Fail) return { fail: e.msg };
+    throw e;
   }
-  const [file, alen, ...offs] = process.argv.slice(2);
-  const anchorLen = Number(alen);
-  if (!file || !Number.isInteger(anchorLen) || anchorLen < 1 || !offs.length) {
-    process.stderr.write('usage: cb-bypass-callers.js <file> <anchor-length> <anchor-offset>...\n'); process.exit(2);
-  }
-  let fd, size;
-  try { fd = fs.openSync(file, 'r'); size = fs.fstatSync(fd).size; } catch (e) {
-    process.stderr.write(`cb-bypass-callers: ${e.message}\n`); process.exit(2);
-  }
-  const say = (lines) => { process.stdout.write(lines.join('\n') + '\n'); process.exit(0); };
-  const mods = new Map();   // module start -> { start, src, T, sha } | { fail }
-  const moduleAt = (off, len) => {
-    const r = readRegion(fd, size, off, len);
-    if (!r) return { fail: 'no module start (NUL) within reach' };
-    let m = mods.get(r.start);
-    if (m) return m;
-    if (!r.complete) m = { fail: 'the module does not end within the read region' };
-    else {
-      const T = lex(r.text);
-      if (T.err) m = { fail: `lex: ${T.err}` };
-      else if (T.open) m = { fail: `lex: ${T.open} bracket(s) still open at the module end` };
-      else m = { start: r.start, src: r.text, T, sha: crypto.createHash('sha256').update(r.text).digest('hex') };
-    }
-    mods.set(r.start, m);
-    return m;
-  };
 
-  // 1. The helpers: the declaration holding each anchor hit, grouped by declared name.
-  const helpers = new Map();    // name -> Map(module start -> the helper's `function` token)
-  for (const s of offs) {
-    const off = Number(s);
-    if (!Number.isInteger(off) || off < 0 || off + anchorLen > size) say([`fail bad offset ${s}`]);
-    const m = moduleAt(off, anchorLen);
-    if (m.fail) say([`fail anchor at ${off}: ${m.fail}`]);
-    const a = tokenAt(m.T, off - m.start);
-    if (a < 0) say([`fail anchor at ${off} is not at a token start`]);
-    const kw = enclosingDecl(m.T, a);
-    if (kw < 0 || m.T.tt[kw + 1] !== T_IDENT) say([`fail anchor at ${off} sits in no named function declaration`]);
-    const nm = m.T.val(kw + 1);
-    if (!helpers.has(nm)) helpers.set(nm, new Map());
-    helpers.get(nm).set(m.start, kw);
+  function collectInner() {
+    // 1. The helpers: the declaration holding each anchor hit, grouped by declared name.
+    const helpers = new Map();    // name -> Map(module start -> the helper's `function` token)
+    for (const s of offs) {
+      const off = Number(s);
+      if (!Number.isInteger(off) || off < 0 || off + anchorLen > size) say(`bad offset ${s}`);
+      const m = moduleAt(off, anchorLen);
+      if (m.fail) say(`anchor at ${off}: ${m.fail}`);
+      const a = tokenAt(m.T, off - m.start);
+      if (a < 0) say(`anchor at ${off} is not at a token start`);
+      const kw = enclosingDecl(m.T, a);
+      if (kw < 0 || m.T.tt[kw + 1] !== T_IDENT) say(`anchor at ${off} sits in no named function declaration`);
+      const nm = m.T.val(kw + 1);
+      if (!helpers.has(nm)) helpers.set(nm, new Map());
+      helpers.get(nm).set(m.start, kw);
+    }
+    const refs = [], seen = new Set();
+    const emit = (line, ref) => { if (!seen.has(line)) { seen.add(line); refs.push(ref); } };
+    for (const [name, helperKw] of helpers) {
+      const before = refs.length;
+      callersOf(name, helperKw, emit);
+      if (refs.length === before) emit('caller none', { kind: 'none' });   // nothing reaches this helper: a line, so a drift
+    }
+    return { helpers, refs };
   }
-  const lines = [], seen = new Set();
-  const emit = (l) => { if (!seen.has(l)) { seen.add(l); lines.push(l); } };
-  for (const [name, helperKw] of helpers) {
-    const before = lines.length;
-    callersOf(name, helperKw, emit);
-    if (lines.length === before) emit('caller none');   // nothing reaches this helper: a line, so a drift
-  }
-  say(lines);
 
   function callersOf(name, helperKw, emit) {
     const facts = new Map();    // module start -> bindingFacts for this name
     const factsOf = (m) => { if (!facts.has(m.start)) facts.set(m.start, bindingFacts(m.T, name)); return facts.get(m.start); };
     for (const start of helperKw.keys()) {
-      const f = factsOf(mods.get(start));
-      if (f.declares !== 1) say([`fail the helper's module declares ${name} ${f.declares} times`]);
-      if (f.exportsAliased) say([`fail the helper's module exports ${name} under an alias`]);
+      const f = factsOf(modAtStart(start));
+      if (f.declares !== 1) say(`the helper's module declares ${name} ${f.declares} times`);
+      if (f.exportsAliased) say(`the helper's module exports ${name} under an alias`);
     }
-    const helperSha = new Set([...helperKw.keys()].map((s) => mods.get(s).sha));
-    const helperExported = [...helperKw.keys()].every((s) => factsOf(mods.get(s)).exportsPlain);
+    const helperSha = new Set([...helperKw.keys()].map((s) => modAtStart(s).sha));
+    const helperExported = [...helperKw.keys()].every((s) => factsOf(modAtStart(s)).exportsPlain);
 
     // 2. Every occurrence of the name in the file, at identifier boundaries.
     const pat = Buffer.from(name, 'latin1');
@@ -206,7 +196,7 @@ function main() {
     const byModule = new Map();
     for (const h of hits) {
       const r = readRegion(fd, size, h, pat.length);
-      if (!r) say([`fail reference at ${h}: no module start (NUL) within reach`]);
+      if (!r) say(`reference at ${h}: no module start (NUL) within reach`);
       if (!byModule.has(r.start)) byModule.set(r.start, []);
       byModule.get(r.start).push(h);
     }
@@ -216,7 +206,7 @@ function main() {
       const head = Buffer.alloc(7); fs.readSync(fd, head, 0, 7, start);
       if (start !== 0 && !helperKw.has(start) && head.toString('latin1') !== '// @bun') continue;   // not a source module
       const m = moduleAt(list[0], pat.length);
-      if (m.fail) say([`fail module at ${start} holding ${name}: ${m.fail}`]);
+      if (m.fail) say(`module at ${start} holding ${name}: ${m.fail}`);
       const f = factsOf(m);
       if (f.exportsPlain || f.exportsAliased) exporters.add(m.sha);
       plan.push([m, list]);
@@ -227,10 +217,10 @@ function main() {
       let bound;
       if (own) bound = true;
       else if (f.declares > 0 || f.importsAliasedTo) bound = false;             // a binding of its own
-      else if (f.importsAliasedFrom) say([`fail a module at ${m.start} imports ${name} under an alias`]);
+      else if (f.importsAliasedFrom) say(`a module at ${m.start} imports ${name} under an alias`);
       else if (f.importsPlain) {
         if (!helperExported) bound = false;                                     // it imports someone else's
-        else if (exporters.size > 0) say([`fail ${name} is exported by another module too (at ${m.start} imported, binding ambiguous)`]);
+        else if (exporters.size > 0) say(`${name} is exported by another module too (at ${m.start} imported, binding ambiguous)`);
         else bound = true;
       } else bound = false;     // neither imports nor is the helper's: ES module scope keeps the helper out
       for (const h of list) {
@@ -238,7 +228,7 @@ function main() {
         if (t < 0) continue;                                                    // inside a string, comment, regex or template
         if (T.tt[t] === T_PROP) {
           if (t >= 2 && T.tt[t - 2] === T_IDENT && f.namespaces.has(T.val(t - 2)))
-            say([`fail ${name} is read through the namespace import ${T.val(t - 2)} in the module at ${m.start}`]);
+            say(`${name} is read through the namespace import ${T.val(t - 2)} in the module at ${m.start}`);
           continue;                                                             // a property name, not a binding
         }
         if (T.tt[t] !== T_IDENT || T.val(t) !== name) continue;
@@ -246,19 +236,64 @@ function main() {
         if (own && t === helperKw.get(m.start) + 1) continue;                   // the helper's own name
         if (!bound) continue;
         const kw = enclosingDecl(T, t);
-        if (kw < 0) say([`fail a reference to ${name} at ${h} sits in no function declaration`]);
+        if (kw < 0) say(`a reference to ${name} at ${h} sits in no function declaration`);
         if (own && kw === helperKw.get(m.start)) continue;                      // the helper calling itself
         const u = declUnit(T, m.src, t, CALLER_LIMIT);
         if (u.fail !== undefined) {
-          if (/\.checkPermissions/.test(u.fail)) { emit('caller reducer'); continue; }
-          say([`fail the declaration referencing ${name} at ${h}: ${u.fail}`]);
+          if (/\.checkPermissions/.test(u.fail)) { emit('caller reducer', { kind: 'reducer' }); continue; }
+          say(`the declaration referencing ${name} at ${h}: ${u.fail}`);
         }
-        emit(`caller ${u.unit}`);
+        const start = kw > 0 && T.tt[kw - 1] === T_IDENT && T.val(kw - 1) === 'async' ? kw - 1 : kw;
+        emit(`caller ${u.unit}`, { kind: 'caller', m, t, kw, start, end: u.end, unit: u.unit });
       }
     }
   }
+
+  // The module that starts at `start` (a helper's), from the cache moduleAt fills.
+  function modAtStart(start) {
+    const m = moduleAt(start, 1);
+    if (m.fail || m.start !== start) say(`the helper's module at ${start} could not be re-read`);
+    return m;
+  }
 }
 
+function main() {
+  if (process.argv[2] === '--deps') {
+    process.stdout.write(Object.keys(require.cache).filter((f) => f.startsWith('/')).sort().join('\n') + '\n');
+    process.exit(0);
+  }
+  const [file, alen, ...offs] = process.argv.slice(2);
+  const anchorLen = Number(alen);
+  if (!file || !Number.isInteger(anchorLen) || anchorLen < 1 || !offs.length) {
+    process.stderr.write('usage: cb-bypass-callers.js <file> <anchor-length> <anchor-offset>...\n'); process.exit(2);
+  }
+  let fd, size;
+  try { fd = fs.openSync(file, 'r'); size = fs.fstatSync(fd).size; } catch (e) {
+    process.stderr.write(`cb-bypass-callers: ${e.message}\n`); process.exit(2);
+  }
+  const mods = new Map();   // module start -> { start, src, T, sha } | { fail }
+  const moduleAt = (off, len) => {
+    const r = readRegion(fd, size, off, len);
+    if (!r) return { fail: 'no module start (NUL) within reach' };
+    let m = mods.get(r.start);
+    if (m) return m;
+    if (!r.complete) m = { fail: 'the module does not end within the read region' };
+    else {
+      const T = lex(r.text);
+      if (T.err) m = { fail: `lex: ${T.err}` };
+      else if (T.open) m = { fail: `lex: ${T.open} bracket(s) still open at the module end` };
+      else m = { start: r.start, src: r.text, T, sha: crypto.createHash('sha256').update(r.text).digest('hex') };
+    }
+    mods.set(r.start, m);
+    return m;
+  };
+  const r = collect(fd, size, moduleAt, anchorLen, offs);
+  const lines = r.fail !== undefined ? [`fail ${r.fail}`]
+    : r.refs.map((x) => (x.kind === 'caller' ? `caller ${x.unit}` : `caller ${x.kind}`));
+  process.stdout.write(lines.join('\n') + '\n');
+}
+
+// The binding helpers, for checks 8-10 (cb-guards.js gate / readdeny / helpers), and collect, for check 6's
+// callee following (cb-guards.js bypass). Exported before main runs, so a lib this file loads may load it back.
+module.exports = { tokenAt, enclosingDecl, bindingFacts, collect };
 if (require.main === module) main();
-// The binding helpers, for the reducer-gate and read-judge checks (cb-reducer-gate.js, cb-read-judge.js).
-else module.exports = { tokenAt, enclosingDecl, bindingFacts };
