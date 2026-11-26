@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SUITE_TIMEOUT: 120  (892 cells, each spawning the hook: ~41 s wall alone at load 8, 28 + 8 CPU-s; the 846-cell
+//   probe of 845ab1fa took ~35 s alone, over the 30 s default, and passed the tier only by its load extension)
 // SAFE_FOR_LIVE: yes  (spawns dhx/dhx-key-read-guard.js on synthetic PreToolUse payloads with
 //   DHX_KEY_GUARD_CONFIG pointed at a mkdtemp fixture; the hook reads only the fixture ssh
 //   config — never a real key, never the live ~/.ssh or /mnt/c configs. Container cells add a
