@@ -501,6 +501,7 @@ expect('K24: cd "$PWD/<secret dir>" && cat *', sbash('cd "$PWD/docker/secrets" &
 expect('K24: cd ~<user>/<path>/<secret dir> && cat *', sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'block', S);
 expect('K24: cd "$(echo <secret dir>)" && cat *', sbash('cd "$(echo docker/secrets)" && cat *'), 'block', S);
 expect('K24: cd "${PWD}/<secret dir>" && cat *', sbash('cd "${PWD}/docker/secrets" && cat *'), 'block', S);
+expect('K24: cd "$PWD/docker" && cat secrets/* (a parent of a secret dir)', sbash('cd "$PWD/docker" && cat secrets/*'), 'block', S);
 expect('K24: cd ~+/<secret dir> && cat * (~+ is $PWD)', sbash('cd ~+/docker/secrets && cat *'), 'block', S);
 expect('K24: cd "$(pwd)/<secret dir>" && cat *', sbash('cd "$(pwd)/docker/secrets" && cat *'), 'block', S);
 expect('K24: cd "$(echo docker)/secrets" && cat * (the output spliced into the word)', sbash('cd "$(echo docker)/secrets" && cat *'), 'block', S);
@@ -547,6 +548,35 @@ expect('K25: p=README?; cat < "$p" (a redirect value selecting no protected name
 // rebuilt as patterns (a rule taking every unknown pattern word refused this shape, ten such calls on the corpus).
 expect('K25: for f in */x.md; do sed -i "s/^| $f \\(| [^|]* \\)| x |/y/" t.md; done (a quoted sed program)',
   sbash('for f in */x.md; do sed -i "s/^| $f \\(| [^|]* \\)| x |/y/" t.md; done'), 'allow');
+// An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
+// read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
+// reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
+// value it could show.
+expect('K26: cd "$(git rev-parse --show-toplevel)/<secret dir>" && cat *', sbash('cd "$(git rev-parse --show-toplevel)/docker/secrets" && cat *'), 'block', S);
+expect('K26: cd "$REPO/<secret dir>" && cat * (REPO not assigned in the command)', sbash('cd "$REPO/docker/secrets" && cat *'), 'block', S);
+expect('K26: d="$(echo <secret dir>)"; cd "$d" && cat *', sbash('d="$(echo docker/secrets)"; cd "$d" && cat *'), 'block', S);
+expect('K26: cd `git rev-parse --show-toplevel`/<secret dir> && cat *', sbash('cd `git rev-parse --show-toplevel`/docker/secrets && cat *'), 'block', S);
+expect('K26: cd "${REPO}/<secret dir>" && cat *', sbash('cd "${REPO}/docker/secrets" && cat *'), 'block', S);
+expect('K26: cd "$REPO/secrets" && cat * (one tail component)', sbash('cd "$REPO/secrets" && cat *'), 'block', S);
+expect('K26: cd "$REPO/docker/../docker/secrets" && cat * (.. takes back a component)', sbash('cd "$REPO/docker/../docker/secrets" && cat *'), 'block', S);
+expect('K26: cd $REPO/docker/secre?s && cat * (an unquoted pattern tail)', sbash('cd $REPO/docker/secre?s && cat *'), 'block', S);
+expect('K26: env -C "$REPO/<secret dir>" cat *', sbash('env -C "$REPO/docker/secrets" cat *'), 'block', S);
+expect('K26: cd "$X/.ssh" && cat *', bash('cd "$X/.ssh" && cat *'), 'block', K);
+expect('K26: cd "$X/.aws" && cat credentials', bash('cd "$X/.aws" && cat credentials'), 'block', K);
+expect('K26: REPO=$(git rev-parse --show-toplevel); cd "$REPO/<secret dir>" && cat * (an unknown assigned head)', sbash('REPO=$(git rev-parse --show-toplevel); cd "$REPO/docker/secrets" && cat *'), 'block', S);
+expect('K26: d=`echo <secret dir>`; cd $d && cat *', sbash('d=`echo docker/secrets`; cd $d && cat *'), 'block', S);
+expect('K26: export d="$(ls -d docker/secret?)"; cd "$d" && cat *', sbash('export d="$(ls -d docker/secret?)"; cd "$d" && cat *'), 'block', S);
+expect('K26: d="$(echo docker)/secrets"; cd "$d" && cat * (the output spliced into the value)', sbash('d="$(echo docker)/secrets"; cd "$d" && cat *'), 'block', S);
+expect('K26: d=$(echo docker); cd "$d/secrets" && cat * (the rest after the reference)', sbash('d=$(echo docker); cd "$d/secrets" && cat *'), 'block', S);
+expect('K26: d="$(echo <secret dir>)"; env -C "$d" cat *', sbash('d="$(echo docker/secrets)"; env -C "$d" cat *'), 'block', S);
+expect('K26: cd "$(git rev-parse --show-toplevel)/docker/other" && cat * (a tail ending no secret dir)', sbash('cd "$(git rev-parse --show-toplevel)/docker/other" && cat *'), 'allow');
+expect('K26: cd "$REPO/docker" && cat * (a tail naming a parent of a secret dir: not stepped)', sbash('cd "$REPO/docker" && cat *'), 'allow');
+expect('K26: cd "$REPO" && cat * (no literal tail)', sbash('cd "$REPO" && cat *'), 'allow');
+expect('K26: cd "$REPO/docker/secre?s" && cat * (a quoted pattern tail is the literal name)', sbash('cd "$REPO/docker/secre?s" && cat *'), 'allow');
+expect('K26: cd "$REPO/<secret dir>" && ls', sbash('cd "$REPO/docker/secrets" && ls'), 'allow');
+expect('K26: d="$(echo docker/other)"; cd "$d" && cat *', sbash('d="$(echo docker/other)"; cd "$d" && cat *'), 'allow');
+expect('K26: d=$(echo docker/other); cd "$d/secrets" && cat * (a shown assignment takes no tail step)', sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'allow');
+expect('K26: d=docker/other; cd "$d/secrets" && cat * (a filled value takes no tail step)', sbash('d=docker/other; cd "$d/secrets" && cat *'), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -988,7 +1018,8 @@ expectMutant('negative control: without the leading-dot rule, cat */credentials 
 
 // K24 negative controls: each way a held target is shown decides its cell.
 const NO_HELD_STEP = ['    if (held !== true) for (const v of heldDirTargets(w, reading)) stepDirTo(v, reading, true);\n', ''];
-const NO_FILLED_DIRS = ['    return v !== null ? [v] : filledDirTargets();\n', '    return v !== null ? [v] : [];\n'];
+// (K26 moved the filled targets into the list the tail and assignment rules join)
+const NO_FILLED_DIRS = ['    const out = [...filledDirTargets(), ...(assigned || [])];\n', '    const out = [...(assigned || [])];\n'];
 const NO_DIR_VARS = ["  if (m === null || w.text.slice(m[0].length).includes('$')) return null;\n", '  return null;\n'];
 // (the replacement holds no `$`: String.prototype.replace reads `$'` in it as a pattern)
 const NO_FILLED_DIR_VARS = ['? dirVarTarget(w) : w;\n', '? null : w;\n'];
@@ -997,7 +1028,8 @@ const NO_USER_HOME = ['  const home = userHome(m[1]);\n', '  const home = null;\
 const NO_WRAP_SUBS = ["  return steps.filter((w) => w.text !== '' || (Array.isArray(w.subs) && w.subs.length > 0));\n", "  return steps.filter((w) => w.text !== '');\n"];
 expectMutant('negative control: without the held step, d=<secret dir>; cd $d && cat * passes', mutant('no-held-step', [NO_HELD_STEP]), sbash('d=docker/secrets; cd $d && cat *'), 'allow');
 expectMutant('negative control: without the filled targets, d=<secret dir>; env -C $d cat * passes', mutant('no-filled-dirs', [NO_FILLED_DIRS]), sbash('d=docker/secrets; env -C $d cat *'), 'allow');
-expectMutant('negative control: without $PWD, cd "$PWD/<secret dir>" && cat * passes', mutant('no-dir-vars', [NO_DIR_VARS]), sbash('cd "$PWD/docker/secrets" && cat *'), 'allow');
+// (a `$PWD/<secret dir>` target is also stepped by K26's tail rule, so the cell is a parent of a secret dir)
+expectMutant('negative control: without $PWD, cd "$PWD/docker" && cat secrets/* passes', mutant('no-dir-vars', [NO_DIR_VARS]), sbash('cd "$PWD/docker" && cat secrets/*'), 'allow');
 expectMutant('negative control: without the variable rule on a filled value, d=$PWD/<secret dir>; cd $d && cat * passes', mutant('no-filled-dir-vars', [NO_FILLED_DIR_VARS]), sbash('d=$PWD/docker/secrets; cd $d && cat *'), 'allow');
 expectMutant('negative control: without the substitution reading, cd "$(echo <secret dir>)" && cat * passes', mutant('no-subst-dirs', [NO_SUBST_DIRS]), sbash('cd "$(echo docker/secrets)" && cat *'), 'allow');
 expectMutant('negative control: without the user lookup, cd ~<user>/… && cat * passes', mutant('no-user-home', [NO_USER_HOME]), sbash(`cd ~${tildeUser.name}/${tildeUser.rel}/docker/secrets && cat *`), 'allow');
@@ -1008,6 +1040,18 @@ const NO_PATTERN_REBUILD = ['(pat.has(i) ? shQuotePattern(w) : shQuote(w))', 'sh
 const NO_PATTERN_REDIRECT = ['    for (const v of r.vals) if (namesKeyOperand(v, true)) return', '    for (const v of r.vals) if (namesKeyOperand(v)) return'];
 expectMutant('negative control: without the pattern rebuild, p=openai_api_ke?; cat $p passes', mutant('no-pattern-rebuild', [NO_PATTERN_REBUILD]), sbash('p=openai_api_ke?; cat $p', other), 'allow');
 expectMutant('negative control: without the pattern redirect, p=openai_api_ke?; cat < $p passes', mutant('no-pattern-redirect', [NO_PATTERN_REDIRECT]), sbash('p=openai_api_ke?; cat < $p', other), 'allow');
+
+// K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
+const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];
+const NO_TAIL_SUBS = ['    if (vals === null) return tailDirTargets(w);\n', '    if (vals === null) return [];\n'];
+const NO_ASSIGNS = ['  noteSubstitutionAssignments(tokens);\n', ''];
+const NO_FILLED_SHOWS = ['    if (assigned === null && !filledShows(w))', '    if (assigned === null)'];
+const NO_ASSIGNED_SHOWS = ['    if (assigned === null && !filledShows(w))', '    if (!filledShows(w))'];
+expectMutant('negative control: without the tail rule on a variable head, cd "$REPO/<secret dir>" && cat * passes', mutant('no-tail-vars', [NO_TAIL_VARS]), sbash('cd "$REPO/docker/secrets" && cat *'), 'allow');
+expectMutant('negative control: without the tail rule on a substitution head, cd "$(git rev-parse …)/<secret dir>" && cat * passes', mutant('no-tail-subs', [NO_TAIL_SUBS]), sbash('cd "$(git rev-parse --show-toplevel)/docker/secrets" && cat *'), 'allow');
+expectMutant('negative control: without the assignment reading, d="$(echo <secret dir>)"; cd "$d" && cat * passes', mutant('no-assigns', [NO_ASSIGNS]), sbash('d="$(echo docker/secrets)"; cd "$d" && cat *'), 'allow');
+expectMutant('negative control: without the filled test, d=docker/other; cd "$d/secrets" && cat * is refused', mutant('no-filled-shows', [NO_FILLED_SHOWS]), sbash('d=docker/other; cd "$d/secrets" && cat *'), 'block', S);
+expectMutant('negative control: without the assignment test, d=$(echo docker/other); cd "$d/secrets" && cat * is refused', mutant('no-assigned-shows', [NO_ASSIGNED_SHOWS]), sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'block', S);
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

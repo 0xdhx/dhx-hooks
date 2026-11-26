@@ -55,6 +55,8 @@ K24 steps the directory set for a target held in a variable or built by a substi
 fills, `$PWD` / `$OLDPWD` / `$HOME` and `~+` / `~-` / `~user`, and the operands of a name-producing substitution.
 K25 rebuilds a filled word bash may pathname-expand (the extractor's `globs`) with its pattern characters bare, and
 judges every filled input-redirect target as a pattern.
+K26 steps a directory target whose head no rule shows to every secret dir and .ssh / .aws its literal tail can end, and
+reads a `NAME=` assignment built from a substitution for a `$NAME` target.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -203,7 +205,7 @@ HEADER = f"""#!/usr/bin/env node
 // then the NAME test anywhere: a pattern selecting a protected name is refused from any cwd, as a
 // literal one is (`cat openai_api_ke?`, `cat *.toml` beside `meili_config.toml`). Residuals: `cd -` adds nothing
 // (the set already holds every directory the command stood in); a target held in a variable or a substitution
-// steps only where K24 can show its value; a cd inside a subshell is kept for the rest of the command (a false
+// steps to a value K24 can show, else to each secret dir its literal tail can end (K26); a cd inside a subshell is kept for the rest of the command (a false
 // deny, never a miss); CDPATH is not read.
 //
 // WORDS NO PROGRAM OPENS (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
@@ -282,8 +284,8 @@ HEADER = f"""#!/usr/bin/env node
 // `~/.aws/{{config,cli}}` stay allowed. The same pattern test covers `.ssh` (2026-11-25, its own commit): a directory
 // component selecting `.ssh` over a bare `*` (`cat ~/.s?h/*`), and a last component selecting `.ssh` or `.aws` as
 // the whole directory (`grep -r x ~/.s?h`), as the literal names are; a component selecting every dot-name of its
-// length (`.*`, `.[!.]*`) is not taken alone. Not read (stated): a directory held in a variable K24 cannot show
-// the value of, and a substitution printing part of a component (`.a$(echo w)s`).
+// length (`.*`, `.[!.]*`) is not taken alone. Not read (stated): a directory held in a variable that neither K24
+// nor K26 can place, and a substitution printing part of a component (`.a$(echo w)s`).
 //
 // A DIRECTORY TARGET HELD IN A VARIABLE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor
 // transform K24). The directory set stepped only for a literal target, so `d=docker/secrets; cd $d && cat *`,
@@ -295,9 +297,9 @@ HEADER = f"""#!/usr/bin/env node
 // `$HOME` as the home directory, followed by a literal rest; the operands of a substitution whose command is a
 // name producer (echo, printf, ls, find, realpath, readlink, basename, dirname, as producedKeyName reads them) or
 // `pwd`, written into the word where bash splices its output. Tilde words resolve as bash's do: `~+` and `~-` as
-// each directory in the set, `~name` as that user's home from /etc/passwd (an unknown name stays literal). Not
-// read (stated): a value no rule shows (an unassigned variable, `$(git rev-parse --show-toplevel)`, `$(cat f)`)
-// takes no step; an `$OLDPWD` inherited from before the call is unknown; a user only NSS knows stays literal.
+// each directory in the set, `~name` as that user's home from /etc/passwd (an unknown name stays literal). A value no
+// rule shows (an unassigned variable, `$(git rev-parse --show-toplevel)`, `$(cat f)`) is read by its literal tail
+// (K26). Not read (stated): an `$OLDPWD` inherited from before the call is unknown; a user only NSS knows stays literal.
 //
 // A PATTERN HELD IN A VARIABLE (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform K25).
 // bash does no pathname expansion on an assignment and does on an unquoted reference, but the FILLED VALUES pass
@@ -309,6 +311,24 @@ HEADER = f"""#!/usr/bin/env node
 // pattern whatever its quoting (operator ruling 2026-11-25): `cat < "$p"` holding a literal `?` that selects a
 // protected name is a false deny. Not read (stated): a word mixing quoting with a filled pattern (`cat "./"$p`),
 // which the extractor does not list in `globs` and its record cannot tell from a wholly double-quoted word.
+//
+// AN UNKNOWN DIRECTORY BEFORE A LITERAL TAIL, AND A VARIABLE HOLDING A SUBSTITUTION (dhx, 2026-11-25 — hooks
+// docs/decisions.md row of that date; vendor transform K26). K24 stepped only to a value it could show, so
+// `cd "$(git rev-parse --show-toplevel)/docker/secrets" && cat *`, `cd "$REPO/docker/secrets" && cat *` (REPO not
+// assigned in the command) and `d="$(echo docker/secrets)"; cd "$d" && cat *` read every secret in the dir with
+// exit 0. Two operator rulings (2026-11-25). TAIL MATCH: a cd / pushd or wrapper directory target whose head no rule
+// shows — a substitution whose output is unknown, a variable the extractor does not fill — steps to every secret dir
+// and ~/.ssh / ~/.aws whose path ENDS with the whole literal components after its last expansion, the head (and a
+// component it only begins) read as any leading components; `.` is dropped, `..` takes back the component before
+// it, and an unquoted pattern tail matches as a pattern. A target with no whole component after its head takes no
+// step. THE GUARD READS THE ASSIGNMENT: a target whose head is `$NAME` / `${{NAME}}`, NAME assigned in a text this
+// call scans from a word holding a substitution (`d=$(echo …)`, `export d="$(…)/x"`, backticks), is read as that
+// word followed by the target's rest, as K24 reads a substitution written in the target (a known producer's
+// operands; an unknown one by its tail). Assignments are taken together and order-blind, as the filled targets are.
+// A target the extractor fills, or whose head such an assignment shows, takes no tail step. Not read (stated): a
+// tail naming a PARENT of a secret dir (`cd "$REPO/docker" && cat secrets/*`); an unknown target with no tail
+// followed by a relative cd (`cd "$REPO" && cd docker/secrets`, judged from the payload cwd only); a head reference
+// after the first component (`cd "$PWD/$d"`) is read by its tail only.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -4035,6 +4055,131 @@ out = once(out, "    const hit = scanBashCommand(c.words.map(shQuote).join(' '))
            "    const pat = new Set(c.globs || []);\n"
            "    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w) : shQuote(w))).join(' '));\n",
            'K25-rebuild')
+
+# K26: AN UNKNOWN DIRECTORY BEFORE A LITERAL TAIL, AND A VARIABLE HOLDING A SUBSTITUTION (2026-11-25; hooks
+# docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail-prompt.md,
+# operator rulings: W1 tail match, W3 the guard reads the assignment). K24 stepped only to a value it could show,
+# so `cd "$(git rev-parse --show-toplevel)/docker/secrets" && cat *`, `cd "$REPO/docker/secrets" && cat *` and
+# `d="$(echo docker/secrets)"; cd "$d" && cat *` read every secret in the dir with exit 0. A target whose head no
+# rule shows now steps to every secret dir and ~/.ssh / ~/.aws whose path ends with the literal components after
+# its last expansion (tailDirTargets); a `$NAME` head assigned from a substitution in the call is read through that
+# assignment's word, as K24 reads a substitution written in the target (substitutionAssignmentTargets).
+TAILFNS = r"""// AN UNKNOWN DIRECTORY BEFORE A LITERAL TAIL (K26, operator ruling 2026-11-25: tail match). The end of the last
+// `$` parameter reference in `t` (a `${…}` to its matching brace, an unterminated one to the end), or 0 for none.
+function lastRefEnd(t) {
+  let end = 0;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== '$') continue;
+    const n = t[i + 1];
+    if (n === '{') {
+      let depth = 0;
+      let j = i + 1;
+      for (; j < t.length; j++) { if (t[j] === '{') depth++; else if (t[j] === '}' && --depth === 0) break; }
+      end = j < t.length ? j + 1 : t.length;
+      i = end - 1;
+    } else if (n !== undefined && /[A-Za-z_]/.test(n)) {
+      let j = i + 1;
+      while (j < t.length && /\w/.test(t[j])) j++;
+      end = j;
+      i = j - 1;
+    } else if (n !== undefined && /[0-9@*#?$!-]/.test(n)) { end = i + 2; i++; }
+  }
+  return end;
+}
+// A target whose head no rule shows: every secret dir and ~/.ssh / ~/.aws whose path ENDS with the whole literal
+// components after its last expansion (the head, and a component it only begins, read as any leading components;
+// `.` dropped, `..` taking back the component before it). [] when no whole component follows.
+function tailDirTargets(w) {
+  const t = w.text;
+  let end = lastRefEnd(t);
+  if (Array.isArray(w.subPos)) for (const p of w.subPos) if (p && typeof p.at === 'number' && p.at > end) end = p.at;
+  const tail = t.slice(end);
+  const slash = tail.indexOf('/');
+  if (slash === -1) return [];
+  const comps = [];
+  for (const c of tail.slice(slash + 1).split('/')) {
+    if (c === '' || c === '.') continue;
+    if (c === '..') comps.pop();
+    else comps.push(c);
+  }
+  if (!comps.length) return [];
+  const out = [];
+  for (const r of [...secretInventory().roots, path.join(os.homedir(), '.ssh'), path.join(os.homedir(), '.aws')]) {
+    const cs = r.split('/').filter((c) => c !== '');
+    if (cs.length < comps.length) continue;
+    const last = cs.slice(cs.length - comps.length);
+    if (w.globBare === true ? componentsMatch(comps, last) : comps.every((c, i) => c === last[i])) out.push({ text: r, globBare: false });
+  }
+  return out;
+}
+// A VARIABLE HOLDING A SUBSTITUTION (K26, operator ruling 2026-11-25: the guard reads the assignment). Every
+// `NAME=` word built from a substitution in any text this call scanned (`d=$(echo …)`, `export d="$(…)"`), by
+// name, as its value word: taken together and order-blind, as the filled targets are (a false deny, never a miss).
+let _assignFor = null;
+let _assigns = new Map();
+function noteSubstitutionAssignments(tokens) {
+  if (_assignFor !== bashCommandText) { _assigns = new Map(); _assignFor = bashCommandText; }
+  for (const t of tokens) {
+    if (t.kind !== 'word' || !Array.isArray(t.subs) || !t.subs.length || !Array.isArray(t.subPos)) continue;
+    const m = /^([A-Za-z_]\w*)=/.exec(t.text);
+    if (m === null || t.subPos.length !== t.subs.length) continue;
+    const n = m[0].length;
+    if (t.subPos.some((p) => !p || typeof p.at !== 'number' || p.at < n)) continue;
+    const v = { text: t.text.slice(n), subs: t.subs, subPos: t.subPos.map((p) => ({ ...p, at: p.at - n })), globBare: t.globBare === true };
+    if (!_assigns.has(m[1])) _assigns.set(m[1], []);
+    if (_assigns.get(m[1]).length < MAX_CD_DIRS) _assigns.get(m[1]).push(v);
+  }
+}
+const HEAD_REF_RE = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/;
+// A target whose head is `$NAME` / `${NAME}` with a literal rest, NAME assigned from a substitution: each value
+// that assignment's word gives with the rest after it, or null when the head is no such name.
+function substitutionAssignmentTargets(w, reading) {
+  const m = HEAD_REF_RE.exec(w.text);
+  if (m === null || _assignFor !== bashCommandText) return null;
+  const rest = w.text.slice(m[0].length);
+  const vals = _assigns.get(m[1] || m[2]);
+  if (!vals || rest.includes('$')) return null;
+  const out = [];
+  for (const v of vals) out.push(...heldDirTargets({ text: v.text + rest, subs: v.subs, subPos: v.subPos, globBare: w.globBare === true || v.globBare }, reading));
+  return out;
+}
+// Whether the shared extractor fills this written target (a cd / pushd it fills whose target is written so).
+function filledShows(w) {
+  if (typeof bashCommandText !== 'string' || !bashCommandText.includes('$')) return false;
+  for (const c of filledExtraction(bashCommandText).commands) {
+    if (!Array.isArray(c.src) || (c.src[0] !== 'cd' && c.src[0] !== 'pushd')) continue;
+    const t = cdTargetWord(c.src.slice(1).map((text) => ({ text })));
+    if (t !== null && t.text === w.text) return true;
+  }
+  return false;
+}
+"""
+out = once(out, "const HELD_DIR_VAR_RE = /^\\$(?:(PWD|OLDPWD|HOME)|\\{(PWD|OLDPWD|HOME)\\})(?=\\/|$)/;\n",
+           TAILFNS + "const HELD_DIR_VAR_RE = /^\\$(?:(PWD|OLDPWD|HOME)|\\{(PWD|OLDPWD|HOME)\\})(?=\\/|$)/;\n", 'K26-fns')
+out = once(out, "// The literal words a target holding an expansion can be shown to stand for, or [] (no step).\n"
+                "function heldDirTargets(w, reading) {\n",
+           "// The literal words a target holding an expansion can be shown to stand for, else (K26) the secret dirs its\n"
+           "// literal tail can end, or [] (no step).\n"
+           "function heldDirTargets(w, reading) {\n", 'K26-held-comment')
+out = once(out, "    const v = dirVarTarget(w);\n    return v !== null ? [v] : filledDirTargets();\n  }\n",
+           "    const v = dirVarTarget(w);\n    if (v !== null) return [v];\n"
+           "    // K26: a head assigned from a substitution is read through the assignment; a head nothing shows, by its tail.\n"
+           "    const assigned = substitutionAssignmentTargets(w, reading);\n"
+           "    const out = [...filledDirTargets(), ...(assigned || [])];\n"
+           "    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n"
+           "    return out;\n  }\n", 'K26-held-vars')
+out = once(out, "  if (t.includes('$') || !Array.isArray(w.subPos) || w.subPos.length !== subs.length) return [];\n",
+           "  if (t.includes('$') || !Array.isArray(w.subPos) || w.subPos.length !== subs.length) return tailDirTargets(w);\n",
+           'K26-held-mixed')
+out = once(out, "    if (typeof pos !== 'number' || pos < at || pos > t.length) return [];\n"
+                "    const vals = substitutionDirs(subs[i], reading);\n    if (vals === null) return [];\n",
+           "    if (typeof pos !== 'number' || pos < at || pos > t.length) return tailDirTargets(w);\n"
+           "    const vals = substitutionDirs(subs[i], reading);\n    if (vals === null) return tailDirTargets(w);\n",
+           'K26-held-subs')
+out = once(out, "function scanCommand(command, depth, reading) {\n  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n",
+           "function scanCommand(command, depth, reading) {\n  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n"
+           "  noteSubstitutionAssignments(tokens);\n", 'K26-note')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
