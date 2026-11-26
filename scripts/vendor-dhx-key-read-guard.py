@@ -67,6 +67,8 @@ are words of the test, not separators. The guard asks for its top-level command 
 K30 reads a find substitution's -name / -path / -regex tests as the patterns that choose what it prints, and judges
 every other producer's operands as patterns where the unquoted substitution's output is the whole operand; the same
 find tests for a pipe into xargs and for find's own -exec.
+K31 rebuilds a filled word mixing quoting with an unquoted reference to a pattern (the extractor's `globsMixed`,
+`cat "./"$p`) as K25 rebuilds a `globs` word, every pattern character bare.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -320,8 +322,8 @@ HEADER = f"""#!/usr/bin/env node
 // with `*`, `?`, `[`, `]` and a leading `~` bare, so every pattern rule judges it as it judges a written pattern. A
 // quoted reference (`cat "$p"`) stays the literal name bash opens. A filled input-redirect target is judged as a
 // pattern whatever its quoting (operator ruling 2026-11-25): `cat < "$p"` holding a literal `?` that selects a
-// protected name is a false deny. Not read (stated): a word mixing quoting with a filled pattern (`cat "./"$p`),
-// which the extractor does not list in `globs` and its record cannot tell from a wholly double-quoted word.
+// protected name is a false deny. A word mixing quoting with a filled pattern (`cat "./"$p`) is read since K31
+// (below).
 //
 // AN UNKNOWN DIRECTORY BEFORE A LITERAL TAIL, AND A VARIABLE HOLDING A SUBSTITUTION (dhx, 2026-11-25 — hooks
 // docs/decisions.md row of that date; vendor transform K26). K24 stepped only to a value it could show, so
@@ -371,6 +373,18 @@ HEADER = f"""#!/usr/bin/env node
 // find's own -exec / -execdir / -ok / -okdir given `{{}}` read. Not read (stated): a pruning find test is judged as a
 // selecting one, and a negated group as its tests (a false deny, never a miss); a start point reaches no further
 // than its literal judgement (`cat $(find docker -type f)`, no test, stays allowed).
+//
+// A FILLED PATTERN IN A MIXED-QUOTING WORD (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor
+// transform K31). K25 rebuilt as a pattern only the words the extractor lists in `globs`, and a word mixing quoting
+// with an unquoted reference to a pattern is not there (which of its pattern characters bash matches literally is
+// not in the record), so `p=openai_api_ke?; cat "./"$p` read the file with exit 0 while `cat $p` was refused. The
+// extractor now lists such a word in `globsMixed` (an unquoted reference, read from the word's quoting record where a
+// second reader agrees with it, filled a value holding `*`, `?` or `[`), and it is rebuilt with every pattern
+// character bare, as a `globs` word is (a cd target holding one is K28's unknown head). A wholly quoted word (`cat "./$p"`, a double-quoted
+// sed or python program over a loop variable) is not in it and stays the literal text bash passes. Not read (stated):
+// which pattern characters the quoted part holds, so one there that selects a protected name is a false deny; a
+// value holding whitespace stays one word (bash splits it); a single-quote-first word (`cat './'$p`) the extractor
+// does not fill.
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -4169,8 +4183,7 @@ out = once(out, "  if (!command.includes('$')) return null;\n  const ex = extrac
 # `p=openai_api_ke?; cat $p`, `d=~/.s?h; cat $d/*` and `p=openai_api_ke?; cat < $p` read the file with exit 0. A word
 # the extractor marks as globbed (`c.globs`) is rebuilt with its `*`, `?` and `[` unquoted; a filled redirect
 # target is judged as a pattern (operator ruling: a quoted `< "$p"` holding a literal `?` is refused too, a false
-# deny measured on the corpus). A word mixing quoting with a filled pattern (`"./"$p`) is not in `globs` and stays
-# literal: the extractor's record cannot tell it from a wholly double-quoted word (filed).
+# deny measured on the corpus). A word mixing quoting with a filled pattern (`"./"$p`) is read since K31.
 FILLEDPAT = r"""// A filled word rebuilt for the rescan with bash's pattern characters unquoted (K25): `*`, `?`, `[` and `]`,
 // the bracket-expression characters and a leading `~` stay bare, every other run is single-quoted.
 function shQuotePattern(s) {
@@ -4753,6 +4766,17 @@ out = once(out, "    // xargs turns stdin file names into a sub-command's operan
 out = once(out, "const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);\n",
            "const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);\nconst FIND_EXEC_OPS = new Set(['-exec', '-execdir', '-ok', '-okdir']);\n",
            'K30-exec-ops')
+
+# K31: A FILLED PATTERN IN A MIXED-QUOTING WORD (2026-11-26; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-reads-a-filled-pattern-in-a-mixed-quoting-word-as-literal-prompt.md). K25
+# rebuilt only the extractor's `globs`, so `p=openai_api_ke?; cat "./"$p` (mixed quoting, an unquoted reference to a
+# pattern) was rebuilt single-quoted and read the file with exit 0. The extractor's `globsMixed` lists such a word
+# (dhx/lib/shell-commands.js, MIXED-QUOTING PATTERN); the rebuild reads it as a `globs` word, every pattern character
+# bare (an over-approximation only where the quoted part holds one). K24's cd step does not read it: such a target is
+# unknown, and K28's unknown head refused every mixed-quoting cd shape measured, with and without it.
+out = once(out, "    const pat = new Set(c.globs || []);\n",
+           "    // K31: a mixed-quoting word bash globs (`globsMixed`) is rebuilt as a pattern too.\n"
+           "    const pat = new Set((c.globs || []).concat(c.globsMixed || []));\n", 'K31-rebuild')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

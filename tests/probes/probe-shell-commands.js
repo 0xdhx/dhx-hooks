@@ -2620,6 +2620,16 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
     return JSON.stringify(t("a'-'b [a'-'b x'!' [x'^' a'\\'")) === JSON.stringify([false, true, false, true, true]);
   })());
   ok('PG15 PIN a glob only in the directory part adds no reading', sc.extractCommands('/usr/b?n/git reset --hard', SC).commands.every((c) => !c.via.includes('glob')));
+  // MIXED-QUOTING PATTERN (2026-11-26, the key-read guard's K31): an unquoted reference filling a pattern beside quoted
+  // text is listed in `globsMixed` (the key-read guard's FILLED VALUES options), read from the word's witness: a
+  // wholly quoted word and a quoted reference holding the pattern are not, nor a `globs` word; `--scoped` is unchanged.
+  const FO = { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true };
+  const gmx = (s, head = 'rm') => { const c = sc.extractCommands(s, FO).commands.find((x) => x.words[0] === head); return c ? JSON.stringify([c.globs || [], c.globsMixed || []]) : 'none'; };
+  ok('PG26 FIX globsMixed lists "item"$X and ./""$X holding a pattern; never "item$X", "$X"$Y with the pattern in X, item$X (globs) or a quoted program',
+    gmx("X='*'; rm \"item\"$X") === '[[],[1]]' && gmx("X='*'; rm ./\"\"$X") === '[[],[1]]' && gmx("X='*'; rm \"item$X\"") === '[[],[]]'
+      && gmx("X='*'; Y=a; rm \"$X\"$Y") === '[[],[]]' && gmx("X='*'; rm item$X") === '[[1],[]]' && gmx("X=a; rm \"item\"$X") === '[[],[]]'
+      && gmx('for f in */x.md; do sed -i "s/$f [^|]*/y/" t.md; done', 'sed') === '[[],[]]' && mq("X='*'; rm \"item\"$X") === '0@1',
+    JSON.stringify(["X='*'; rm \"item\"$X", "X='*'; rm ./\"\"$X", "X='*'; rm \"item$X\"", "X='*'; Y=a; rm \"$X\"$Y", "X='*'; rm item$X", 'X=a; rm "item"$X'].map((s) => gmx(s))));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

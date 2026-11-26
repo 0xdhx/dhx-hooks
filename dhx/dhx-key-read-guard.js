@@ -209,8 +209,8 @@
 // with `*`, `?`, `[`, `]` and a leading `~` bare, so every pattern rule judges it as it judges a written pattern. A
 // quoted reference (`cat "$p"`) stays the literal name bash opens. A filled input-redirect target is judged as a
 // pattern whatever its quoting (operator ruling 2026-11-25): `cat < "$p"` holding a literal `?` that selects a
-// protected name is a false deny. Not read (stated): a word mixing quoting with a filled pattern (`cat "./"$p`),
-// which the extractor does not list in `globs` and its record cannot tell from a wholly double-quoted word.
+// protected name is a false deny. A word mixing quoting with a filled pattern (`cat "./"$p`) is read since K31
+// (below).
 //
 // AN UNKNOWN DIRECTORY BEFORE A LITERAL TAIL, AND A VARIABLE HOLDING A SUBSTITUTION (dhx, 2026-11-25 — hooks
 // docs/decisions.md row of that date; vendor transform K26). K24 stepped only to a value it could show, so
@@ -260,6 +260,18 @@
 // find's own -exec / -execdir / -ok / -okdir given `{}` read. Not read (stated): a pruning find test is judged as a
 // selecting one, and a negated group as its tests (a false deny, never a miss); a start point reaches no further
 // than its literal judgement (`cat $(find docker -type f)`, no test, stays allowed).
+//
+// A FILLED PATTERN IN A MIXED-QUOTING WORD (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor
+// transform K31). K25 rebuilt as a pattern only the words the extractor lists in `globs`, and a word mixing quoting
+// with an unquoted reference to a pattern is not there (which of its pattern characters bash matches literally is
+// not in the record), so `p=openai_api_ke?; cat "./"$p` read the file with exit 0 while `cat $p` was refused. The
+// extractor now lists such a word in `globsMixed` (an unquoted reference, read from the word's quoting record where a
+// second reader agrees with it, filled a value holding `*`, `?` or `[`), and it is rebuilt with every pattern
+// character bare, as a `globs` word is (a cd target holding one is K28's unknown head). A wholly quoted word (`cat "./$p"`, a double-quoted
+// sed or python program over a loop variable) is not in it and stays the literal text bash passes. Not read (stated):
+// which pattern characters the quoted part holds, so one there that selects a protected name is a false deny; a
+// value holding whitespace stays one word (bash splits it); a single-quote-first word (`cat './'$p`) the extractor
+// does not fill.
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -3778,7 +3790,8 @@ function filledValueRead(command) {
   }
   for (const c of ex.commands) {
     if (!Array.isArray(c.src) || !Array.isArray(c.words) || !c.words.length) continue;
-    const pat = new Set(c.globs || []);
+    // K31: a mixed-quoting word bash globs (`globsMixed`) is rebuilt as a pattern too.
+    const pat = new Set((c.globs || []).concat(c.globsMixed || []));
     const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w) : shQuote(w))).join(' '));
     if (hit === null) continue;
     // The deny text is chosen from these two (emitBlock); the as-written rescan may reset them.
