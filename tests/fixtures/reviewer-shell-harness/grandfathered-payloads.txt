@@ -327,3 +327,22 @@ reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss
 reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-2-prompt.md
 reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-3-prompt.md
 reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-4-prompt.md
+# Added 2026-11-25: cache-hold sub-hold stall-check pre-steer evidence; "shadow" here names the stall check's log-only mode (DHX_CACHEHOLD_SUB_STALL=shadow), never a shell-reproduction technique, and no payload asked a reviewer to reproduce shell behaviour; kept byte-identical because presteer-release-1.json hashes them. The pre-dispatch routing check was skipped for these payloads (a process miss, recorded in this commit's decisions row).
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/brief.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/discuss-codex-2-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/discuss-codex-2-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/ledger.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/payload-2.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/presteer-resolution-1.json
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/audit-payload.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-1-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-2-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-3-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-4-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-5-prompt.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-5-response.md
+reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/widget-1.json

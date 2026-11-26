@@ -497,8 +497,8 @@
     {
       "name": "any launch counts as the agent's own work",
       "file": "hooks/register.ts",
-      "old": ".some((l) => l.byAgent === id)",
-      "new": ".some(() => true)"
+      "old": ".filter(([, l]) => l.byAgent === id)",
+      "new": ".filter(() => true)"
     },
     {
       "name": "a prompt that is not a task notification is read as a notice",
@@ -539,7 +539,7 @@
     {
       "name": "the agent's own run keeps the old pause's count",
       "file": "hooks/register.ts",
-      "old": "          if (w) { w.pings = 0; w.spent = 0; w.isPinging = false }\n",
+      "old": "          if (w) { w.pings = 0; w.spent = 0; w.isPinging = false; w.isStallLogged = false }\n",
       "new": ""
     },
     {
@@ -901,6 +901,144 @@
       "file": "hooks/register.ts",
       "old": "owed: prior?.owed ?? 0,",
       "new": "owed: 0,"
+    },
+    {
+      "name": "the stall gate never stands a ping down",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.isOwnWorkStalled) return { ok: false, why: 'own-work-stalled' }\n",
+      "new": ""
+    },
+    {
+      "name": "ownStall: an agent whose shells all finished stops too",
+      "file": "hooks/subhold.ts",
+      "old": "return states.includes('stalled') && states.every",
+      "new": "return states.every"
+    },
+    {
+      "name": "ownStall: live work beside a stalled shell is set aside",
+      "file": "hooks/subhold.ts",
+      "old": "states.every((s) => s === 'stalled' || s === 'finished')",
+      "new": "states.every(() => true)"
+    },
+    {
+      "name": "shellStep: a gap between samples counts as observed time",
+      "file": "hooks/subhold.ts",
+      "old": " || o.at - w.last.at > cfg.gap) return",
+      "new": " ) return"
+    },
+    {
+      "name": "shellStep: a sample with no CPU reading is still judged",
+      "file": "hooks/subhold.ts",
+      "old": "if (o.procs === null || o.size === null || o.mtime === null) return",
+      "new": "if (o.size === null || o.mtime === null) return"
+    },
+    {
+      "name": "shellStep: CPU is not movement",
+      "file": "hooks/subhold.ts",
+      "old": " || !sameProcs(w.last.procs, o.procs)",
+      "new": ""
+    },
+    {
+      "name": "shellStep: a changed process set is not movement",
+      "file": "hooks/subhold.ts",
+      "old": "ka.length === Object.keys(b).length && ka.every((k) => k in b && a[k] === b[k])",
+      "new": "ka.every((k) => !(k in b) || a[k] === b[k])"
+    },
+    {
+      "name": "shellStep: the clock starts at launch, not at the hold's first look",
+      "file": "hooks/subhold.ts",
+      "old": "return { watch: { since: o.at, last: o }, isStalled: false }",
+      "new": "return { watch: { since: Math.min(o.at, o.mtime), last: o }, isStalled: o.at - Math.min(o.at, o.mtime) >= cfg.stall }"
+    },
+    {
+      "name": "finishedIds: any notice reads as final",
+      "file": "hooks/subhold.ts",
+      "old": "NOTICE_FINAL.test(body) && !NOTICE_RESUMED",
+      "new": "!NOTICE_RESUMED"
+    },
+    {
+      "name": "finishedIds: a resume notice reads as final",
+      "file": "hooks/subhold.ts",
+      "old": " && !NOTICE_RESUMED.test(body)",
+      "new": ""
+    },
+    {
+      "name": "the log-only mode stands the pause down",
+      "file": "hooks/register.ts",
+      "old": "e.subStall === 'shadow') {",
+      "new": "e.subStall === 'never') {"
+    },
+    {
+      "name": "the log-only line is written at every due ping",
+      "file": "hooks/register.ts",
+      "old": "if (!w.isStallLogged) {",
+      "new": "if (true) {"
+    },
+    {
+      "name": "a trimmed agent is judged anyway",
+      "file": "hooks/register.ts",
+      "old": "  if ((trimmed ?? []).includes(id)) return { isStalled: false, stalled: [] }\n",
+      "new": ""
+    },
+    {
+      "name": "the trim records no agent",
+      "file": "hooks/register.ts",
+      "old": "  if (lost.length) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "the agent's own turn text finishes no shell",
+      "file": "hooks/register.ts",
+      "old": "for (const tid of finishedIds(e.text)) {",
+      "new": "for (const tid of [] as string[]) {"
+    },
+    {
+      "name": "CC's exit line finishes no subagent shell",
+      "file": "hooks/register.ts",
+      "old": "if (t && t.exitCode === 0 && hasExitTrailer(t.stdout.slice(-300).trim())) {",
+      "new": "if (false) {"
+    },
+    {
+      "name": "a Monitor counts as finished beside a stalled shell",
+      "file": "hooks/register.ts",
+      "old": "if (l.kind !== 'bash' || !l.output) { states.push('live'); continue }",
+      "new": "if (l.kind !== 'bash' || !l.output) { states.push('finished'); continue }"
+    },
+    {
+      "name": "DHX_CACHEHOLD_SUB_STALL=off still samples",
+      "file": "hooks/register.ts",
+      "old": "if (v.ok && e.subStall !== 'off') {",
+      "new": "if (v.ok) {"
+    },
+    {
+      "name": "the stdin signature is never recorded",
+      "file": "hooks/register.ts",
+      "old": "stdinRead: s.root ? await stdinRead($, s.root) : null",
+      "new": "stdinRead: false"
+    },
+    {
+      "name": "resolveRoot takes any of several holders",
+      "file": "hooks/liveness.ts",
+      "old": "  if (hits.length !== 1) return null\n  const [k] = await identify(r, hits)",
+      "new": "  if (hits.length === 0) return null\n  const [k] = await identify(r, hits)"
+    },
+    {
+      "name": "sampleTree keeps a replaced root",
+      "file": "hooks/liveness.ts",
+      "old": "if (top === null || top.state === 'Z' || top.start !== root.start) return null",
+      "new": "if (top === null) return null"
+    },
+    {
+      "name": "sampleTree skips a lost read",
+      "file": "hooks/liveness.ts",
+      "old": "    if (s === null) return null\n    out[",
+      "new": "    if (s === null) continue\n    out["
+    },
+    {
+      "name": "sampleTree counts only the root",
+      "file": "hooks/liveness.ts",
+      "old": "  const below = await descendants(r, root.pid)\n",
+      "new": "  const below: number[] = []\n"
     }
   ]
 }
