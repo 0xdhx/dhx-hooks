@@ -16,6 +16,12 @@
 #   [10]      the open-alert reader agrees with the REAL dhx-hub-emit's file format (fire, then a
 #             healthy run's close lands) — SKIP when cross-repo's CLI or the posture registration is
 #             not on this machine (the sealed jail)
+#   [11]-[14] cc-circuit-breakers (2026-11-26), the REAL scripts/verify-cc-circuit-breakers.sh on a
+#             synthetic build (tests/probes/lib/cb-synthetic-build.sh, the wiring probe's own builder)
+#             against a baseline --print'ed from it: a DRIFT fires normal / human with the monitor's
+#             diff as the body; an EMPTY extraction fires; no installed build and a missing baseline
+#             are could-not-decide (the open alert stays, heartbeat degraded), not a pass and not a
+#             DRIFT; restored, the alert closes
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -31,7 +37,8 @@
 #                       [10] runs the real cross-repo CLI with --outbox-dir in that dir, reading its
 #                       committed routes file only. No live hub, no network, no writes outside $T.)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (about 15 driver runs, each three checks on tiny fixtures, ~10 s)
+# HERMETIC_TIER: yes  (about 20 driver runs, each five checks on tiny fixtures; the circuit-breaker
+#                      check extracts each synthetic build once, then reads its cached snapshot)
 # SUITE_TIMEOUT: 180
 
 set -uo pipefail
@@ -112,6 +119,15 @@ settings() {
       command: "node \"$HOME/.claude/hooks/gsd-secret-read-guard.js\"" } ] } ] } }' > "$H/.claude/settings.json"
 }
 settings "Read|Grep|Bash" yes yes || { echo "FAIL fixture setup: settings"; exit 1; }
+# The circuit-breaker check: one synthetic build and a baseline the real monitor prints from it.
+# shellcheck source=tests/probes/lib/cb-synthetic-build.sh
+. "$REPO/tests/probes/lib/cb-synthetic-build.sh" || { echo "FAIL fixture setup: cannot source lib/cb-synthetic-build.sh"; exit 1; }
+CBV="$T/ccv"; CBB="$T/cb-base.txt"; CBC="$T/cb-cache"; mkdir -p "$CBV" "$CBC" "$T/ccv-empty"
+cb_synthetic_build "$CBV/9.0.0" "$REG6" "$GEN_OTHER" || { echo "FAIL fixture setup: synthetic CC build"; exit 1; }
+CC_CB_CACHE_DIR="$CBC" bash "$REPO/scripts/verify-cc-circuit-breakers.sh" --print "$CBV/9.0.0" > "$CBB" 2>/dev/null \
+  && grep -q '^registry ' "$CBB" || { echo "FAIL fixture setup: --print baseline from the synthetic build"; exit 1; }
+cp "$CBB" "$T/cb-base.keep" || { echo "FAIL fixture setup: baseline copy"; exit 1; }
+CB_DIR=$CBV   # what drive hands the monitor as CC_VERSIONS_DIR; [13] points it at an empty dir
 
 # drive <verb> → the driver's rc; stdout+stderr in $T/last.out. cwd is a scratch dir; CLAUDE_CONFIG_DIR
 # and DHX_WATCH_DIR are dropped so nothing resolves to a live path.
@@ -119,6 +135,7 @@ drive() {
   (cd "$WORK" && env -u CLAUDE_CONFIG_DIR -u DHX_WATCH_DIR PATH="$T/bin:$PATH" HOME="$H" \
      DHX_POSTURE_OUTBOX_DIR="$OB" DHX_GSD_GUARD_PATH="$GUARD" DHX_GSD_GUARD_BASELINE="$BASE" \
      DHX_KEY_GUARD_CONFIG="$T/keyguard.json" DHX_SECRET_AUDIT_ROOT="$NOREPOS" \
+     CC_VERSIONS_DIR="$CB_DIR" CC_CB_BASELINE="$CBB" CC_CB_CACHE_DIR="$CBC" \
      setsid -w bash "$DRIVER" "$1" > "$T/last.out" 2>&1) 2>/dev/null  # [7]'s kill: no job notice
   echo $?
 }
@@ -133,9 +150,9 @@ open_of() { # <check prefix> → the open keys the stub's file shows, space-join
 }
 
 # ── [1] baseline: every check healthy → no alert, heartbeat ok ────────────────
-chk "[1] check: all four fixture checks decide healthy (the baseline the arms move from; the census
+chk "[1] check: all five fixture checks decide healthy (the baseline the arms move from; the census
 #     sees no cache under the fixture HOME, healthy at zero)" \
-  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)" \
+  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)|cc-circuit-breakers: ok (rc 0)" \
   "$(drive check >/dev/null; tr '\n' '|' < "$T/last.out" | sed 's/|$//')"
 rc=$(drive run)
 chk "[1] run on a healthy machine: rc 0, no alert, one heartbeat ok" "0|0|ok" "$rc|$(nrec '.kind == "alert"')|$(last_hb)"
@@ -224,6 +241,7 @@ if [[ -f "$REAL_CLI" ]] && command -v node >/dev/null 2>&1 \
     (cd "$WORK" && env -u CLAUDE_CONFIG_DIR -u DHX_WATCH_DIR -u DHX_HUB_ROUTES PATH="$RB:$PATH" HOME="$H" \
        DHX_POSTURE_OUTBOX_DIR="$ROB" DHX_GSD_GUARD_PATH="$GUARD" DHX_GSD_GUARD_BASELINE="$BASE" \
        DHX_KEY_GUARD_CONFIG="$T/keyguard.json" DHX_SECRET_AUDIT_ROOT="$NOREPOS" \
+       CC_VERSIONS_DIR="$CB_DIR" CC_CB_BASELINE="$CBB" CC_CB_CACHE_DIR="$CBC" \
        bash "$DRIVER" run > "$T/real.out" 2>&1)
     echo $?
   }
@@ -239,6 +257,36 @@ if [[ -f "$REAL_CLI" ]] && command -v node >/dev/null 2>&1 \
 else
   echo "SKIP [10] the real dhx-hub-emit ($REAL_CLI) or the posture registration in its routes file is not here"
 fi
+
+# ── [11]-[14] cc-circuit-breakers: the real monitor on a synthetic build ────────
+drive run >/dev/null   # whatever [10] left, a clean slate for the check below
+sed '0,/^registry /{/^registry /d}' "$T/cb-base.keep" > "$CBB"   # the baseline loses one registry key
+rc=$(drive run)
+CREC=$(jq -c 'select(.transition == "fired" and (.dedupe_key | startswith("posture:cc-circuit-breakers.")))' "$F" | tail -n 1)
+CKEY=$(open_of cc-circuit-breakers)
+chk "[11] a registry key the baseline lacks: one cc-circuit-breakers alert, normal / human, titled DRIFT on 9.0.0" "0|1|normal|human|yes" \
+  "$rc|$(wc -w <<<"$CKEY" | tr -d ' ')|$(jq -r .severity <<<"$CREC")|$(jq -r .actor <<<"$CREC")|$([[ "$(jq -r .title <<<"$CREC")" == '[cc-circuit-breakers] DRIFT on 9.0.0'* ]] && echo yes || echo no)"
+chk "[11] ...its body is the monitor's diff naming the key, then the review line" "yes" \
+  "$(B=$(jq -r .body <<<"$CREC"); [[ "$B" == *'> registry '* && "$B" == *'Review: bash ~/repos/hooks/scripts/verify-cc-circuit-breakers.sh --no-cache'* ]] && echo yes || echo no)"
+CB_DIR="$T/ccv-empty"; N0=$(nrec '.kind == "alert"')
+rc=$(drive run)
+chk "[12] no installed build (the monitor's own exit 2, 'nothing was inspected'): undecided — the drift alert stays open, nothing fired or closed, heartbeat degraded" \
+  "0|$N0|$CKEY|degraded" "$rc|$(nrec '.kind == "alert"')|$(open_of cc-circuit-breakers)|$(last_hb)"
+CB_DIR=$CBV; mv "$CBB" "$T/cb-base.away"
+rc=$(drive run)
+chk "[12] a missing baseline (monitor exit 3): undecided the same way" "0|$N0|$CKEY|degraded" \
+  "$rc|$(nrec '.kind == "alert"')|$(open_of cc-circuit-breakers)|$(last_hb)"
+cp "$T/cb-base.keep" "$CBB"; rm -f "$T/cb-base.away"
+rc=$(drive run)
+chk "[13] baseline restored: the drift alert closes, heartbeat ok" "0|1||ok" \
+  "$rc|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$CKEY#1\"")|$(open_of cc-circuit-breakers)|$(last_hb)"
+printf 'a build with none of the anchors\n' > "$CBV/9.9.9"
+rc=$(drive run)
+EREC=$(jq -c 'select(.transition == "fired" and (.dedupe_key | startswith("posture:cc-circuit-breakers.")))' "$F" | tail -n 1)
+chk "[14] a newer build none of whose anchors match (monitor exit 2): it fires, naming that build" "0|1|yes" \
+  "$rc|$(open_of cc-circuit-breakers | wc -w | tr -d ' ')|$([[ "$(jq -r .body <<<"$EREC")" == *'9.9.9'* ]] && echo yes || echo no)"
+rm -f "$CBV/9.9.9"; drive run >/dev/null
+chk "[14] ...that build removed: nothing open, heartbeat ok" "|ok" "$(open_of cc-circuit-breakers)|$(last_hb)"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

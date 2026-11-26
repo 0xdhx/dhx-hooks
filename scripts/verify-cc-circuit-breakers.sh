@@ -183,8 +183,9 @@
 # failing it prints nothing and exits 2, so a partial snapshot can never be redirected over the
 # baseline (2026-10-14).
 #
-# WHERE IT RUNS. The local SessionStart path (dhx-plugin/plugins/dhx/hooks/session-start.sh),
-# NOT CI: the GitHub-hosted runner has no ~/.local/share/claude/versions/ and would pass
+# WHERE IT RUNS. The local SessionStart path (dhx-plugin/plugins/dhx/hooks/session-start.sh), and
+# hourly as the posture watch's cc-circuit-breakers check (scripts/dhx-posture-watch.sh, 2026-11-26),
+# which turns a drift into a hub alert for the operator. NOT CI: the GitHub-hosted runner has no ~/.local/share/claude/versions/ and would pass
 # vacuously forever. Silent on the happy path; a drift or an extraction failure is a stderr
 # advisory. Fail-open at the call site (the dispatcher appends `|| true`).
 #

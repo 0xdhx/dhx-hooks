@@ -21,8 +21,8 @@
 #
 # Where a red is cleared: read the drift, record the operator's acceptance in a docs/decisions.md row,
 # then commit the re-cut config/cc-circuit-breakers.txt — staging it runs this probe (check 8b), so the
-# re-pin commit must be green. Meanwhile the SessionStart dispatcher runs the monitor every session;
-# its drift text goes to stderr and its first-sight notice reaches one session per distinct failure.
+# re-pin commit must be green. Meanwhile the hourly posture watch's cc-circuit-breakers check
+# (scripts/dhx-posture-watch.sh, 2026-11-26) sends the drift to the hub as an alert for the operator.
 #
 # Run: bash tests/probes/probe-cc-circuit-breakers-live.sh
 #

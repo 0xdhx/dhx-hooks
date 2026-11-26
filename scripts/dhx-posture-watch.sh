@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dhx-posture-watch.sh — the hourly machine-posture timer: runs three security-posture checks and the
+# dhx-posture-watch.sh — the hourly machine-posture timer: runs four security-posture checks and the
 # cache census, and fires or closes ONE hub alert per condition under the hub producer `posture`.
 # Patterns: HP-073, HP-080 (why these alarms are not SessionStart text: a background session reads
 #           ATTENDED=0 and its start text reaches no person, and past ~10 KB the model sees a 2 KB
@@ -18,6 +18,15 @@
 #   key-coverage           dhx/dhx-key-coverage-audit.sh                severity normal, actor either
 #   global-canon-coverage  dhx/dhx-global-claude-md-write-ask.py --audit severity normal, actor either
 #   cache-census           scripts/cache-census.py check                 severity normal, actor either
+#   cc-circuit-breakers    scripts/verify-cc-circuit-breakers.sh         severity normal, actor human
+#     (2026-11-26: the installed Claude Code builds' bypass-immune registry, permission reducer and bypass
+#      decision against config/cc-circuit-breakers.txt. Its other channel is a SessionStart dispatcher
+#      child whose notice reaches one session per distinct failure, so a drift could go unread once its
+#      cell left the validation tier. The monitor exits 1 on a DRIFT and 2 on an EMPTY extraction with the
+#      diff on stderr; `cb-verdict` below turns both into an alert and reads "no installed build" (also
+#      the monitor's exit 2) and its exit 3 as could-not-decide. Human: only the operator accepts a
+#      baseline. Cached, a run reads one snapshot per build: 0.32 s; uncached, 24.9 s over four builds under
+#      the unit's PATH, so a new build costs ~6 s once. Measured 2026-11-26.)
 #     (2026-11-21, SessionStart latency rulings F5/F6: prunes delegate runs 14 days after their closeout
 #      record, counts ~/.cache/dhx, and judges it against the operator's baseline and limits; its alert
 #      text never carries the hourly count, so one standing breach keeps one key)
@@ -42,9 +51,11 @@
 #
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
-#   dhx-posture-watch.sh check      the four verdicts only, printed; no hub writes (the census still prunes)
+#   dhx-posture-watch.sh check      the five verdicts only, printed; no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
+#   dhx-posture-watch.sh cb-verdict the cc-circuit-breakers check alone, under the verdict contract (what
+#                                   `verdict` runs, under the same timeout)
 # Exit: 0 a pass completed (whatever it found); 1 the heartbeat did not land; 64 usage; 69 no emitter;
 # 73 no outbox directory.
 #
@@ -119,6 +130,7 @@ verdict() {
     key-coverage)          V_OUT=$(timeout -k 10 "$t" bash "$ROOT/dhx/dhx-key-coverage-audit.sh" </dev/null) ;;
     global-canon-coverage) V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit </dev/null) ;;
     cache-census)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cache-census.py" check </dev/null) ;;
+    cc-circuit-breakers)   V_OUT=$(timeout -k 10 "$t" bash "$SELF" cb-verdict </dev/null) ;;
   esac
   V_RC=$?
   if [ "$V_RC" -ne 0 ]; then V_STATE=undecided
@@ -126,15 +138,35 @@ verdict() {
   else V_STATE=bad; fi
 }
 
-CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census)
+CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers)
 severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
-actor_of()    { case "$1" in gsd-secret-guard) echo human ;; *) echo either ;; esac; }
+actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers) echo human ;; *) echo either ;; esac; }
 source_of() {
   case "$1" in
     gsd-secret-guard)      echo "$ROOT/dhx/dhx-gsd-secret-guard-watch.sh" ;;
     key-coverage)          echo "$ROOT/dhx/dhx-key-coverage-audit.sh" ;;
     global-canon-coverage) echo "$ROOT/dhx/dhx-global-claude-md-write-ask.py" ;;
     cache-census)          echo "$ROOT/scripts/cache-census.py" ;;
+    cc-circuit-breakers)   echo "$ROOT/scripts/verify-cc-circuit-breakers.sh" ;;
+  esac
+}
+
+# cb-verdict: scripts/verify-cc-circuit-breakers.sh under the verdict contract. The monitor is silent with
+# exit 0 on a match, writes its diff to stderr with exit 1 (DRIFT) or 2 (EMPTY), and exits 3 on usage or a
+# missing baseline. It ALSO exits 2 when there is no versions dir or no executable in it ("nothing was
+# inspected"), which is no verdict at all, so that case is tested here first, the way
+# tests/probes/probe-cc-circuit-breakers-live.sh tests it, and answered undecided (exit 3).
+cmd_cb_verdict() {
+  local vd=${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions} err rc
+  ls "$vd"/* >/dev/null 2>&1 || { say "cc-circuit-breakers: no installed build under $vd"; return 3; }
+  err=$(bash "$ROOT/scripts/verify-cc-circuit-breakers.sh" 2>&1 >/dev/null); rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1|2)
+      printf '%s\n' "$err"
+      printf '%s\n' "Review: bash ~/repos/hooks/scripts/verify-cc-circuit-breakers.sh --no-cache. Accept only in a commit whose docs/decisions.md row records the operator's acceptance, re-cutting config/cc-circuit-breakers.txt with --print."
+      return 0 ;;
+    *) say "cc-circuit-breakers: monitor exit $rc: ${err%%$'\n'*}"; return "$rc" ;;
   esac
 }
 
@@ -246,6 +278,7 @@ case "${1:-run}" in
   check)      cmd_check ;;
   install)    cmd_install ;;
   uninstall)  cmd_uninstall ;;
+  cb-verdict) cmd_cb_verdict ;;
   -h|--help)  sed -n '2,/^set -uo/p' "$SELF" | sed '$d' ;;
   *)          say "usage: $0 [run|check|install|uninstall]"; exit 64 ;;
 esac

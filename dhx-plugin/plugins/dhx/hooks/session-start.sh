@@ -366,7 +366,9 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # cached and re-compared every start (~0.1 s; a drift still reports each time), and starts
 # racing on a new build share one extraction under a lock. Silent on match; stderr advisory on drift or on
 # an EMPTY extraction (exit 2 — an anchor stopped matching is not a clean result). Fail-open
-# via the trailing || true. See docs/decisions.md 2026-09-04 row.
+# via the trailing || true. See docs/decisions.md 2026-09-04 row. The operator alarm is not this child (its
+# notice reaches one session per distinct failure) but the hourly posture watch's cc-circuit-breakers check
+# (scripts/dhx-posture-watch.sh, 2026-11-26), which reads the snapshot cache this run keeps warm.
 [ -e "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" ] && _dhx_child cc-circuit-breakers bash "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" < /dev/null || true
 # Global-instructions guard coverage (2026-10-13). dhx-global-claude-md-write-ask derives what it
 # protects from the @-import closure of ~/repos/dotfiles/claude/CLAUDE.md. --audit derives the extra
