@@ -65,7 +65,8 @@ later relative cd or read word from it (the head read as any leading components)
 K29 keeps a `[[ … ]]` test one segment when the caller asks (tokenizer `opts.cond`): inside it `&&`, `||`, `(` and `)`
 are words of the test, not separators. The guard asks for its top-level command only (a body may be POSIX sh's).
 K30 reads a find substitution's -name / -path / -regex tests as the patterns that choose what it prints, and judges
-every other producer's operands as patterns where the unquoted substitution's output is the whole operand.
+every other producer's operands as patterns where the unquoted substitution's output is the whole operand; the same
+find tests for a pipe into xargs and for find's own -exec.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -366,9 +367,10 @@ HEADER = f"""#!/usr/bin/env node
 // is a `$NAME` operand held in an assignment from one (K27's reader) when the reference is unquoted. The gate admits a
 // call holding a find -path / -wholename / -regex test (its `*` crosses `/`, so no component of it need select a
 // name). The tests of a clause (the expression split at -o) are taken together, a negated one passing what it does
-// not match. Not read (stated): a pruning find test is judged as a selecting one, and a negated group as its tests (a
-// false deny, never a miss); a start point reaches no further than its literal judgement (`cat $(find docker -type
-// f)`, no test, stays allowed).
+// not match. The same find tests choose what a pipe into xargs (`find docker -name 'openai*' | xargs cat`) and
+// find's own -exec / -execdir / -ok / -okdir given `{{}}` read. Not read (stated): a pruning find test is judged as a
+// selecting one, and a negated group as its tests (a false deny, never a miss); a start point reaches no further
+// than its literal judgement (`cat $(find docker -type f)`, no test, stays allowed).
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -4725,6 +4727,32 @@ out = once(out, "function patternGate(command) {\n  if (!/[*?[]/.test(command)) 
            "const FIND_PATH_GATE_RE = /(?:^|[\\s;&|(`])find\\s[\\s\\S]*?\\s-i?(?:path|wholename|regex)(?=\\s|$)/;\n"
            "function patternGate(command) {\n  if (FIND_PATH_GATE_RE.test(command)) return true;\n  if (!/[*?[]/.test(command)) return false;\n",
            'K30-gate')
+
+# K30, the find-reads arms (2026-11-26, its own commit; hooks docs/decisions.md row of that date): the same find tests
+# choose what a pipe into xargs and find's own -exec read. scanXargsPipe judged the upstream find's operands as
+# literal names and the -exec command's `{}` is no name, so `find docker -name 'openai*' | xargs cat` and
+# `find docker -name 'openai*' -exec cat {} \;` read a configured secret with exit 0; both now ask findSelectsSecret.
+out = once(out, "  const prevCmd = resolveCommand((bySeg.get(prevSeg) || []).filter((t) => t.kind === 'word'));\n  if (!prevCmd) return null;\n",
+           "  const prevCmd = resolveCommand((bySeg.get(prevSeg) || []).filter((t) => t.kind === 'word'));\n  if (!prevCmd) return null;\n"
+           "  // K30: an upstream find prints the paths its tests select (findSelectsSecret), not its operands.\n"
+           "  if (prevCmd.base === 'find') {\n    const sel = findSelectsSecret(prevCmd.operands);\n    if (sel !== null) return secretRead(sel);\n  }\n",
+           'K30-xargs')
+out = once(out, "    // xargs turns stdin file names into a sub-command's operands.\n",
+           "    // K30: find -exec / -execdir / -ok / -okdir runs its command on the paths its tests select: a reading command\n"
+           "    // (any but NON_READING_COMMANDS) given `{}` reads what findSelectsSecret says those tests can select.\n"
+           "    if (base === 'find') {\n"
+           "      for (let k = 0; k < operands.length - 1; k++) {\n"
+           "        if (!FIND_EXEC_OPS.has(operands[k].text) || NON_READING_COMMANDS.has(lastSegment(operands[k + 1].text).toLowerCase())) continue;\n"
+           "        if (!operands.slice(k + 2).some((w) => w.text.includes('{}'))) continue;\n"
+           "        const sel = findSelectsSecret(operands);\n"
+           "        if (sel !== null) return secretRead(sel);\n"
+           "        break;\n"
+           "      }\n"
+           "    }\n\n"
+           "    // xargs turns stdin file names into a sub-command's operands.\n", 'K30-exec')
+out = once(out, "const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);\n",
+           "const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);\nconst FIND_EXEC_OPS = new Set(['-exec', '-execdir', '-ok', '-okdir']);\n",
+           'K30-exec-ops')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

@@ -256,9 +256,10 @@
 // is a `$NAME` operand held in an assignment from one (K27's reader) when the reference is unquoted. The gate admits a
 // call holding a find -path / -wholename / -regex test (its `*` crosses `/`, so no component of it need select a
 // name). The tests of a clause (the expression split at -o) are taken together, a negated one passing what it does
-// not match. Not read (stated): a pruning find test is judged as a selecting one, and a negated group as its tests (a
-// false deny, never a miss); a start point reaches no further than its literal judgement (`cat $(find docker -type
-// f)`, no test, stays allowed).
+// not match. The same find tests choose what a pipe into xargs (`find docker -name 'openai*' | xargs cat`) and
+// find's own -exec / -execdir / -ok / -okdir given `{}` read. Not read (stated): a pruning find test is judged as a
+// selecting one, and a negated group as its tests (a false deny, never a miss); a start point reaches no further
+// than its literal judgement (`cat $(find docker -type f)`, no test, stays allowed).
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -2901,6 +2902,7 @@ function secretRead(text) {
 const FIND_NAME_TESTS = new Set(['-name', '-iname']);
 const FIND_PATH_TESTS = new Set(['-path', '-ipath', '-wholename', '-iwholename']);
 const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);
+const FIND_EXEC_OPS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
 function findTargets() {
   const inv = secretInventory();
   const out = [];
@@ -3405,6 +3407,18 @@ function scanCommand(command, depth, reading) {
       continue;
     }
 
+    // K30: find -exec / -execdir / -ok / -okdir runs its command on the paths its tests select: a reading command
+    // (any but NON_READING_COMMANDS) given `{}` reads what findSelectsSecret says those tests can select.
+    if (base === 'find') {
+      for (let k = 0; k < operands.length - 1; k++) {
+        if (!FIND_EXEC_OPS.has(operands[k].text) || NON_READING_COMMANDS.has(lastSegment(operands[k + 1].text).toLowerCase())) continue;
+        if (!operands.slice(k + 2).some((w) => w.text.includes('{}'))) continue;
+        const sel = findSelectsSecret(operands);
+        if (sel !== null) return secretRead(sel);
+        break;
+      }
+    }
+
     // xargs turns stdin file names into a sub-command's operands.
     if (base === 'xargs' && depth < MAX_NESTING_DEPTH) {
       const hit = scanXargsPipe(operands, s, bySeg, sepAfter, depth, reading);
@@ -3565,6 +3579,11 @@ function scanXargsPipe(operands, s, bySeg, sepAfter, depth, reading) {
   // still holds.
   const prevCmd = resolveCommand((bySeg.get(prevSeg) || []).filter((t) => t.kind === 'word'));
   if (!prevCmd) return null;
+  // K30: an upstream find prints the paths its tests select (findSelectsSecret), not its operands.
+  if (prevCmd.base === 'find') {
+    const sel = findSelectsSecret(prevCmd.operands);
+    if (sel !== null) return secretRead(sel);
+  }
   for (const w of prevCmd.operands) {
     if (operandNamesSecret(w.text)) return secretRead(w.text);
   }

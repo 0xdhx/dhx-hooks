@@ -716,6 +716,20 @@ expect("K30: cat $(find docker -type f -name '*.yml')", sbash("cat $(find docker
 expect("K30: cat $(find docker/other -type f ! -name '.*') (a negated test takes no name test anywhere)", sbash("cat $(find docker/other -type f ! -name '.*')"), 'allow');
 expect("K30: cat $(find \"$D\" -type d ! -name '.*') (a negated test from an unknown start point selects nothing)", sbash("cat $(find \"$D\" -type d ! -name '.*')"), 'allow');
 expect("K30: cat $(find . -name '*.md' -not -path '*/node_modules/*') (a clause's tests are taken together)", sbash("cat $(find . -name '*.md' -not -path '*/node_modules/*')"), 'allow');
+// The find-reads arms (K30, its own commit): the same find tests choose what a pipe into xargs and find's own -exec
+// read. Every BLOCK cell exits 0 on the K30 commit's build: scanXargsPipe judged the upstream find's operands as
+// literal names, and the -exec command's `{}` is no name. Real bash prints the secret for each (the evidence's
+// bash-expansion-reads.out).
+expect("K30 reads: find docker -name 'openai*' | xargs cat", sbash("find docker -name 'openai*' | xargs cat"), 'block', S);
+expect("K30 reads: find docker -name 'openai*' -exec cat {} \\;", sbash("find docker -name 'openai*' -exec cat {} \\;"), 'block', S);
+expect("K30 reads: find docker -name 'openai*' -exec cat {} +", sbash("find docker -name 'openai*' -exec cat {} +"), 'block', S);
+expect("K30 reads: find . -path '*secret?/o*' -execdir cat {} \\;", sbash("find . -path '*secret?/o*' -execdir cat {} \\;"), 'block', S);
+expect("K30 reads: find docker -name 'openai*' -exec sh -c 'cat \"$1\"' _ {} \\;", sbash("find docker -name 'openai*' -exec sh -c 'cat \"$1\"' _ {} \\;"), 'block', S);
+expect("K30 reads: find docker -name 'openai*' | xargs ls -l (a listing reads nothing)", sbash("find docker -name 'openai*' | xargs ls -l"), 'allow');
+expect("K30 reads: find docker -name 'openai*' -exec ls -l {} \\;", sbash("find docker -name 'openai*' -exec ls -l {} \\;"), 'allow');
+expect("K30 reads: find docker -name 'openai*' -exec chmod 600 {} \\;", sbash("find docker -name 'openai*' -exec chmod 600 {} \\;"), 'allow');
+expect("K30 reads: find docker -name '*.md' -exec cat {} \\;", sbash("find docker -name '*.md' -exec cat {} \\;"), 'allow');
+expect("K30 reads: find docker -name '*.md' | xargs cat", sbash("find docker -name '*.md' | xargs cat"), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -1217,6 +1231,10 @@ expectMutant("negative control: without the printed-path test, grep -r . $(find 
 expectMutant("negative control: without the unquoted-output flag, cat $(echo 'docker/secret?/o*y') passes", mutant('no-expanded', [NO_EXPANDED]), sbash("cat $(echo 'docker/secret?/o*y')"), 'allow');
 expectMutant("negative control: without the gate's find arm, cat $(find .. -path '*/secr*_key') from repo/other passes", mutant('no-find-gate', [NO_FIND_GATE]), sbash("cat $(find .. -path '*/secr*_key')", other), 'allow');
 
+const NO_XARGS_FIND = ["  if (prevCmd.base === 'find') {\n", "  if (false) {\n"];
+const NO_EXEC_FIND = ["    if (base === 'find') {\n      for (let k = 0;", "    if (false) {\n      for (let k = 0;"];
+expectMutant("negative control: without the xargs arm, find docker -name 'openai*' | xargs cat passes", mutant('no-xargs-find', [NO_XARGS_FIND]), sbash("find docker -name 'openai*' | xargs cat"), 'allow');
+expectMutant("negative control: without the -exec arm, find docker -name 'openai*' -exec cat {} \\; passes", mutant('no-exec-find', [NO_EXEC_FIND]), sbash("find docker -name 'openai*' -exec cat {} \\;"), 'allow');
 // K28 negative controls: the head, the read from it, the cd from it, the bare-run rule and the literal escape each
 // decide a cell.
 const NO_HEAD = ['  if (!all.includes(m) && all.length < MAX_CD_DIRS) cdDirs = [...all, m];\n', ''];
