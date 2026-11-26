@@ -64,6 +64,8 @@ K28 keeps an unknown cd target in the directory set as an unknown head holding i
 later relative cd or read word from it (the head read as any leading components).
 K29 keeps a `[[ … ]]` test one segment when the caller asks (tokenizer `opts.cond`): inside it `&&`, `||`, `(` and `)`
 are words of the test, not separators. The guard asks for its top-level command only (a body may be POSIX sh's).
+K30 reads a find substitution's -name / -path / -regex tests as the patterns that choose what it prints, and judges
+every other producer's operands as patterns where the unquoted substitution's output is the whole operand.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -348,8 +350,25 @@ HEADER = f"""#!/usr/bin/env node
 // literal rest, `"$(ls -d ~/.a?s)"/config`, the operand is still judged as literal text). A read operand whose head is `$NAME` / `${{NAME}}`, NAME assigned
 // from a substitution in a text this call scans (K26's assignment reader), is read as that assignment's word followed
 // by the operand's rest, for both classes; an input-redirect target built either way is read as such an operand is.
-// Not read (stated): a producer operand bash does not pathname-expand that the unquoted substitution's own output
-// expansion does (`cat $(echo 'docker/secret?/o*y')`), and a `find -name` pattern.
+// A producer's quoted pattern (`cat $(echo 'docker/secret?/o*y')`) and a find -name / -path pattern are read since
+// K30 (below).
+//
+// A SECRET A PRODUCER'S QUOTED PATTERN SELECTS (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor
+// transform K30). K27 judged a producer's operand as a pattern only where bash expands it in the substitution (a bare
+// pattern), so two ways a quoted pattern chooses what is read passed with exit 0: `cat $(find docker -name 'openai*')`,
+// `cat $(find . -path '*secret?/o*')`, `grep -r . $(find docker -name 'secret?')` (find prints the paths its tests
+// select) and `cat $(echo 'docker/secret?/o*y')` (bash pathname-expands an unquoted substitution's output). A find
+// substitution whose output is the whole operand is now read by find's own grammar (findSelectsSecret): each -name /
+// -iname, -path / -ipath / -wholename / -iwholename and -regex / -iregex value is judged against what find could print:
+// K17's name test anywhere over every protected name, then every secret dir, its entries, every secret file, ~/.ssh
+// and ~/.aws at or under a start point, as the path find prints for it. Where the substitution is unquoted and its
+// output the whole operand, every other producer's operands are judged as patterns whatever their own quoting, and so
+// is a `$NAME` operand held in an assignment from one (K27's reader) when the reference is unquoted. The gate admits a
+// call holding a find -path / -wholename / -regex test (its `*` crosses `/`, so no component of it need select a
+// name). The tests of a clause (the expression split at -o) are taken together, a negated one passing what it does
+// not match. Not read (stated): a pruning find test is judged as a selecting one, and a negated group as its tests (a
+// false deny, never a miss); a start point reaches no further than its literal judgement (`cat $(find docker -type
+// f)`, no test, stays allowed).
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -4503,6 +4522,209 @@ out = once(out, "function tokenizeCharged(str, reading, chargeCharacters = false
 out = once(out, "  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true);\n",
            "  // K29: the top-level command is Claude Code's shell's (bash or zsh: `[[` is a test there); a body may be sh's.\n"
            "  const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true, depth === 0);\n", 'K29-scan')
+
+# K30: A SECRET A PRODUCER'S QUOTED PATTERN SELECTS (2026-11-26; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-25-key-read-guard-reads-no-secret-a-producers-quoted-pattern-selects-prompt.md). K27 judged a
+# producer's operand as a pattern only when bash expands it inside the substitution, so `cat $(find docker -name
+# 'openai*')`, `cat $(find . -path '*secret?/o*')`, `grep -r . $(find docker -name 'secret?')` and
+# `cat $(echo 'docker/secret?/o*y')` read a configured secret with exit 0. find's tests are now read as the patterns
+# that choose what it prints (findSelectsSecret), and an unquoted substitution's producer operands as patterns.
+FINDFNS = r"""// A FIND SUBSTITUTION'S TESTS (K30). find prints the paths its tests select, so in `cat $(find docker -name 'openai*')`
+// the quoted -name value is the pattern that chooses what is read, never a file name of its own. Its operand grammar:
+// leading -H / -L / -P / -D <x> / -O<n>, then the start points (every word before the first that opens the
+// expression: `-…`, `(`, `)`, `!`, `,`; `.` when none), then the expression. Each -name / -iname value (fnmatch on the
+// basename: `*` and `?` match a leading `.`), -path / -ipath / -wholename / -iwholename value (fnmatch on the whole
+// printed path: `*` and `?` match `/` too) and -regex / -iregex value (the whole printed path, under the -regextype
+// given before it, emacs by default) is judged against what find could print: K17's name test anywhere (a -name value,
+// or a -path value's leaf, selecting a protected name; a bare `*` / `?` run is left to the next test), then every
+// secret dir, its entries, every secret file, ~/.ssh and ~/.aws at or under a start point, each as the path find
+// prints for it (the start point as written, then the rest). A start point holding an expansion, or a pattern bash
+// expands, is any directory: every target, at its absolute path. The tests of a clause (the expression split at -o)
+// must all pass a target; a negated test (after `!` or -not) passes what its pattern does not match and takes no name
+// test anywhere. A value holding an expansion is not read, a negated group (`! ( … )`) is read as its tests, and a
+// pruning test is judged as a selecting one (a false deny, never a miss). The value that selected, or null; secretHit
+// set by its class.
+const FIND_NAME_TESTS = new Set(['-name', '-iname']);
+const FIND_PATH_TESTS = new Set(['-path', '-ipath', '-wholename', '-iwholename']);
+const FIND_REGEX_TESTS = new Set(['-regex', '-iregex']);
+function findTargets() {
+  const inv = secretInventory();
+  const out = [];
+  for (const r of inv.roots) {
+    out.push({ p: r, secret: true });
+    for (const n of inv.byRoot.get(r) || []) out.push({ p: r + '/' + n, secret: true });
+  }
+  for (const f of inv.files) out.push({ p: f, secret: true });
+  for (const d of ['.ssh', '.aws']) out.push({ p: path.join(os.homedir(), d), secret: false });
+  return out;
+}
+// A find regex as a JavaScript one, anchored on the whole path as find matches. The default type (emacs), and
+// posix-basic, grep, sed and ed: `\(` `\)` `\|` `\{` `\}` are the operators and those characters bare are literal; the
+// extended types are read as written. In a bracket a `\` is a member and the POSIX classes are spelled out. An
+// unknown class throws: the caller denies.
+const FIND_REGEX_CLASSES = { alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z', space: '\\s',
+  blank: ' \\t', punct: '!-\\/:-@\\[-`{-~', xdigit: '0-9A-Fa-f', print: ' -~', graph: '!-~', cntrl: '\\x00-\\x1f\\x7f', word: '\\w' };
+function findRegex(src, type, icase) {
+  const basic = ['emacs', 'findutils-default', 'posix-basic', 'grep', 'sed', 'ed'].includes(type);
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '[') {
+      let j = i + 1;
+      let body = '';
+      if (src[j] === '^') { body += '^'; j++; }
+      if (src[j] === ']') { body += '\\]'; j++; }
+      while (j < src.length && src[j] !== ']') {
+        if (src[j] === '[' && src[j + 1] === ':') {
+          const e = src.indexOf(':]', j + 2);
+          const cls = e === -1 ? undefined : FIND_REGEX_CLASSES[src.slice(j + 2, e)];
+          if (cls === undefined) throw new SyntaxError('find regex: unknown class');
+          body += cls;
+          j = e + 2;
+          continue;
+        }
+        body += /[\\\[\]]/.test(src[j]) ? '\\' + src[j] : src[j];
+        j++;
+      }
+      if (j >= src.length) throw new SyntaxError('find regex: unclosed bracket');
+      out += '[' + body + ']';
+      i = j;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      const n = src[++i];
+      if (basic && '()|{}'.includes(n)) out += n;
+      else out += /[A-Za-z0-9^$\\.*+?()[\]{}|\/]/.test(n) ? '\\' + n : n;
+      continue;
+    }
+    out += basic && '()|{}'.includes(ch) ? '\\' + ch : ch;
+  }
+  return new RegExp('^(?:' + out + ')$', icase ? 'i' : '');
+}
+function findSelectsSecret(operands) {
+  let i = 0;
+  while (i < operands.length) {
+    const t = operands[i].text;
+    if (t === '-D') { i += 2; continue; }
+    if (!/^-(?:[HLP]|O\d*)$/.test(t)) break;
+    i++;
+  }
+  const starts = [];
+  while (i < operands.length && !/^[-(),!]/.test(operands[i].text)) starts.push(operands[i++]);
+  if (!starts.length) starts.push({ text: '.' });
+  const targets = findTargets();
+  // Each target find could print from a start point, as it prints it (`shown`).
+  const printed = [];
+  for (const s of starts) {
+    if (/[$`]/.test(s.text) || (s.globBare === true && /[*?[]/.test(s.text))) {
+      for (const t of targets) printed.push({ shown: t.p, t, any: true });
+      continue;
+    }
+    const home = s.text === '~';
+    const shown = home ? os.homedir() : expandHome(s.text);
+    const stem = shown.replace(/\/+$/, '');
+    for (const a of home ? [os.homedir()] : dirsResolve(s.text)) {
+      for (const t of targets) {
+        if (t.p !== a && a !== '/' && !t.p.startsWith(a + '/')) continue;
+        const rel = t.p === a ? '' : t.p.slice(a === '/' ? 1 : a.length + 1);
+        printed.push({ shown: rel === '' ? shown : (stem === '' ? '/' : stem + '/') + rel, t });
+      }
+    }
+  }
+  const hit = (secret, text) => { secretHit = secret; return text; };
+  let regexType = 'emacs';
+  // The expression as clauses joined by -o (find joins the rest by -and; a parenthesis is read through). Each test
+  // is { re, name, neg, v }; a value holding an expansion matches anything and counts as no test.
+  const clauses = [[]];
+  for (; i < operands.length; i++) {
+    const op = operands[i].text;
+    if (op === '-o' || op === '-or') { clauses.push([]); continue; }
+    if (i === operands.length - 1) break;
+    const v = operands[i + 1].text;
+    const neg = i > 0 && (operands[i - 1].text === '!' || operands[i - 1].text === '-not');
+    if (op === '-regextype') { regexType = v; i++; continue; }
+    const name = FIND_NAME_TESTS.has(op);
+    const whole = FIND_PATH_TESTS.has(op);
+    if (!name && !whole && !FIND_REGEX_TESTS.has(op)) continue;
+    i++;
+    const clause = clauses[clauses.length - 1];
+    if (v === '' || /[$`]/.test(v)) continue;
+    if (name && v.includes('/')) {
+      // A -name value holding `/` matches nothing: the clause selects nothing, or (negated) the test is always true.
+      if (!neg) clause.push({ never: true });
+      continue;
+    }
+    const icase = op[1] === 'i';
+    // The name test anywhere reads a -name value, or a -path value's leaf holding a pattern; a regex has no leaf, and
+    // a negated test selects what it does not match, so it takes none.
+    const leaf = name ? v : whole ? lastSegment(v) : '';
+    const anywhere = !neg && leaf !== '' && !/^[*?]+$/.test(leaf) && (name || /[*?[]/.test(leaf));
+    let re;
+    let leafRe = null;
+    try {
+      if (name || whole) {
+        re = globAltToRegex(v, icase);
+        if (whole) re = new RegExp(re.source.replace(/\[\^\/\]\*/g, '[^]*').replace(/\[\^\/\]/g, '[^]'), 'u');
+      } else re = findRegex(v, regexType, icase);
+      if (anywhere) leafRe = name ? re : globAltToRegex(leaf, icase);
+    } catch { return hit(true, v); }
+    if (anywhere) {
+      if ([...secretInventory().names].some((n) => leafRe.test(n) || (!icase && leafRe.test(n.toLowerCase())))) return hit(true, v);
+      if (patternSelectsKeyName(leaf)) return hit(false, v);
+    }
+    clause.push({ re, name, neg, v });
+  }
+  // A clause selects a target its every test passes (a negated test: its pattern does not match). A clause with no
+  // test is the start point's own reach, left to its literal judgement; from a start point that is any directory a
+  // clause needs a test that matches (a negated test alone has an unbounded complement there).
+  for (const tests of clauses) {
+    if (!tests.length || tests.some((t) => t.never)) continue;
+    for (const p of printed) {
+      if (p.any && tests.every((t) => t.neg)) continue;
+      if (tests.every((t) => t.re.test(t.name ? path.basename(p.t.p) : p.shown) !== t.neg)) return hit(p.t.secret, tests[0].v);
+    }
+  }
+  return null;
+}
+"""
+out = once(out, "// Names produced by a `$( )` / backtick substitution that feeds a READING command's operand\n",
+           FINDFNS + "\n// Names produced by a `$( )` / backtick substitution that feeds a READING command's operand\n", 'K30-fns')
+out = once(out, "// loop judges a written one.\nconst NAME_PRODUCERS",
+           "// loop judges a written one. K30: `globbed[i]` is true where the outer shell pathname-expands substitution i's\n"
+           "// output (unquoted, spliced into the word; subsGlobbed): with the output the whole operand, a producer's operands\n"
+           "// are then judged as patterns whatever their own quoting, as that expansion reads them. A find substitution whose\n"
+           "// output is the whole operand is read by find's grammar (findSelectsSecret), quoted or not: it prints paths.\n"
+           "const NAME_PRODUCERS", 'K30-produced-comment')
+out = once(out, "function producedKeyName(subs, reading, whole) {\n  if (!Array.isArray(subs)) return null;\n  for (const sub of subs) {\n",
+           "function subsGlobbed(w) {\n  return Array.isArray(w.subPos) ? w.subPos.map((p) => !!p && p.at !== -1 && p.dq === false) : [];\n}\n"
+           "function producedKeyName(subs, reading, whole, globbed) {\n  if (!Array.isArray(subs)) return null;\n"
+           "  for (let s = 0; s < subs.length; s++) {\n    const sub = subs[s];\n", 'K30-produced-sig')
+out = once(out, "    if (!cmd || !NAME_PRODUCERS.has(cmd.base)) continue;\n    for (const w of cmd.operands) {\n"
+                "      if (!w.text.startsWith('-') && namesKey(w.text, whole === true && w.globBare === true)) return w.text;\n",
+           "    if (!cmd || !NAME_PRODUCERS.has(cmd.base)) continue;\n"
+           "    if (whole === true && cmd.base === 'find') {\n      const sel = findSelectsSecret(cmd.operands);\n      if (sel !== null) return sel;\n    }\n"
+           "    const expanded = whole === true && cmd.base !== 'find' && Array.isArray(globbed) && globbed[s] === true;\n"
+           "    for (const w of cmd.operands) {\n"
+           "      if (!w.text.startsWith('-') && namesKey(w.text, whole === true && (w.globBare === true || expanded))) return w.text;\n",
+           'K30-produced-pattern')
+out = once(out, "      const produced = producedKeyName(w.subs, reading, w.text === '');\n      if (produced) return secretRead(produced);\n",
+           "      const produced = producedKeyName(w.subs, reading, w.text === '', subsGlobbed(w));\n      if (produced) return secretRead(produced);\n",
+           'K30-operand')
+out = once(out, "            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);\n",
+           "            const made = producedKeyName(target.subs, reading, target.text === '', subsGlobbed(target)) || assignedProducedName(target, reading);\n",
+           'K30-redirect')
+# An assigned value is not pathname-expanded; an unquoted reference to it is (`d=$(echo 'p?'); cat $d`).
+out = once(out, "    const produced = producedKeyName(word.subs, reading, word.text === '');\n    if (produced) return produced;\n",
+           "    const produced = producedKeyName(word.subs, reading, word.text === '',\n"
+           "      (word.subs || []).map(() => w.expBare === true && w.expDouble !== true));\n    if (produced) return produced;\n",
+           'K30-assigned')
+# The gate: a find -path / -wholename / -regex value's `*` crosses `/`, so no component of it need select a name.
+out = once(out, "function patternGate(command) {\n  if (!/[*?[]/.test(command)) return false;\n",
+           "// K30: a find holding a whole-path test is admitted whatever its value: its `*` crosses `/`, so no component of\n"
+           "// it need select a name (`find .. -path '*/secr*_key'`), and a regex need hold no glob character.\n"
+           "const FIND_PATH_GATE_RE = /(?:^|[\\s;&|(`])find\\s[\\s\\S]*?\\s-i?(?:path|wholename|regex)(?=\\s|$)/;\n"
+           "function patternGate(command) {\n  if (FIND_PATH_GATE_RE.test(command)) return true;\n  if (!/[*?[]/.test(command)) return false;\n",
+           'K30-gate')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

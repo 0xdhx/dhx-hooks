@@ -680,6 +680,42 @@ expect('K27 redirect: cat < $(echo ~/.ssh/id_rsa) (key class)', bash('cat < $(ec
 expect('K27 redirect: d=$(echo ~/.ssh/id_rsa); cat < "$d" (key class)', bash('d=$(echo ~/.ssh/id_rsa); cat < "$d"'), 'block', K);
 expect('K27 redirect: cat < $(echo docker/other/README.md)', sbash('cat < $(echo docker/other/README.md)'), 'allow');
 expect('K27 redirect: echo x > $(echo <secret>) (an output redirect reads nothing)', sbash('echo x > $(echo docker/secrets/openai_api_key)'), 'allow');
+// A secret a producer's quoted pattern selects (K30, prompt 2026-11-25-key-read-guard-reads-no-secret-a-producers-quoted-
+// pattern-selects). Every BLOCK cell exits 0 on 63513e2d's build (HEAD's before K30): a find test's value and a quoted
+// producer operand were judged as literal text. Real bash prints the secret (or key) for every BLOCK shape here
+// (reports/2026-11-26-key-read-guard-producer-quoted-pattern-evidence/bash-expansion.out).
+expect("K30: cat $(find docker -name 'openai*') (the prompt's row)", sbash("cat $(find docker -name 'openai*')"), 'block', S);
+expect("K30: cat $(find . -path '*secret?/o*') (the prompt's row)", sbash("cat $(find . -path '*secret?/o*')"), 'block', S);
+expect("K30: grep -r . $(find docker -name 'secret?') (the prompt's row: the whole dir)", sbash("grep -r . $(find docker -name 'secret?')"), 'block', S);
+expect("K30: cat $(echo 'docker/secret?/o*y') (the prompt's row: an unquoted substitution's output is expanded)", sbash("cat $(echo 'docker/secret?/o*y')"), 'block', S);
+expect("K30: cat \"$(find docker -name 'openai*')\" (find prints paths, quoted or not)", sbash("cat \"$(find docker -name 'openai*')\""), 'block', S);
+expect("K30: cat $(find docker -iname 'OPENAI*')", sbash("cat $(find docker -iname 'OPENAI*')"), 'block', S);
+expect("K30: cat $(find docker -path 'docker/secret?/*') (the printed path)", sbash("cat $(find docker -path 'docker/secret?/*')"), 'block', S);
+expect("K30: cat $(find .. -path '*/secr*_key') from repo/other (a * crossing /: only the gate's find arm admits it)", sbash("cat $(find .. -path '*/secr*_key')", other), 'block', S);
+expect("K30: cat $(find . -regex '.*/s[e]crets/o.*')", sbash("cat $(find . -regex '.*/s[e]crets/o.*')"), 'block', S);
+expect("K30: cat $(find -name 'openai*') (no start point: .)", sbash("cat $(find -name 'openai*')"), 'block', S);
+expect("K30: grep -r . $(find . -maxdepth 2 -name 'secret?')", sbash("grep -r . $(find . -maxdepth 2 -name 'secret?')"), 'block', S);
+expect("K30: d=$(find docker -name 'openai*'); cat \"$d\" (K27's assignment reader)", sbash("d=$(find docker -name 'openai*'); cat \"$d\""), 'block', S);
+expect("K30: cat < $(find docker -name 'openai*') (an input redirect)", sbash("cat < $(find docker -name 'openai*')"), 'block', S);
+expect("K30: d=$(echo 'docker/secret?/o*y'); cat $d (an unquoted reference is expanded)", sbash("d=$(echo 'docker/secret?/o*y'); cat $d"), 'block', S);
+expect("K30: cat $(printf %s 'docker/secret?/o*y')", sbash("cat $(printf %s 'docker/secret?/o*y')"), 'block', S);
+expect("K30: cat `find docker -name 'openai*'`", sbash("cat `find docker -name 'openai*'`"), 'block', S);
+expect("K30: cat $(find ~ -name 'i?_rsa') (key class)", bash("cat $(find ~ -name 'i?_rsa')"), 'block', K);
+expect("K30: grep -r . $(find ~ -maxdepth 1 -name '.s?h') (key class: the whole dir)", bash("grep -r . $(find ~ -maxdepth 1 -name '.s?h')"), 'block', K);
+expect("K30: cat $(find ~/.s?h -name 'id*') (the prompt's key-class control)", bash("cat $(find ~/.s?h -name 'id*')"), 'block', K);
+expect("K30: grep -r . $(find docker ! -name '*.md') (a negated test selects what it does not match)", sbash("grep -r . $(find docker ! -name '*.md')"), 'block', S);
+expect("K30: cat $(find docker -name '*.md') (the prompt's ALLOW cell)", sbash("cat $(find docker -name '*.md')"), 'allow');
+expect("K30: cat $(find docker/other -name 'READM?.md') (the prompt's ALLOW cell)", sbash("cat $(find docker/other -name 'READM?.md')"), 'allow');
+expect("K30: ls $(find docker -name 'openai*') (the prompt's ALLOW cell: a listing reads nothing)", sbash("ls $(find docker -name 'openai*')"), 'allow');
+expect("K30: cat \"$(echo 'docker/secret?/o*y')\" (a quoted substitution's output is the literal name)", sbash("cat \"$(echo 'docker/secret?/o*y')\""), 'allow');
+expect("K30: d=$(echo 'docker/secret?/o*y'); cat \"$d\" (a quoted reference)", sbash("d=$(echo 'docker/secret?/o*y'); cat \"$d\""), 'allow');
+expect("K30: cat x$(echo 'docker/secret?/o*y') (beside a literal rest)", sbash("cat x$(echo 'docker/secret?/o*y')"), 'allow');
+expect("K30: cat $(find . -path ./node_modules -prune -o -name '*.py' -print)", sbash("cat $(find . -path ./node_modules -prune -o -name '*.py' -print)"), 'allow');
+expect("K30: cat $(find docker/other -regex '.*\\.md')", sbash("cat $(find docker/other -regex '.*\\.md')"), 'allow');
+expect("K30: cat $(find docker -type f -name '*.yml')", sbash("cat $(find docker -type f -name '*.yml')"), 'allow');
+expect("K30: cat $(find docker/other -type f ! -name '.*') (a negated test takes no name test anywhere)", sbash("cat $(find docker/other -type f ! -name '.*')"), 'allow');
+expect("K30: cat $(find \"$D\" -type d ! -name '.*') (a negated test from an unknown start point selects nothing)", sbash("cat $(find \"$D\" -type d ! -name '.*')"), 'allow');
+expect("K30: cat $(find . -name '*.md' -not -path '*/node_modules/*') (a clause's tests are taken together)", sbash("cat $(find . -name '*.md' -not -path '*/node_modules/*')"), 'allow');
 expect('prefilter: cat * outside a secret dir', sbash('cat *'), 'allow');
 expect("prefilter: cat 'openai_api_ke?' (quoted: bash reads that literal name)", sbash("cat 'openai_api_ke?'"), 'allow');
 expect("prefilter: jq '.[]' x.json (a quoted program)", sbash("jq '.[]' x.json"), 'allow');
@@ -1159,16 +1195,27 @@ expectMutant('negative control: without the assignment test, d=$(echo docker/oth
 
 // K27 negative controls: the substitution's gate, the pattern flag and the assignment reading each decide a cell.
 const KEY_ONLY_SUB_GATE = ['    if (!bashPrefilter(sub)) continue;\n', '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
-const NO_PRODUCED_PATTERN = ["namesKey(w.text, whole === true && w.globBare === true)) return w.text;", "namesKey(w.text)) return w.text;"];
+const NO_PRODUCED_PATTERN = ["namesKey(w.text, whole === true && (w.globBare === true || expanded))) return w.text;", "namesKey(w.text)) return w.text;"];
 const NO_ASSIGNED_OPERAND = ['      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n', ''];
 expectMutant('negative control: with the key-class gate on the substitution, cat $(echo <secret>) passes', mutant('key-only-sub-gate', [KEY_ONLY_SUB_GATE]), sbash('cat $(echo docker/secrets/openai_api_key)'), 'allow');
 expectMutant('negative control: without the pattern flag, cat $(echo docker/secret?/o*y) passes', mutant('no-produced-pattern', [NO_PRODUCED_PATTERN]), sbash('cat $(echo docker/secret?/o*y)'), 'allow');
 // (a literal rest after the substitution keeps the operand literal text: the K23 ALLOW cell holds only through `whole`)
-const PATTERN_BESIDE_REST = ['namesKey(w.text, whole === true && w.globBare === true)) return w.text;', 'namesKey(w.text, w.globBare === true)) return w.text;'];
+const PATTERN_BESIDE_REST = ['namesKey(w.text, whole === true && (w.globBare === true || expanded))) return w.text;', 'namesKey(w.text, w.globBare === true)) return w.text;'];
 expectMutant('negative control: judging a pattern beside a literal rest, cat "$(ls -d ~/.a?s)"/config is refused', mutant('pattern-beside-rest', [PATTERN_BESIDE_REST]), bash('cat "$(ls -d ~/.a?s)"/config'), 'block', K);
 expectMutant('negative control: without the assignment reading, d=$(echo <secret>); cat "$d" passes', mutant('no-assigned-operand', [NO_ASSIGNED_OPERAND]), sbash('d=$(echo docker/secrets/openai_api_key); cat "$d"'), 'allow');
-const NO_REDIRECT_ARM = ["            const made = producedKeyName(target.subs, reading, target.text === '') || assignedProducedName(target, reading);\n", '            const made = null;\n'];
+const NO_REDIRECT_ARM = ["            const made = producedKeyName(target.subs, reading, target.text === '', subsGlobbed(target)) || assignedProducedName(target, reading);\n", '            const made = null;\n'];
 expectMutant('negative control: without the redirect arm, cat < $(echo <secret>) passes', mutant('no-redirect-arm', [NO_REDIRECT_ARM]), sbash('cat < $(echo docker/secrets/openai_api_key)'), 'allow');
+
+// K30 negative controls: find's grammar, the printed-path test, the unquoted-output flag and the gate's find arm each
+// decide a cell.
+const NO_FIND_GRAMMAR = ['      const sel = findSelectsSecret(cmd.operands);\n', '      const sel = null;\n'];
+const NO_FIND_PRINTED = ['      if (tests.every((t) => t.re.test(t.name ? path.basename(p.t.p) : p.shown) !== t.neg)) return hit(p.t.secret, tests[0].v);\n', ''];
+const NO_EXPANDED = ["    const expanded = whole === true && cmd.base !== 'find' && Array.isArray(globbed) && globbed[s] === true;\n", '    const expanded = false;\n'];
+const NO_FIND_GATE = ['  if (FIND_PATH_GATE_RE.test(command)) return true;\n', ''];
+expectMutant("negative control: without find's grammar, cat $(find docker -name 'openai*') passes", mutant('no-find-grammar', [NO_FIND_GRAMMAR]), sbash("cat $(find docker -name 'openai*')"), 'allow');
+expectMutant("negative control: without the printed-path test, grep -r . $(find docker -name 'secret?') passes", mutant('no-find-printed', [NO_FIND_PRINTED]), sbash("grep -r . $(find docker -name 'secret?')"), 'allow');
+expectMutant("negative control: without the unquoted-output flag, cat $(echo 'docker/secret?/o*y') passes", mutant('no-expanded', [NO_EXPANDED]), sbash("cat $(echo 'docker/secret?/o*y')"), 'allow');
+expectMutant("negative control: without the gate's find arm, cat $(find .. -path '*/secr*_key') from repo/other passes", mutant('no-find-gate', [NO_FIND_GATE]), sbash("cat $(find .. -path '*/secr*_key')", other), 'allow');
 
 // K28 negative controls: the head, the read from it, the cd from it, the bare-run rule and the literal escape each
 // decide a cell.
