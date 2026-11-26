@@ -34,9 +34,10 @@
 # --banner every session and shows a drift to the operator as a systemMessage banner (HP-055) until
 # the baseline moves — not a dispatcher child, whose failure notice is first-sight, once per machine,
 # into model context, so a headless session that starts first after an update would consume it
-# (operator decision 2026-10-28). tests/probes/probe-cc-leak-check-wording-pin.sh also checks the
-# installed build, so a drift fails this repo's commit-time probe tier too. Not CI: a runner has no
-# CC binary.
+# (operator decision 2026-10-28). probe-cc-leak-check-wording-live.sh (LIVE_RUNTIME: yes) also checks
+# the installed build, never in the tier that blocks delivery: once it joins tests/probes/, a drift
+# holds only commits staging config/cc-leak-check-wording.txt until re-pinned (docs/decisions.md
+# 2026-11-26). Not CI: a runner has no CC binary.
 #
 # WHICH BINARY. The one this session runs: CLAUDE_CODE_EXECPATH, else ~/.local/bin/claude resolved;
 # --binary <path> overrides (doctored copies in probes and controls).

@@ -13,8 +13,13 @@
 #     never are, and a hit outside lexable source (the binary's string pool) is skipped;
 #   - the cache holds the snapshot, never the verdict: a drift re-reports on the cached run;
 #   - the banner hook dhx/dhx-cc-wording-banner.sh is registered on SessionStart, turns a drift
-#     into a systemMessage and is silent on a match;
-#   - the committed baseline matches the installed build.
+#     into a systemMessage and is silent on a match.
+#
+# Not here since 2026-11-26: the committed baseline against the INSTALLED build (cell [14] until then).
+# It is probe-cc-leak-check-wording-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26 row: where
+# it lives until it joins tests/probes/): a Claude Code update flipped it with the repo unchanged, which
+# in the hermetic tier held back delivery of every later commit. Every cell left here reads synthetic
+# files only.
 #
 # The fixture is a JavaScript module this probe writes itself around the anchor literals — the
 # shapes of CC 2.1.312's four regions, none of its code — placed between NULs the way a Bun
@@ -22,10 +27,9 @@
 #
 # Run: bash tests/probes/probe-cc-leak-check-wording-pin.sh
 #
-# SAFE_FOR_LIVE: yes   (behavioural cells read synthetic files under mktemp, with baseline and
-#                       cache redirected there; the live cell reads the installed CC binary
-#                       read-only with its cache under mktemp)
-# RUNTIME: ~10s (the live cell extracts the installed build uncached, 3-5 s)
+# SAFE_FOR_LIVE: yes   (every cell reads synthetic files under mktemp, with baseline and cache
+#                       redirected there)
+# RUNTIME: ~6s
 #
 # CC-STDERR-EXEMPT: no Claude Code process is invoked; the installed binary is read as bytes by
 #   scripts/lib/cc-region-literals.js. Convention: tests/probes/README.md § "A classifier's INPUT is a
@@ -161,17 +165,6 @@ out=$(echo '{}' | CC_LCW_BASELINE="$TMP/base.txt" CC_LCW_CACHE_DIR="$TMP/cache" 
 ck $? "[13b] the banner hook turns a drift into a systemMessage naming the region, exit 0 (rc=$rc)"
 out=$(echo '{}' | CC_LCW_BASELINE="$TMP/base.txt" CC_LCW_CACHE_DIR="$TMP/cache" CLAUDE_CODE_EXECPATH="$TMP/good" bash "$REPO/dhx/dhx-cc-wording-banner.sh" 2>/dev/null); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ]; ck $? "[13c] ...and stays silent on a matching build (rc=$rc)"
-
-BIN=""
-for cand in "${CLAUDE_CODE_EXECPATH:-}" "$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null)"; do
-  [ -n "$cand" ] && [ -f "$cand" ] && [ -r "$cand" ] && { BIN=$cand; break; }
-done
-if [ -n "$BIN" ]; then
-  out=$(CC_LCW_CACHE_DIR="$TMP/livecache" bash "$PIN" --binary "$BIN" 2>&1); rc=$?
-  [ "$rc" -eq 0 ]; ck $? "[14] the committed baseline matches the installed build $(basename "$BIN") (rc=$rc)${out:+ — $(head -1 <<<"$out")}"
-else
-  echo "NOTE no installed CC binary — live cell [14] skipped (not measured, not a pass)"
-fi
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

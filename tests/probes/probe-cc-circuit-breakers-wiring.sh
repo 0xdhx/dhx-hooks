@@ -117,6 +117,11 @@
 #    snapshot-cache row (2026-10-27), and the "cc-circuit-breakers monitor — 2.1.316 bypass helper
 #    split" row (2026-10-30).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
+# 4. Not here since 2026-11-26: the committed baseline against the INSTALLED builds. That cell is
+#    probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (docs/decisions.md 2026-11-26 row: where it
+#    lives until it joins tests/probes/); every cell left here runs on the repo's bytes and synthetic
+#    executables. The timings in
+#    SUITE_TIMEOUT above before that date include its uncached extraction of each installed build.
 set -uo pipefail
 # AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
 # shellcheck source=tests/probes/lib/load-factor.sh
@@ -1132,13 +1137,9 @@ rc=$(SC="$TMP/cp" srun); [ "$rc" = 1 ] && [ ! -e "$TMP/cp/8.8.8@1.2.3.snap" ] &&
 ck $? "S10 writing an entry drops entries for builds no longer installed and the old .ok verdict files (rc=$rc)"
 rm -rf "$TMP/sv"
 
-echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
-if ls "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"/* >/dev/null 2>&1; then
-  out=$(CC_CB_CACHE_DIR="$TMP/livecache" bash "$MON" --no-cache 2>&1); rc=$?
-  [ $rc -eq 0 ]; ck $? "live monitor against the committed baseline: exit $rc${out:+ — $out}"
-else
-  echo "NOTE no installed CC builds — live cell skipped"
-fi
+# The cell comparing the committed baseline with the INSTALLED builds (section C until 2026-11-26) is
+# probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (header item 4): a Claude Code update flipped it
+# with the repo unchanged, which in this tier held back delivery of every later commit.
 
 echo "---"
 echo "$pass passed, $fail failed"
