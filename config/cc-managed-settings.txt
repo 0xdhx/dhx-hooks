@@ -1,4 +1,4 @@
-# baseline-build: 2.1.329
+# baseline-build: 2.1.332
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -167,64 +167,66 @@ filetier ;
 filetier if(_2(_1))return _3(_1.parentManaged??{
 filetier }
 filetier ,_4);
-filetier let _5,_6=(_7)=>{
-filetier if(_7===_8)return!0;
-filetier return _5??=_1.asksOrganization?.()===!0,_5&&_7()}
-filetier ,_9=!1,_10=new _11,_12=new _13,_14=_15(_1,(_7,_16,_17)=>{
-filetier if(_7.settings===null){
-filetier if(_10.delete(_16),!_6(_17))return _7;
-filetier return _18.forEach((_19)=>_12.add(_19)),{
-filetier ..._7,errors:_20(_7.errors)}
+filetier let _5,_6=new _7,_8=(_9,_10)=>{
+filetier if(_9===_11)return!0;
+filetier if(_5??=_1.asksOrganization?.()===!0,!_5||!_9())return!1;
+filetier if(_12()&&!_13(_10))_6.add(_10);
+filetier return!0}
+filetier ,_14=!1,_15=new _16,_17=new _7,_18=_19(_1,(_9,_10,_20)=>{
+filetier if(_9.settings===null){
+filetier if(_15.delete(_10),!_8(_20,_10))return _9;
+filetier return _21.forEach((_22)=>_17.add(_22)),{
+filetier ..._9,errors:_23(_9.errors)}
 filetier }
-filetier if(!_6(_17))return _10.set(_16,_21(_7.settings,_22)),_7;
-filetier return _9=!0,{
-filetier ..._7,settings:{
+filetier if(!_8(_20,_10))return _15.set(_10,_24(_9.settings,_25)),_9;
+filetier return _14=!0,{
+filetier ..._9,settings:{
 filetier }
-filetier ,errors:_20(_7.errors)}
+filetier ,errors:_23(_9.errors)}
 filetier }
 filetier );
-filetier if(!_9)return _12.size===0?_14:{
-filetier ..._14,lostSignInPins:[..._12]}
+filetier if(!_14)return _17.size===0?_18:{
+filetier ..._18,errors:_26(_18.errors,_6,_1.store),lostSignInPins:[..._17]}
 filetier ;
-filetier let _23=new _11,_24=new _11,_25=_15(_1,(_7,_16,_17)=>{
-filetier if(_7.settings===null||!_6(_17))return _23.delete(_16),_24.delete(_16),{
-filetier ..._7,settings:_7.settings&&{
+filetier let _27=new _16,_28=new _16,_29=_19(_1,(_9,_10,_20)=>{
+filetier if(!_8(_20,_10)||_9.settings===null)return _27.delete(_10),_28.delete(_10),{
+filetier ..._9,settings:_9.settings&&{
 filetier }
 filetier ,errors:[]}
 filetier ;
-filetier let _19=_26(_7,_7.settings,_16);
-filetier for(let _27 of _18)if(_7.settings[_27]!==void 0&&_19.settings?.[_27]===void 0)_12.add(_27);
-filetier return _23.set(_16,_28.keys(_19.settings??{
+filetier let _22=_30(_9,_9.settings,_10);
+filetier for(let _31 of _21)if(_9.settings[_31]!==void 0&&_22.settings?.[_31]===void 0)_17.add(_31);
+filetier return _27.set(_10,_32.keys(_22.settings??{
 filetier }
-filetier )),_24.set(_16,_19.errors.slice(_7.errors.length)),_19}
-filetier ),_29=new _13([..._24.values()].flat()),_30=_25.errors.filter((_7)=>_31(_7)&&!_29.has(_7)&&!_14.errors.some((_16)=>_31(_16)&&_16.file===_7.file));
-filetier if(_30.length>0)_18.forEach((_7)=>_12.add(_7));
-filetier let _32=[..._14.errors,..._20(_30),..._29],_33=_34(_35(_14),_35(_25)),_36=_14.settings??{
+filetier )),_28.set(_10,_22.errors.slice(_9.errors.length)),_22}
+filetier ),_33=new _7([..._28.values()].flat()),_34=_29.errors.filter((_9)=>_35(_9)&&!_33.has(_9)&&!_18.errors.some((_10)=>_35(_10)&&_10.file===_9.file));
+filetier if(_34.length>0)_21.forEach((_9)=>_17.add(_9));
+filetier let _36=_26([..._18.errors,..._23(_34),..._33],_6,_1.store),_37=_38(_39(_18),_39(_29)),_40=_18.settings??{
 filetier }
-filetier ,_37=_25.settings??{
+filetier ,_41=_29.settings??{
 filetier }
-filetier ,_38=!_39({
-filetier ..._14,settings:_36}
+filetier ,_42=!_43({
+filetier ..._18,settings:_40}
 filetier )&&{
 filetier heldOnly:!0}
 filetier ;
-filetier if(_28.keys(_37).length===0)return{
-filetier ..._14,errors:_32,loadState:_33,..._38,lostSignInPins:[..._12]}
+filetier if(_32.keys(_41).length===0)return{
+filetier ..._18,errors:_36,loadState:_37,..._42,lostSignInPins:[..._17]}
 filetier ;
-filetier let _40=_28.keys(_36).length===0,_41=_28.assign({
+filetier let _44=_32.keys(_40).length===0,_45=_32.assign({
 filetier }
-filetier ,..._10.values()),_42={
-filetier ..._40?_37:_43(_44([_36,_37],"merge",!1,0).admin,"parentSettingsBehavior"),..._21(_36,"parentSettingsBehavior"),..._41}
-filetier ,_45=_42,_46=_36;
-filetier for(let[_7,_16]of _23)for(let _17 of _16)if(_17 in _46&&_47(_45[_17],_46[_17]))_32.push({
-filetier file:_7,path:_48(_17),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_48 ( _17 )}" was ignored in ${_48 ( _7 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
+filetier ,..._15.values()),_46={
+filetier ..._44?_41:_47(_48([_40,_41],"merge",!1,0).admin,"parentSettingsBehavior"),..._24(_40,"parentSettingsBehavior"),..._45}
+filetier ,_49=_46,_50=_40;
+filetier for(let[_9,_10]of _27)for(let _20 of _10)if(_20 in _50&&_51(_49[_20],_50[_20]))_36.push({
+filetier file:_9,path:_52(_20),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_52 ( _20 )}" was ignored in ${_52 ( _9 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
 filetier );
 filetier return{
-filetier ..._40?_25:_14,settings:_42,errors:_32,loadState:_33,..._38,lostSignInPins:[..._12],...!_49(_36)&&{
+filetier ..._44?_29:_18,settings:_46,errors:_36,loadState:_37,..._42,lostSignInPins:[..._17],...!_53(_40)&&{
 filetier onlyHeldContent:!0}
-filetier ,settingsNotHeld:_36,heldOffPlugins:_28.keys(_37.enabledPlugins??{
+filetier ,settingsNotHeld:_40,heldOffPlugins:_32.keys(_41.enabledPlugins??{
 filetier }
-filetier ).filter((_7)=>_36.enabledPlugins?.[_7]===void 0),heldAllowLists:_50.filter((_7)=>_37[_7]!==void 0&&_36[_7]===void 0)}
+filetier ).filter((_9)=>_40.enabledPlugins?.[_9]===void 0),heldAllowLists:_54.filter((_9)=>_41[_9]!==void 0&&_40[_9]===void 0)}
 filetier }
 filetier function _0(_1){
 filetier return!1}
@@ -247,7 +249,7 @@ tiers ;
 tiers let _10=_1.slice(_9||_5?1:_1.length-_4).map((_11,_12)=>{
 tiers let _13=_9&&_3&&_12===0,_14=_13?{
 tiers ..._11}
-tiers :_15(_11,_16());
+tiers :_15(_11,_16);
 tiers if(!_13){
 tiers for(let _17 of _18)if(_19(_14,_17)!==void 0)_20(_14,_17,void 0)}
 tiers let _21=_19(_14.sandbox,["enabledPlatforms"]);
