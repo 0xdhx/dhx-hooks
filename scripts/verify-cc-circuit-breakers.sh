@@ -101,8 +101,11 @@
 #      followed. Calls elsewhere in a caller, and the callees' own calls, stay numbered. Names resolve as
 #      check 10's do (caller's module, or an unaliased import of the one exporting source module), except
 #      that two exporting copies whose declarations print the same are one: 2.1.327 / 2.1.329 export one
-#      callee from two bundle copies that differ elsewhere. A callee declared twice, nowhere, imported
-#      under an alias, exported by copies that print differently, or over 2000 tokens is EMPTY.
+#      callee from two bundle copies that differ elsewhere, and that only a MODULE-TOP-LEVEL declaration
+#      binds (a same-named function nested inside another function is not the callee; close review
+#      round 1). A callee declared twice, nowhere at top level, imported under an alias, exported by
+#      copies that print differently, or over 2000 tokens is EMPTY, and so is a helper or caller nested
+#      inside another function whose enclosing scopes may bind a name it calls.
 #
 #   7. READERS — every function declaration that reads a registry flag, the module functions
 #      those readers call, and which readers the permission reducer references, in order

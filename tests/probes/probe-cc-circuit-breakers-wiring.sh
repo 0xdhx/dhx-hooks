@@ -104,7 +104,9 @@
 #    callee's changed body (X2), the wrapper's name test retargeted (X3) and a read-check caller's rule
 #    matcher (X4); a call outside that expression stays numbered (X4b); a callee declared twice or
 #    nowhere is EMPTY (X5, X6); a callee imported from two module copies resolves when they print it
-#    the same (X7) and is EMPTY when they do not (X8). Every synthetic build declares each function the
+#    the same (X7) and is EMPTY when they do not (X8); a callee declared only inside another function is
+#    EMPTY (X9), and so is a nested helper whose enclosing function may bind the name (X10) — close
+#    review round 1. Every synthetic build declares each function the
 #    helpers and callers call (BYPASS_CALLEES_NOW), and V6's wrapper module imports its name test.
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
@@ -641,7 +643,7 @@ rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'bypass helper callers 
 ck $? "X5 a callee declared twice in its module: exit 2 EMPTY, named — never a guess (rc=$rc)"
 split_build "$TMP/x0"
 split_build "$TMP/x1" "$SPLIT_HELPER" "${SPLIT_WRAPPER/!ome(/!Nope(}"
-rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'Nope is neither declared as a function nor imported' "$TMP/err"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'Nope is neither declared as a function at module top level nor imported' "$TMP/err"
 ck $? "X6 a callee declared nowhere and imported nowhere: exit 2 EMPTY, named (rc=$rc)"
 # Bundle copies: 2.1.327 and 2.1.329 export one caller's callee from two copies whose modules differ
 # elsewhere. Copies that print the same declaration resolve; copies that print differently are EMPTY.
@@ -654,6 +656,25 @@ split_build "$TMP/x0" "$CROSS_A" '' "$CROSS_W"; sed -i '1s|^|import{JJe}from"/$b
 split_build "$TMP/x1" "$CROSS_A" '' "$CROSS_W" 'function ome(e){return e!=="Chrome"}export{ome};'; sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/x1"
 rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'ome is imported, and 2 modules declare and export it unaliased, printing differently' "$TMP/err"
 ck $? "X8 a callee imported while two modules export it with different bodies: exit 2 EMPTY, never a guess (rc=$rc)"
+# Scope (close review round 1, 2026-11-25): a declaration counts only at module top level. The only CL
+# nested inside an unrelated function binds nothing at the helper's call (Node: ReferenceError), so the
+# helper's callee is EMPTY, never the nested one; a helper nested in a function that declares its own CL
+# beside a module-level CL is EMPTY too (scope is not modelled).
+helper_build "$TMP/x0" 'return @P@'
+BYPASS_CALLEES='function outside(){function CL(){return!1}return CL}function Qse(e){return e==="Chrome"}' helper_build "$TMP/x1" 'return @P@'
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'CL is neither declared as a function at module top level nor imported' "$TMP/err"
+ck $? "X9 the helper's callee declared only inside an unrelated function: exit 2 EMPTY, never the nested declaration (rc=$rc)"
+helper_build "$TMP/x0" 'return @P@'
+helper_build "$TMP/x1" 'return @P@'
+python3 - "$TMP/x1" <<'PY'
+import sys; p = sys.argv[1]; s = open(p).read()
+h = s[s.index('function het('):]; h = h[:h.index('}') + 1]
+s = s.replace(h, 'function outer(){function CL(){return!0}' + h + 'return het}', 1)
+open(p, 'w').write(s)
+PY
+grep -qF 'function outer(){function CL(){return!0}function het(' "$TMP/x1"; ck $? "X10 fixture: the helper nested in a function that declares its own CL"
+rc=$(xrun "$TMP/x0" "$TMP/x1"); [ "$rc" = 2 ] && grep -q 'CL may be bound by a scope enclosing the declaration that calls it' "$TMP/err"
+ck $? "X10 a nested helper whose enclosing function declares a same-named CL: exit 2 EMPTY, scope not modelled (rc=$rc)"
 rm -f "$TMP/v"/* "$TMP"/x0 "$TMP"/x1
 
 # --- Check 8, the reducer gate (2026-11-18, CC 2.1.327). 2.1.325's reducer allowed under bypass when

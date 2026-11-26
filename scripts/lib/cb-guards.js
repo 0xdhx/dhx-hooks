@@ -98,9 +98,12 @@
 //     caller <declaration>        a caller, the same way (`caller reducer` / `caller none` as before)
 //     callee @k <declaration>     the k-th followed function, whole and numbered; its own calls stay numbered
 //   k counts distinct callees in the order first followed; identity is the name AND the numbered text,
-//   so bundle copies of one function are one callee. Names resolve as in HELPERS MODE, with
-//   resolveMany's `agreeing` option: an import exported by several modules resolves when every candidate
-//   prints the same declaration, and is EMPTY when they differ.
+//   so bundle copies of one function are one callee. Names resolve as in HELPERS MODE, with two of
+//   resolveMany's options: `scoped` — only a module-top-level declaration binds (a same-named function
+//   nested inside another function is not the callee; a name declared only there is EMPTY unless
+//   imported), and `agreeing` — an import exported by several modules resolves when every candidate
+//   prints the same declaration, and is EMPTY when they differ. A helper or caller that is itself
+//   nested inside another function or block is EMPTY when a scope around it may bind a followed name.
 //   NOT MODELLED: calls a caller makes outside that expression; the callees' own calls; a function passed
 //   as a value rather than called.
 //
@@ -498,6 +501,11 @@ function callSites(T, lo, hi) {
 // elsewhere: 2.1.327 / 2.1.329 export one caller's callee from two copies) — whichever the import binds
 // to, the printed line is the same. Candidates that print differently stay EMPTY. Check 10 does not pass
 // it.
+// opts.scoped (check 6): only a declaration at MODULE TOP LEVEL is a module binding — a `function NAME(`
+// nested inside another function binds nothing at the call site, so a name declared only there is
+// treated as undeclared (an import, or EMPTY), never resolved to the nested one (close review round 1,
+// 2026-11-25: `CL` moved inside an unrelated function still printed as the helper's callee). The same
+// holds for the exporting module's declaration on the import path. Check 10 does not pass it.
 function resolveMany(fd, size, moduleAt, reqs, memo, opts = {}) {
   const out = new Map(), pending = new Map();      // name -> [keys]
   for (const { m, name } of reqs) {
@@ -505,14 +513,14 @@ function resolveMany(fd, size, moduleAt, reqs, memo, opts = {}) {
     if (out.has(key)) continue;
     const mk = `${m.sha}\0${name}`;
     if (memo.local.has(mk)) { const v = memo.local.get(mk); out.set(key, v.kw !== undefined ? { m, kw: v.kw } : v); continue; }
-    const own = declsOf(m.T, name);
+    const own = declsOf(m.T, name).filter((kw) => !opts.scoped || m.T.par[kw] === -1);
     const put = (v) => { memo.local.set(mk, v.m ? { kw: v.kw } : v); out.set(key, v); };
     if (own.length > 1) { put({ fail: `${name} is declared ${own.length} times in its caller's module` }); continue; }
     if (own.length === 1) { put({ m, kw: own[0] }); continue; }
     const f = bindingFacts(m.T, name);
     if (f.importsAliasedFrom || f.importsAliasedTo) { put({ fail: `${name} is imported under an alias` }); continue; }
     if (!f.importsPlain) {
-      put(BUILTINS.has(name) ? { builtin: true } : { fail: `${name} is neither declared as a function nor imported in its caller's module` });
+      put(BUILTINS.has(name) ? { builtin: true } : { fail: `${name} is neither declared as a function${opts.scoped ? ' at module top level' : ''} nor imported in its caller's module` });
       continue;
     }
     if (memo.imported.has(name)) { out.set(key, memo.imported.get(name)); continue; }
@@ -561,6 +569,7 @@ function resolveMany(fd, size, moduleAt, reqs, memo, opts = {}) {
       if (om.fail) { bad.set(name, `a module declaring ${name} does not lex (${om.fail})`); continue; }
       const okw = tokenAt(om.T, abs - om.start);
       if (okw < 0 || om.T.tt[okw] !== T_KW || om.T.fx[okw]) continue;   // in a string, or an expression
+      if (opts.scoped && om.T.par[okw] !== -1) continue;                  // nested: not the exported binding
       const of = bindingFacts(om.T, name);
       if (of.declares !== 1 || !of.exportsPlain) continue;
       if (!found.has(name)) found.set(name, new Map());
@@ -744,6 +753,22 @@ function consumingRange(T, t) {
   }
 }
 
+// Names any scope ENCLOSING token `at` may bind: for every block or function body around it, the
+// locals of that whole function or block (localsIn: parameters, let/const/var/function/class names,
+// catch bindings, written names). An over-approximation — a name bound anywhere in an enclosing
+// function counts — so it can only make the check EMPTY, never resolve a shadowed name.
+function enclosingNames(T, at) {
+  const out = new Set();
+  for (let b = T.par[at]; b >= 0; b = T.par[b]) {
+    if (T.val(b) !== '{' || T.kind[b] !== K_BLOCK) continue;
+    let lo = b;
+    if (T.own[b] >= 0) lo = T.own[b];
+    else if (b >= 2 && T.val(b - 1) === '=>') lo = T.val(b - 2) === ')' && T.mat[b - 2] >= 0 ? T.mat[b - 2] : b - 2;
+    for (const n of localsIn(T, lo, T.mat[b])) out.add(n);
+  }
+  return out;
+}
+
 // Distinct plain-call names in [lo, hi], in source order, skipping `locals` and `self`. A method
 // definition (`a(){…}` in a class or object literal) lexes as a call; a call is never followed by `{`,
 // a method's parameter list always is, so that shape is a name, not a call.
@@ -773,17 +798,25 @@ function bypass(file, alen, offs) {
       if (m.fail || m.start !== start) return { out: [], fails: [`the helper's module at ${start} could not be re-read`] };
       const range = declRange(m.T, kw);
       if (!range) return { out: [], fails: [`the helper ${name} has no body`] };
-      sites.push({ line: '', m, range, names: callNames(m.T, range[0], range[2], localsIn(m.T, kw, range[2]), name) });
+      sites.push({ line: '', m, at: range[0], range, names: callNames(m.T, range[0], range[2], localsIn(m.T, kw, range[2]), name) });
     }
   }
   for (const ref of r.refs) {
     if (ref.kind !== 'caller') { sites.push({ line: `caller ${ref.kind}` }); continue; }
     const T = ref.m.T, cr = consumingRange(T, ref.t);
     if (!cr) return { out: [], fails: [`the reference to ${T.val(ref.t)} at ${ref.m.start + T.ts[ref.t]} sits in no statement of its declaration`] };
-    sites.push({ line: 'caller ', m: ref.m, range: [ref.start, 0, ref.end], names: callNames(T, cr[0], cr[1], localsIn(T, ref.kw, ref.end), T.val(ref.t)) });
+    sites.push({ line: 'caller ', m: ref.m, at: ref.start, range: [ref.start, 0, ref.end], names: callNames(T, cr[0], cr[1], localsIn(T, ref.kw, ref.end), T.val(ref.t)) });
+  }
+  // A site declared inside another function or block reaches a followed name through the scopes around
+  // it before the module's; a name one of them may bind is not resolved (scope is not modelled), EMPTY.
+  for (const x of sites) {
+    if (!x.m || x.m.T.par[x.at] === -1) continue;
+    const enc = enclosingNames(x.m.T, x.at);
+    const hit = x.names.find((n) => enc.has(n));
+    if (hit !== undefined) return { out: [], fails: [`${hit} may be bound by a scope enclosing the declaration that calls it (at ${x.m.start + x.m.T.ts[x.at]}); scope is not modelled`] };
   }
   const res = resolveMany(fd, size, moduleAt, sites.filter((x) => x.m).flatMap((x) => x.names.map((name) => ({ m: x.m, name }))),
-    { local: new Map(), imported: new Map() }, { agreeing: true });
+    { local: new Map(), imported: new Map() }, { agreeing: true, scoped: true });
   // k counts distinct callees in the order first followed. Identity is the callee's name AND its
   // numbered declaration: bundle copies of one function (same name, same text) are one callee, and two
   // functions whose numbered text agrees but whose names differ stay two.
