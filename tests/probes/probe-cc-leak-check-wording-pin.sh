@@ -66,7 +66,7 @@ var pre=1;function zA({backgroundTaskId:e,outputPath:n,backgroundedByUser:r,time
 function zB({taskId:e,status:s,pending:p}){let St=s==="completed"&&p,ht=St?"is waiting on its own background work":"stopped",pn=St?"This agent stopped with background work of its own still running.":"A task-notification fires each time this agent stops with no live background children.",mo=p>1?" The agent is being resumed with them and will notify again.":"";return Di({taskId:e,status:s,summary:ht,body:`
 <${u1}>${pn}${mo}</${u1}>`})}
 var zC={name:"Agent",mapToolResultToToolResultBlockParam(n,e){if(n.status==="async_launched"){let f=`Async agent launched successfully. agentId: ${n.agentId}`;return{tool_use_id:e,content:[{type:"text",text:f}]}}return{tool_use_id:e,content:"done"}}};
-async function zD(n,a){let F=await import("/$bunfs/root/chunk-ab12cd34.js");return F?{data:{success:!0,message:`Resuming agent ${n.agentName}`,resumedAgentId:n.agentId}}:{data:{success:!1}}}
+function zR(n){return`Resuming agent ${n}`}async function zD(n,a){let F=await import("/$bunfs/root/chunk-ab12cd34.js");if(a)return{data:{success:!1,message:`${n.agentName} is already being resumed, so this message was not delivered.`}};return F?{data:{success:!0,message:zR(n.agentName),resumedAgentId:n.agentId}}:{data:{success:!1}}}
 var Mi={kind:"task-notification"},xi={kind:"task-notification",producer:"session-task"};function zE(e){return e?.kind==="task-notification"?{...e,producer:"session-task"}:e}
 function zF(e,n){q.push({value:e,origin:{kind:"task-notification",producer:"session-task"}})}
 function zG(e,n,r){let t=e??(n==="task-notification"?{kind:"task-notification"}:void 0);return r!==void 0&&t?{...t,runId:r}:t}var Ra=(e)=>e.mode==="task-notification"?{kind:"task-notification"}:void 0;
@@ -75,7 +75,7 @@ JS
 }
 build() {   # <out> [copies]: a string-pool-like segment holding an anchor, then N copies of the chunks
   local out=$1 n=${2:-1} i
-  { printf '\001\002\177Resuming agent \003\004'; for ((i = 0; i < n; i++)); do printf '\0'; cat "$out.js"; done; printf '\0'; } > "$out"
+  { printf '\001\002\177 is already being resumed, so this message was not delivered.\003\004'; for ((i = 0; i < n; i++)); do printf '\0'; cat "$out.js"; done; printf '\0'; } > "$out"
 }
 run() {   # <binary>: rc and stderr of the pin against the probe baseline and cache
   ERR=$(CC_LCW_BASELINE="$TMP/base.txt" CC_LCW_CACHE_DIR="$TMP/cache" bash "$PIN" --binary "$1" 2>&1 >/dev/null); RC=$?

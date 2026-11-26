@@ -78,8 +78,10 @@ const REGIONS = [
   { name: 'async-agent-launch-result', reads: 'launch',
     anchors: ['Async agent launched successfully.'],
     fields: ['async_launched', 'agentId'] },
+  // 2.1.332 moved `Resuming agent ${…}` into a one-line helper outside the SendMessage call, so the
+  // region is found from a resume-path literal that stays in the function that sets resumedAgentId.
   { name: 'sendmessage-resume', reads: 'launch',
-    anchors: ['Resuming agent ', 'resumedAgentId'],
+    anchors: [' is already being resumed, so this message was not delivered.', 'resumedAgentId'],
     fields: ['resumedAgentId'] },
 ];
 const INVENTORIES = [
