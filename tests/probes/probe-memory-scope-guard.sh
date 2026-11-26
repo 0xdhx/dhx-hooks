@@ -132,8 +132,8 @@ RSN=$(printf '%s' "$(_json_write "$NEW" "See [[reference_cross-repo-docs]].")" |
 _assert "[11] ask carries permissionDecisionReason" "yes" \
   "$([[ -n "$RSN" ]] && echo yes || echo no)"
 
-# [13] the ask reason is prompt copy for two readers (CC 2.1.332 shows it on the approval
-#      prompt; the model still reads it): it opens with why it paused and names the tell, says what
+# [13] the ask reason is the operator's prompt copy (CC 2.1.332 shows it on the approval prompt;
+#      the model never receives it, HP-049): it opens with why it paused and names the tell, says what
 #      approving covers, keeps all five bar checks and the gsd-core stamp, and stays under 600 chars.
 RSN13=$(printf '%s' "$(_json_write "$NEW" "This fact's canonical home is elsewhere.")" | bash "$HOOK" 2>/dev/null \
       | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null)
