@@ -1,6 +1,6 @@
 {
   "extraKnownMarketplaces": {
-    "dhx-mods": { "source": { "source": "directory", "path": "/opt/dhx-mods" } }
+    "dhx-mods": { "source": { "source": "directory", "path": "/opt/dhx-mods" }, "autoUpdate": false }
   },
   "enabledPlugins": {
     "compactptr@dhx-mods": true
