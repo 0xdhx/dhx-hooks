@@ -132,6 +132,20 @@ RSN=$(printf '%s' "$(_json_write "$NEW" "See [[reference_cross-repo-docs]].")" |
 _assert "[11] ask carries permissionDecisionReason" "yes" \
   "$([[ -n "$RSN" ]] && echo yes || echo no)"
 
+# [13] the ask reason is prompt copy for two readers (CC 2.1.332 shows it on the approval
+#      prompt; the model still reads it): it opens with why it paused and names the tell, says what
+#      approving covers, keeps all five bar checks and the gsd-core stamp, and stays under 600 chars.
+RSN13=$(printf '%s' "$(_json_write "$NEW" "This fact's canonical home is elsewhere.")" | bash "$HOOK" 2>/dev/null \
+      | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null)
+ok13=yes
+case "$RSN13" in "Paused: this new memory looks cross-cutting (self-declared external home)."*) ;; *) ok13="no: opening" ;; esac
+for k in "Approve only if it is about this project" "covers this one write" "would err without it" "stays true" \
+         "do not already hold it" "not CC/tool internals" "updating an existing memory" "verified_against: {runtime: gsd-core@<ver>}"; do
+  [[ "$RSN13" == *"$k"* ]] || ok13="no: missing '$k'"
+done
+[ "${#RSN13}" -lt 600 ] || ok13="no: ${#RSN13} chars"
+_assert "[13] ask reason: decision first, five checks kept, <600 chars" "yes" "$ok13"
+
 # [12] stderr-clean on the benign new-memory path
 ERR=$(printf '%s' "$(_json_write "$NEW" "$BENIGN")" | bash "$HOOK" 2>&1 >/dev/null)
 _assert "[12] no stderr noise" "" "$ERR"

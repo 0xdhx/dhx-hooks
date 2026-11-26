@@ -84,7 +84,10 @@ fi
 BAR='Memory earns-its-slot bar — before this lands, confirm ALL: (1) a future session would ERR without it; (2) still TRUE later; (3) NOT cheaply recoverable from code/git/docs/CLAUDE.md; (4) RIGHT STORE — about THIS project, not a cross-cutting fact (CC/tool internals, vendor/API policy, another project'"'"'s domain) whose home is a cross-repo doc / owning skill / vendor docs; (5) prefer UPDATING an existing memory. If it anchors a gsd-core FACT, stamp verified_against: {runtime: gsd-core@<ver>} (block form). If (4) fails, write it to its canonical home instead — do NOT store it here.'
 
 if [ -n "$TELL" ]; then
-  REASON="This new memory looks CROSS-CUTTING ($TELL) — per-project memory is likely the WRONG home. A cross-cutting fact belongs in a cross-repo doc / the owning skill / vendor docs, not this per-project store (the wrong-home / memory@3 class /dhx:doctor memory flags only at audit time). Confirm it is genuinely project-specific, or cancel and write it to its canonical home. $BAR"
+  # Two readers since CC 2.1.332: the operator sees this reason on the approval prompt, and the
+  # model still reads it (HP-049). Lead with why it paused and what each answer covers; keep the
+  # bar's five checks and the gsd-core stamp, compressed. Decided 2026-11-26 (decisions.md).
+  REASON="Paused: this new memory looks cross-cutting ($TELL). Approve only if it is about this project. Approving or declining covers this one write; if declined, Claude can propose its proper home (a cross-repo doc, the owning skill, vendor docs) as a separate write. Checks: a future session would err without it; it stays true; code, git or docs do not already hold it; it is about this project, not CC/tool internals, vendor policy or another project; updating an existing memory beats a new one. A gsd-core fact gets verified_against: {runtime: gsd-core@<ver>}."
   jq -n --arg r "$REASON" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}'
 else
