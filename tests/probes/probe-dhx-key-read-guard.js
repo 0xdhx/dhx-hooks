@@ -590,6 +590,43 @@ expect('K38: p=openai_api_ke?; cat $(echo <1,200 characters>)/$p (a text past th
 expect('K38: p=openai_api_ke?; cat "$(pwd)/$p" (wholly quoted: bash opens the literal name)', sbash('p=openai_api_ke?; cat "$(pwd)/$p"', other), 'allow');
 expect('K38: p=README?; cat $(pwd)/$p (a pattern selecting no protected name)', sbash('p=README?; cat $(pwd)/$p', other), 'allow');
 expect('K38: p=README?; cat "$(pwd)/"$p', sbash('p=README?; cat "$(pwd)/"$p', other), 'allow');
+// A reference fused before a pattern (K39, prompt 2026-11-27-key-read-guard-reads-a-reference-fused-before-a-pattern-
+// as-literal). Each reference in a pattern word's last component is read as `*`. Every BLOCK cell exits 0 on 5b187fe0's
+// build (HEAD's before K39); real bash with UNK unset prints the secret for the first three (the brief's evidence).
+expect('K39: cat ${UNK}openai_api_ke?', sbash('cat ${UNK}openai_api_ke?', other), 'block', S);
+expect('K39: cat "${UNK}"openai_api_ke?', sbash('cat "${UNK}"openai_api_ke?', other), 'block', S);
+expect('K39: p=openai_api_ke?; cat $UNK$p (filled: K36 judges it as the written form)', sbash('p=openai_api_ke?; cat $UNK$p', other), 'block', S);
+expect('K39: p=openai_api_ke?; cat "${UNK}"$p', sbash('p=openai_api_ke?; cat "${UNK}"$p', other), 'block', S);
+expect('K39: cat ${UNK}penai_api_ke? (the reference may hold a prefix of the name)', sbash('cat ${UNK}penai_api_ke?', other), 'block', S);
+expect('K39: cat ${UNK:-x}penai_api_ke? (an operator form)', sbash('cat ${UNK:-x}penai_api_ke?', other), 'block', S);
+expect('K39: cat ${UNK}*_key', sbash('cat ${UNK}*_key', other), 'block', S);
+expect('K39: cat docker/secrets/${UNK}openai* (the directory tests read the component too)', sbash('cat docker/secrets/${UNK}openai*'), 'block', S);
+expect('K39: cat ${UNK}id_rs? (the key class)', sbash('cat ${UNK}id_rs?', other), 'block', K);
+expect('K39: cat ${UNK}README? (a pattern selecting no protected name)', sbash('cat ${UNK}README?', other), 'allow');
+expect('K39: cat "$UNK"/README?', sbash('cat "$UNK"/README?', other), 'allow');
+expect('K39: cat "${UNK}openai_api_ke?" (wholly quoted: bash opens the literal name)', sbash('cat "${UNK}openai_api_ke?"', other), 'allow');
+expect('K39: cat $UNK*.md', sbash('cat $UNK*.md', other), 'allow');
+expect('K39: cat $UNK.* (read as *.*, which selects a protected name as the written form does)', sbash('cat $UNK.*', other), 'block', S);
+// A name the call assigns is the filled pass's to show, never read as `*` (38 corpus calls, loop variables and `P=`
+// values).
+expect('K39: for p in a b; do cat tests/$p.*; done (a loop variable)', sbash('for p in a b; do cat tests/$p.*; done', other), 'allow');
+expect('K39: p=x; cat $p.* (an assigned name: the filled pass judges x.*)', sbash('p=x; cat $p.*', other), 'allow');
+expect('K39: read -r UNK; cat ${UNK}penai_api_ke? (a name only read assigns stays unknown)', sbash('read -r UNK; cat ${UNK}penai_api_ke?', other), 'block', S);
+// The operand's quoting record ends a name where a quoted part starts or ends, as bash does (review round 1, F2), and the
+// gate reads the raw text's references whole (F1); an unterminated `${` costs one pass (F5: the reviewed candidate
+// passed the 10 s backstop at 160 KB; base and landed build 0.1 s).
+expect('K39: cat "$UNK"openai_api_ke? (the name ends at the quote)', sbash('cat "$UNK"openai_api_ke?', other), 'block', S);
+expect("K39: cat $UNK'openai_api_ke'? (the name ends at the quote)", sbash("cat $UNK'openai_api_ke'?", other), 'block', S);
+expect('K39: cat ${UNK##*/}openai_api_ke? (an operator holding `/`, read whole at the gate)', sbash('cat ${UNK##*/}openai_api_ke?', other), 'block', S);
+expect('K39: d=a; cat "$d"run-* (an assigned name ends at the quote: not read as $drun)', sbash('d=a; cat "$d"run-*', other), 'allow');
+expect('K39: d=o; cat "$d"penai_api_ke? (the gate admits an assigned name too; the filled pass reads openai_api_ke?)', sbash('d=o; cat "$d"penai_api_ke?', other), 'block', S);
+expect("K39: cat '$UNK'openai_api_ke? (a single-quoted $ is text)", sbash("cat '$UNK'openai_api_ke?", other), 'allow');
+expect('K39: cat ${${${… (80,000 unterminated `${`, 160 KB) answers inside the backstop', sbash('cat ' + '${'.repeat(80000) + 'a?', other), 'allow');
+// A run of stars is one star (review round 2: 16 adjacent references before `a?` passed the backstop, 12.7 s at 14).
+expect('K39: cat "$X"×16 a? (adjacent references collapse to one star) answers inside the backstop', sbash('cat ' + '"$X"'.repeat(16) + 'a?', other), 'allow');
+expect('K39: ls -la "${A}…${P}"*.log (16 adjacent references) answers inside the backstop', sbash('ls -la "' + 'ABCDEFGHIJKLMNOP'.split('').map((c) => '${' + c + '}').join('') + '"*.log', other), 'allow');
+// Pending the operator's ruling (K28 / K35's lone-bare-run rule): a lone reference before a bare run is not read.
+expect('K39: cat $UNK* standing in the secret dir (a lone reference before a bare run, not read)', sbash('cat $UNK*', secDir), 'allow');
 // An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
 // read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
 // reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
@@ -1399,6 +1436,14 @@ expectMutant('negative control: without globsHead, p=openai_api_ke?; cat $PWD/$p
 // is refused, the name being judged from any directory, and a written `$(pwd)` before a directory pattern is allowed.)
 const NO_SUB_HEAD = ['    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));\n', '    const head = new Map((c.globsHead || []).filter((g) => !g.refs.some((r) => r.length === 4)).map((g) => [g.i, g.refs]));\n'];
 expectMutant('negative control: without the substitution-carrying globsHead words, p=openai_api_ke?; cat $(pwd)/$p passes', mutant('no-sub-head', [NO_SUB_HEAD]), sbash('p=openai_api_ke?; cat $(pwd)/$p', other), 'allow');
+// K39 negative controls: the scan's second judgement and the gate's each decide a cell. (The quoted form reaches the
+// analyzer through the gate's quote split alone, so the scan half decides it; the unquoted one needs the gate half.)
+const NO_FUSED_SCAN = ['  const any = fusedRefsAsAny(tok);\n  return any !== null && namesKeyAsWritten(any, true);\n', '  return false;\n'];
+const NO_FUSED_GATE = ["  const starred = command.includes('$') ? gateRefsStarred(command) : null;\n", '  const starred = null;\n'];
+expectMutant('negative control: without the fused-reference judgement, cat "${UNK}"openai_api_ke? passes', mutant('no-fused-scan', [NO_FUSED_SCAN]), sbash('cat "${UNK}"openai_api_ke?', other), 'allow');
+expectMutant('negative control: without the fused-reference gate, cat ${UNK}openai_api_ke? passes', mutant('no-fused-gate', [NO_FUSED_GATE]), sbash('cat ${UNK}openai_api_ke?', other), 'allow');
+const NO_FUSED_ASSIGNED = ['    for (const re of [FUSED_ASSIGN_RE, FUSED_LOOP_RE]) for (const m of t.matchAll(re)) _fusedNames.add(m[1]);\n', ''];
+expectMutant('negative control: reading an assigned name as *, for p in a b; do cat tests/$p.*; done is refused', mutant('no-fused-assigned', [NO_FUSED_ASSIGNED]), sbash('for p in a b; do cat tests/$p.*; done', other), 'block', S);
 
 // K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
 const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];

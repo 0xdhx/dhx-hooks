@@ -298,6 +298,32 @@
 // sits inside a `${…}` / `$((…))` or that holds a process substitution is not listed; a backquoted substitution is put
 // back as `$(…)` with its text unchanged.
 //
+// A REFERENCE FUSED BEFORE A PATTERN (dhx, 2026-11-27 — hooks docs/decisions.md row of that date; vendor transform
+// K39). The name test read a last component holding an unknown reference beside a pattern as literal text with a `$` in
+// it, and the gate's pattern half did the same, so `cat ${UNK}openai_api_ke?` and `cat "${UNK}"openai_api_ke?` from
+// any directory, and the filled `p=openai_api_ke?; cat $UNK$p` (K36 judges it as the written form), read the file with
+// exit 0: bash with the reference unset, or set to a prefix of the name, opens it. A pattern word whose last component
+// holds a parameter reference (`$NAME`, `${…}` with any operator, `$1`, a special parameter) is now judged a second
+// time with each reference in that component read as `*`, the text before the component unchanged:
+// `${UNK}openai_api_ke?` is judged as `*openai_api_ke?`, `${UNK}*_key` as `*_key` (a run of stars is one star:
+// review round 2, a long run backtracked past the hook timeout). A read operand's quoting record (K12) decides what is
+// a reference: a single-quoted or escaped `$` is text, and a name ends where a quoted part starts or ends, as bash ends
+// it (`"$UNK"openai_api_ke?`, `$UNK'openai_api_ke'?`; review round 1 F2). The gate reads the raw text once more with
+// each reference outside single quotes read as `*` (a name ending at a quote or a backslash), then its quoting removed,
+// so an operator holding `/` or `,` (`${UNK##*/}`) is read whole (F1). A reference to a name the call assigns
+// (`NAME=`, `NAME+=`, a `for` / `select` variable) is left as written: its value is the FILLED VALUES pass's to show
+// (K25 / K31 / K36 rebuild the word with it), and read as `*` it refused 38 calls of the 60-day corpus, loop variables
+// and `P=` values (`for p in …; do cat tests/$p.*`). An unterminated `${` runs to the end of the text (F5: a rescan
+// from every `$` was quadratic). A wholly quoted word (`cat "${UNK}openai_api_ke?"`) is no pattern and stays the
+// literal name bash opens. Not read (stated): a component that is then a bare `*` / `?` run (`cat $UNK*` standing in a
+// secret dir, `cat docker/secrets/$UNK*`), a lone reference before a bare run: K28 / K35's lone-bare-run rule, put to
+// the operator; a name the call assigns, by the textual match, whose value the extractor cannot show (`p=$(cat f)`,
+// read only as K27 reads it) or that is not an assignment at all (`echo UNK=1`; review F3); a reference after literal
+// text in the component whose value holds `/` (`docker${UNK}*`) is read within the component; a word judged with no
+// quoting record (an input-redirect target, a producer's operand) is read as if nothing in it were quoted; a reference
+// in a directory component, a substitution fused before a pattern (`$(cat f)ai_api_ke?`: spliced out as empty text) and
+// a reference fused before a literal name (`${UNK}openai_api_key`), all three filed apart.
+//
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
 // naming a parent of a secret dir, a later relative word was judged from the payload cwd only:
@@ -743,7 +769,141 @@ function fragmentNamesKey(frag) {
 // class matched so the deny names the right one.
 // `bare`: the word holds a `*`, `?` or `[` bash expands (K15 `globBare`); with no protected word in it,
 // patternNamesProtected judges it (K17).
+// A REFERENCE FUSED BEFORE A PATTERN (K39). The end of the parameter reference whose `$` is at t[i] (`$NAME`, `${…}`
+// with nested braces, `$1`, a special parameter), or -1 when that `$` opens none. `stop` (or null) marks the indices
+// where a quoted part of the word starts or ends: a `$NAME` name ends there, as bash ends it at the quote. An
+// unterminated `${` runs to the end of the text (review F5: a rescan from every `$` was quadratic).
+function fusedRefEnd(t, i, stop) {
+  const n = t[i + 1];
+  if (n === '{') {
+    let depth = 0;
+    for (let j = i + 1; j < t.length; j++) {
+      if (t[j] === '\\') { j++; continue; }
+      if (t[j] === '{') depth++;
+      else if (t[j] === '}' && --depth === 0) return j + 1;
+    }
+    return t.length;
+  }
+  if (n !== undefined && /[A-Za-z_]/.test(n) && !(stop && stop[i + 1])) {
+    let e = i + 2;
+    while (e < t.length && /\w/.test(t[e]) && !(stop && stop[e])) e++;
+    return e;
+  }
+  return n !== undefined && /[0-9@*#?$!-]/.test(n) && !(stop && stop[i + 1]) ? i + 2 : -1;
+}
+// The names a call text assigns as the shared extractor reads assignments (`NAME=`, `NAME+=`, behind local / export
+// / declare too, and a `for` / `select` variable): such a reference's value is the FILLED VALUES pass's to show
+// (K25 / K31 / K36 rebuild the word with it), so it is not read as `*`. Memoised per text.
+const FUSED_ASSIGN_RE = /(?:^|[^\w$])([A-Za-z_]\w*)\+?=/g;
+const FUSED_LOOP_RE = /(?:^|[^\w$])(?:for|select)\s+([A-Za-z_]\w*)/g;
+let _fusedNamesFor = null;
+let _fusedNames = new Set();
+function fusedAssignedNames(text) {
+  const t = typeof text === 'string' ? text : '';
+  if (t !== _fusedNamesFor) {
+    _fusedNamesFor = t;
+    _fusedNames = new Set();
+    for (const re of [FUSED_ASSIGN_RE, FUSED_LOOP_RE]) for (const m of t.matchAll(re)) _fusedNames.add(m[1]);
+  }
+  return _fusedNames;
+}
+function fusedRefName(t, i, e) {
+  const m = /^\$\{?([A-Za-z_]\w*)/.exec(t.slice(i, e));
+  return m === null ? null : m[1];
+}
+// The operand word the scan is judging, as its text and the tokenizer's quoting record (K12 `frags`: [from, to, kind]
+// spans of the text, kind `S` / `E` single-quoted or escaped, `D` double-quoted), set around the operand loop's name
+// test; null elsewhere (a word judged with no record is read as if nothing in it were quoted).
+let fusedFrags = null;
+// For `tok`, a suffix of the recorded word's text: `lit` marks a quoted or escaped character (a `$` there is text),
+// `stop` each index where a quoted part starts or ends. null when no record covers `tok`.
+function fusedQuoting(tok) {
+  const f = fusedFrags;
+  if (f === null || typeof f.of !== 'string' || !f.of.endsWith(tok)) return null;
+  const off = f.of.length - tok.length;
+  const lit = new Uint8Array(tok.length);
+  const stop = new Uint8Array(tok.length + 1);
+  for (const [from, to, kind] of f.list) {
+    const a = from - off;
+    const b = Math.min(to - off, tok.length);
+    if (b <= 0) continue;
+    if (kind !== 'D') for (let k = Math.max(a, 0); k < b; k++) lit[k] = 1;
+    if (a >= 0) stop[a] = 1;
+    stop[b] = 1;
+  }
+  return { lit, stop };
+}
+// `tok` with each parameter reference in its last component read as `*`, the text before that component unchanged:
+// bash may expand the reference to any text, so the component selects what the pattern with `*` there selects. A
+// reference to a name the call assigns stays as written. null when the last component holds no reference read so, or
+// when it is then a bare `*` / `?` run (a lone reference before a bare run names no name, K28 / K35's lone-bare-run
+// rule). With no quoting record a backslash escapes the character after it.
+function fusedRefsAsAny(tok) {
+  if (typeof tok !== 'string' || !tok.includes('$')) return null;
+  const q = fusedQuoting(tok);
+  const stop = q === null ? null : q.stop;
+  const isRef = (i) => tok[i] === '$' && !(q !== null && q.lit[i]);
+  let start = 0;
+  for (let i = 0; i < tok.length; i++) {
+    if (q === null && tok[i] === '\\') { i++; continue; }
+    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { i = e - 1; continue; } }
+    if (tok[i] === '/') start = i + 1;
+  }
+  const assigned = fusedAssignedNames(bashCommandText);
+  let out = '';
+  let any = false;
+  for (let i = start; i < tok.length; i++) {
+    const c = tok[i];
+    if (q === null && c === '\\' && i + 1 < tok.length) { out += c + tok[i + 1]; i++; continue; }
+    if (isRef(i)) {
+      const e = fusedRefEnd(tok, i, stop);
+      const name = e === -1 ? null : fusedRefName(tok, i, e);
+      if (e !== -1 && (name === null || !assigned.has(name))) {
+        if (!out.endsWith('*') || out.endsWith('\\*')) out += '*';
+        any = true;
+        i = e - 1;
+        continue;
+      }
+    }
+    out += c;
+  }
+  if (!any) return null;
+  // a run of stars is one star (review round 2: `globAltToRegex` backtracks on a long run, past the hook timeout)
+  out = out.replace(/(^|[^\\])\*{2,}/g, '$1*');
+  if (/^[*?]+$/.test(out)) return null;
+  return tok.slice(0, start) + out;
+}
+// The gate's reading (K39): the raw text with each parameter reference outside single quotes read as `*` (a name ends
+// at a quote or a backslash, as bash ends it), then its quoting removed (K19's GATE_QUOTING_RE); null when there is
+// none. Every reference, an assigned one too: the gate only admits, and an admitted word the FILLED VALUES pass
+// rebuilds with its value (`d=o; cat ${d}penai_api_ke?`) is judged there.
+function gateRefsStarred(text) {
+  let out = '';
+  let any = false;
+  let sq = false;
+  let dq = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (!sq && c === '\\') { out += text.slice(i, i + 2); i++; continue; }
+    if (!dq && c === "'") sq = !sq;
+    else if (!sq && c === '"') dq = !dq;
+    else if (!sq && c === '$') {
+      const e = fusedRefEnd(text, i, null);
+      if (e !== -1) { out += '*'; any = true; i = e - 1; continue; }
+    }
+    out += c;
+  }
+  // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)
+  return any ? out.replace(GATE_QUOTING_RE, '').replace(/\*{2,}/g, '*') : null;
+}
+// K39: a pattern word whose last component holds a reference is judged again with each such reference read as `*`.
 function namesKey(tok, bare) {
+  if (namesKeyAsWritten(tok, bare)) return true;
+  if (bare !== true) return false;
+  const any = fusedRefsAsAny(tok);
+  return any !== null && namesKeyAsWritten(any, true);
+}
+function namesKeyAsWritten(tok, bare) {
   if (typeof tok !== 'string' || tok === '') return false;
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
@@ -2102,7 +2262,13 @@ function componentSelects(a) {
 // K30: a find holding a whole-path test is admitted whatever its value: its `*` crosses `/`, so no component of
 // it need select a name (`find .. -path '*/secr*_key'`), and a regex need hold no glob character.
 const FIND_PATH_GATE_RE = /(?:^|[\s;&|(`])find\s[\s\S]*?\s-i?(?:path|wholename|regex)(?=\s|$)/;
+// K39: the gate reads the text once more with each parameter reference read as `*`.
 function patternGate(command) {
+  if (patternGateAsWritten(command)) return true;
+  const starred = command.includes('$') ? gateRefsStarred(command) : null;
+  return starred !== null && patternGateAsWritten(starred);
+}
+function patternGateAsWritten(command) {
   if (FIND_PATH_GATE_RE.test(command)) return true;
   if (!/[*?[]/.test(command)) return false;
   const words = command.split(/[\s"'`()=;,<>|&]+/);
@@ -4241,7 +4407,11 @@ function scanCommand(command, depth, reading) {
         for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return secretRead(ct);
       }
       const w = operands[i];
-      if (namesKey(normalizeOperand(w.text), w.globBare === true)) return secretRead(w.text);
+      // K39: the operand's quoting record, for the fused-reference reading.
+      fusedFrags = w.frags ? w.frags : { of: w.text, list: [] };
+      let named;
+      try { named = namesKey(normalizeOperand(w.text), w.globBare === true); } finally { fusedFrags = null; }
+      if (named) return secretRead(w.text);
       const produced = producedKeyName(w.subs, reading, w.text === '', subsGlobbed(w));
       if (produced) return secretRead(produced);
       const held = assignedProducedName(w, reading);
