@@ -82,6 +82,8 @@ K36 rebuilds a filled pattern word unknown only by references the extractor leav
 K37 reads further cd spellings: IFS operator forms and variables assigned from IFS, a `{name}>` redirection, `$OLDPWD` /
 `~-` after an OLDPWD assignment, `+=` / `printf -v` on OLDPWD and CDPATH, and xargs's replace option in a cluster or
 heading a body word.
+K38 keeps a substitution beside a filled pattern (`cat $(pwd)/$p`, the extractor's zero-width `globsHead` entry) in
+K36's rebuild, as the substitution written out.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -411,8 +413,18 @@ HEADER = f"""#!/usr/bin/env node
 // word is judged as the same text written out, the reference an unknown head as the scan reads a written one. A
 // wholly quoted word (`cat "$PWD/$p"`) is not listed and stays the literal name bash opens. Not read (stated): as for
 // K31, which pattern characters a quoted part holds (one there selecting a protected name is a false deny) and a value
-// holding whitespace (one word); a substitution beside the pattern (`cat $(pwd)/$p`) is not a reference and is not
-// listed.
+// holding whitespace (one word).
+//
+// A FILLED PATTERN BESIDE A SUBSTITUTION (dhx, 2026-11-27 — hooks docs/decisions.md row of that date; vendor transform
+// K38). The extractor splices a substitution out of a word as empty text, so K36 did not list a filled pattern beside
+// one and the rebuild single-quoted it: `p=openai_api_ke?; cat $(pwd)/$p`, `cat "$(pwd)/"$p`, `` cat `pwd`/$p `` and
+// `cat $(echo x)/$p` read the file with exit 0 while `cat $(pwd)/openai_api_ke?` was refused. The extractor now lists
+// such a word in `globsHead` with a zero-width entry per substitution (its place in the filled text, whether it was
+// double-quoted, the text it runs), and the rebuild puts each back as `$(…)` (double-quoted where it was) beside the
+// filled rest: the word is judged as the same text written out, the substitution an unknown head. A wholly quoted word
+// (`cat "$(pwd)/$p"`) is not listed and stays the literal name bash opens. Not read (stated): a word whose substitution
+// sits inside a `${{…}}` / `$((…))` or that holds a process substitution is not listed; a backquoted substitution is put
+// back as `$(…)` with its text unchanged.
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -5886,6 +5898,36 @@ out = once(out, "  if (!GATE_CD_ANY_RE.test(command)) return false;\n  let steps
            "  const heads = gateXargsHeads(command, gateXargsReplace(command));\n"
            "  if (heads.length && gateStepsAdmit(heads, glob, false)) return true;\n"
            "  if (!GATE_CD_ANY_RE.test(command)) return false;\n  let steps;\n", 'K37-gate-heads')
+
+# K38: A FILLED PATTERN BESIDE A SUBSTITUTION (2026-11-27; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-27-key-read-guard-reads-a-filled-pattern-beside-a-substitution-as-literal-prompt.md). The
+# extractor's `globsHead` now also carries each substitution in the word as a zero-width `[at, at, bare, text]` entry
+# (dhx/lib/shell-commands.js, UNFILLED HEAD PATTERN); K36's rebuild put back only references, so the substitution is
+# put back here as `$(text)`, double-quoted where it was. Its text is put back only while the word's substitution texts
+# total at most SUB_TEXT_MAX characters, past that as `$(:)`: the as-written scan has already read each text, the
+# rebuild reads the substitution as an unknown head either way, and a long text rescanned once per filled form
+# (16 alternatives) took a 600 KB command past the 5 s hook timeout (review F1: base 1.8 s, 5.9 s; now as base).
+out = once(out, "  let k = 0;\n  for (const [a, e, bare] of refs) {\n    if (a < k || e > s.length) return shQuote(s);\n    out += shQuotePattern(s.slice(k, a));\n    const ref = s.slice(a, e);\n",
+           "  let k = 0;\n  let subText = SUB_TEXT_MAX;\n  for (const [a, e, bare, sub] of refs) {\n    if (a < k || e > s.length) return shQuote(s);\n    out += shQuotePattern(s.slice(k, a));\n"
+           "    // K38: a substitution (zero-width, `sub` the text it runs) put back as written, `$(…)`; past the text budget `$(:)`.\n"
+           "    if (typeof sub === 'string') {\n"
+           "      const t = sub.length <= subText ? sub : ':';\n"
+           "      if (t === sub) subText -= sub.length;\n"
+           "      out += bare ? '$(' + t + ')' : '\"$(' + t + ')\"';\n"
+           "      k = e;\n"
+           "      continue;\n"
+           "    }\n"
+           "    const ref = s.slice(a, e);\n", 'K38-sub')
+out = once(out, "function shQuoteHeadPattern(s, refs) {\n",
+           "// K38: the substitution text a `globsHead` rebuild puts back, at most, per word (longer: `$(:)`).\n"
+           "const SUB_TEXT_MAX = 1024;\n"
+           "function shQuoteHeadPattern(s, refs) {\n", 'K38-sub-max')
+out = once(out, "// A `globsHead` word rebuilt for the rescan (K36): each reference left as written kept a reference, bare where its\n"
+           "// `$` was unquoted (a `$NAME` braced, so the text after it cannot extend the name) and double-quoted where it was\n"
+           "// quoted; every other run rebuilt as K25 rebuilds a pattern word.\n",
+           "// A `globsHead` word rebuilt for the rescan (K36, K38): each reference left as written kept a reference and each\n"
+           "// substitution put back as `$(…)`, bare where its `$` was unquoted (a `$NAME` braced, so the text after it cannot\n"
+           "// extend the name) and double-quoted where it was quoted; every other run rebuilt as K25 rebuilds a pattern word.\n", 'K38-comment')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

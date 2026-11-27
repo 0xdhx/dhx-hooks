@@ -576,6 +576,20 @@ expect('K36: p=openai_api_ke?; cat "$PWD"/$p (a quoted reference before the bare
 expect('K36: p=openai_api_ke?; cat "$PWD/$p" (wholly quoted: bash opens the literal name)', sbash('p=openai_api_ke?; cat "$PWD/$p"', other), 'allow');
 expect('K36: p=README?; cat $PWD/$p (a pattern selecting no protected name)', sbash('p=README?; cat $PWD/$p', other), 'allow');
 expect('K36: p=README?; cat "$PWD/"$p', sbash('p=README?; cat "$PWD/"$p', other), 'allow');
+// A filled pattern beside a substitution (K38, prompt 2026-11-27-key-read-guard-reads-a-filled-pattern-beside-a-
+// substitution-as-literal). The extractor carries each substitution in `globsHead` as a zero-width entry; the rebuild
+// puts it back as written. Every BLOCK cell exits 0 on 695524be's build (HEAD's before K38).
+expect('K38: p=openai_api_ke?; cat $(pwd)/$p', sbash('p=openai_api_ke?; cat $(pwd)/$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat "$(pwd)/"$p', sbash('p=openai_api_ke?; cat "$(pwd)/"$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat `pwd`/$p', sbash('p=openai_api_ke?; cat `pwd`/$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat $(echo x)/$p', sbash('p=openai_api_ke?; cat $(echo x)/$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat $(pwd)/$p standing in the secret dir', sbash('p=openai_api_ke?; cat $(pwd)/$p', secDir), 'block', S);
+expect('K38: p=openai_api_ke?; cat "`pwd`/"$p', sbash('p=openai_api_ke?; cat "`pwd`/"$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat $PWD/$(echo x)/$p (a reference and a substitution)', sbash('p=openai_api_ke?; cat $PWD/$(echo x)/$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat $(echo <1,200 characters>)/$p (a text past the put-back budget goes back as $(:))', sbash('p=openai_api_ke?; cat $(echo ' + 'x'.repeat(1200) + ')/$p', other), 'block', S);
+expect('K38: p=openai_api_ke?; cat "$(pwd)/$p" (wholly quoted: bash opens the literal name)', sbash('p=openai_api_ke?; cat "$(pwd)/$p"', other), 'allow');
+expect('K38: p=README?; cat $(pwd)/$p (a pattern selecting no protected name)', sbash('p=README?; cat $(pwd)/$p', other), 'allow');
+expect('K38: p=README?; cat "$(pwd)/"$p', sbash('p=README?; cat "$(pwd)/"$p', other), 'allow');
 // An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
 // read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
 // reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
@@ -1380,6 +1394,11 @@ expectMutant('negative control: without globsMixed, p=openai_api_ke?; cat "./"$p
 // K36 negative control: without `globsHead` in the rebuild, the word beside `$PWD` is the literal K31 left it.
 const NO_HEAD_REBUILD = ['    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));\n', '    const head = new Map();\n'];
 expectMutant('negative control: without globsHead, p=openai_api_ke?; cat $PWD/$p passes', mutant('no-head-rebuild', [NO_HEAD_REBUILD]), sbash('p=openai_api_ke?; cat $PWD/$p', other), 'allow');
+// K38 negative control: without the words carrying a substitution in the rebuild, the word beside `$(pwd)` is the
+// literal K36 left it. (The put-back's own form decides no verdict today: any rebuild keeping `openai_api_ke?` a pattern
+// is refused, the name being judged from any directory, and a written `$(pwd)` before a directory pattern is allowed.)
+const NO_SUB_HEAD = ['    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));\n', '    const head = new Map((c.globsHead || []).filter((g) => !g.refs.some((r) => r.length === 4)).map((g) => [g.i, g.refs]));\n'];
+expectMutant('negative control: without the substitution-carrying globsHead words, p=openai_api_ke?; cat $(pwd)/$p passes', mutant('no-sub-head', [NO_SUB_HEAD]), sbash('p=openai_api_ke?; cat $(pwd)/$p', other), 'allow');
 
 // K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
 const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];

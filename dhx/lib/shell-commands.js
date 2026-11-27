@@ -2706,6 +2706,25 @@ class Extractor {
     let m;
     let homeRef = '';
     let bareAt;
+    // SUBSTITUTION HEAD (`globsHead`, K38): each substitution's splice place in the text (its K6 `subPos`), so a
+    // pattern word holding one keeps it, as written, where it sits; `sp` is null (the word is never listed) when one
+    // has no place (inside a `${…}` or `$((…))`), the places are out of order or the word holds a process substitution.
+    let sp = null;
+    let si = 0;
+    let spBad = false;
+    if (sub && x.procsub === undefined && Array.isArray(x.subPos) && x.subPos.length === x.subs.length) {
+      sp = x.subPos.map((q, k) => (q && Number.isInteger(q.at) && q.at >= 0 && q.at <= x.text.length ? { at: q.at, bare: q.dq === true ? 0 : 1, s: x.subs[k] } : null));
+      if (sp.some((q, k) => q === null || typeof q.s !== 'string' || (k > 0 && q.at < sp[k - 1].at))) sp = null;
+    }
+    // Each substitution placed at or before `upTo` joins every alternative's `uk` chain as a zero-width
+    // `[start, start, bare, text]` at its place in that alternative's text (the literal run since `last` maps 1:1).
+    const placeSubs = (upTo) => {
+      for (; sp && si < sp.length && sp[si].at <= upTo; si++) {
+        const q = sp[si];
+        if (q.at < last) { spBad = true; continue; }
+        for (const a of alts) { const p = a.t.length + q.at - last; a.uk = { prev: a.uk || null, at: [p, p, q.bare, q.s] }; }
+      }
+    };
     while ((m = re.exec(x.text))) {
       // REFERENCE DEFAULTS (brief 2026-11-04-extractor-reference-default-ends-at-first-close-brace, operator pick
       // 2026-11-24 (b′)). REF_RE's `[^}]*` ends a default at the first `}`; bash ends the reference at the `}`
@@ -2743,6 +2762,7 @@ class Extractor {
         homeRef = ref;
       }
       const lit = x.text.slice(last, m.index);
+      placeSubs(m.index);
       const next = [];
       const rn = m[1] || m[4];
       const gv = vals !== null && !/^[0-9@*]$/.test(rn) && (this.vars.get(rn) || []).some((v) => v.glob);
@@ -2776,6 +2796,8 @@ class Extractor {
       last = re.lastIndex;
     }
     const tail = x.text.slice(last);
+    placeSubs(x.text.length);
+    const subsPlaced = !sub || (sp !== null && !spBad && si === sp.length);
     return alts.map((a) => {
       const text = a.t + tail;
       let parts = text.split(ARG_SEP);
@@ -2792,11 +2814,11 @@ class Extractor {
       const globMixed = !rest && !glob && !!a.gm;
       const o = a.read ? { parts, unknown: other || pat || mix, changed: true, glob, read: true } : { parts, unknown: other || pat || mix, changed, glob };
       if (globMixed) o.globMixed = true;
-      // `globHead`: unknown only by references left as written (`$PWD`, `$UNK`; no substitution, no cap, no other
-      // expansion outside them), one word, and bash globs it (a pattern written bare or filled by an unquoted
-      // reference): `parts[0]` is the filled text and `globHead` where each such reference sits in it (UNFILLED HEAD
-      // PATTERN).
-      if (a.uk && !sub && !capped && !glob && !globMixed && parts.length === 1 && parts[0] === text && ((pat && !mix) || !!a.gm)) {
+      // `globHead`: unknown only by references left as written (`$PWD`, `$UNK`) and substitutions each at a known
+      // place (`$(pwd)`, K38; no cap, no other expansion outside them), one word, and bash globs it (a pattern written
+      // bare or filled by an unquoted reference): `parts[0]` is the filled text and `globHead` where each such
+      // reference sits in it and where each substitution is spliced in (UNFILLED HEAD PATTERN).
+      if (a.uk && subsPlaced && !capped && !glob && !globMixed && parts.length === 1 && parts[0] === text && ((pat && !mix) || !!a.gm)) {
         const uk = [];
         for (let l = a.uk; l; l = l.prev) uk.push(l.at);
         uk.reverse();
@@ -4803,8 +4825,11 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
         // UNFILLED HEAD PATTERN: the unknown words bash globs that are unknown only by references left as written
         // (`$PWD/$p` with `p` holding `?`): `globsHead`, `[{ i, refs: [[start, end, bare]] }]`, each reference's place in
         // the word's filled text and 1 when its `$` is unquoted; never in `globs` / `globsMixed`, never in the `--scoped` /
-        // `--json` streams. Which pattern characters are quoted is not kept, as for `globsMixed`.
-        const globsHead = f.gh.filter((g) => unknown.includes(g.i) && !f.subst.includes(g.i) && !globs.includes(g.i) && !globsMixed.includes(g.i));
+        // `--json` streams. Which pattern characters are quoted is not kept, as for `globsMixed`. A word holding a
+        // substitution (`$(pwd)/$p`, K38) is listed only with every substitution placed: a zero-width
+        // `[at, at, bare, text]` entry, `text` what it runs, 1 when it is not double-quoted.
+        const globsHead = f.gh.filter((g) => unknown.includes(g.i) && (!f.subst.includes(g.i) || g.refs.some((r) => r.length === 4))
+          && !globs.includes(g.i) && !globsMixed.includes(g.i));
         if (globsHead.length) entry.globsHead = globsHead;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
@@ -5435,7 +5460,10 @@ function heredocText(h) {
 //     and out of the `--scoped` / `--json` streams. A pattern word unknown only by references left as written
 //     (`$PWD/$p`, `"$PWD/"$p`) is listed apart again, in `globsHead` (2026-11-27, the key-read guard's K36; at
 //     expandWord), with each such reference's place in the filled text and whether its `$` is unquoted, so a consumer
-//     can keep it a reference; same streams rule. Residual: a copy of such a loop variable (`X=$f`) is not marked.
+//     can keep it a reference; same streams rule. A substitution beside the pattern (`$(pwd)/$p`, `` `pwd`/$p ``) is
+//     carried the same way, as a zero-width entry with the text it runs (2026-11-27, K38), unless one sits inside a
+//     `${…}` / `$((…))` or the word holds a process substitution. Residual: a copy of such a loop variable (`X=$f`) is
+//     not marked.
 //   - a command NAME holding one is also read as each name in GLOB_NAMES its last component matches (globHead):
 //     the commands the extractor unwraps and the ones a consumer judges, each walked as a reading of its own (via
 //     `glob`), the head as written kept beside them and known: whatever else it matches is a program no consumer
