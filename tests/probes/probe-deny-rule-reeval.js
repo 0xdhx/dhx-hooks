@@ -7,10 +7,17 @@
 //   CLAUDE_PROJECT_DIR unless it names a fixture, and DHX_NODE_COMPILE_CACHE to the mkdtemp dir
 //   (the host's compile cache never lands in ~/.cache); the settings-source section builds throwaway
 //   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
-// SUITE_TIMEOUT: 150  (~550 cells x 2 permission modes, each spawning the real hook: 20.5 s alone at
-//   859 results on 2026-10-07; at 503 it took 11 s alone and 30 s under the commit tier's parallel
-//   load. 2026-10-09 at 1,103 results: 51 s at load average 46 (HEAD's 1,067: 46 s), 95 s at load 68
-//   — 120 left 1.26x there, 150 leaves 1.6x)
+// SUITE_TIMEOUT: 305  (2,763 results on 2026-11-27, each a spawn of the real hook, run one at a time.
+//   Re-derived from the validation worker's own tier runs (8 probes wide, load1 13.9-17.4 at the
+//   deadline, where the runner's load extension is f = 1.09-1.38 or none at all): 152, 163, 180 and
+//   188 s; six runs killed at 150 s had got through 84-97% of their cells (about 152-168 s for the
+//   whole). 305 is 1.6x the 188 s. Above load 16 the runner extends the deadline itself: 223 s at
+//   load 40, 292-309 s at load 71-81, all inside the extension. A hand run through run-probes.sh
+//   took 175 s (load1 7.7 at the start, 37.6 at the end). CPU is the steadier figure: 192-267 s
+//   user+sys per run. Where it goes: a bare node spawn costs about 31 ms of CPU and
+//   one that loads the 270 KB hook about 52 ms, against a 68 ms median cell, so start-up is about
+//   three quarters of the cost and grows with the cell count, not with the guard's logic.
+//   Earlier budgets, for the record: 120 then 150 at 859-1,103 results, 2026-10-07 to 2026-10-09)
 //
 // probe-deny-rule-reeval.js
 //
