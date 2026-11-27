@@ -625,8 +625,15 @@ expect('K39: cat ${${${… (80,000 unterminated `${`, 160 KB) answers inside the
 // A run of stars is one star (review round 2: 16 adjacent references before `a?` passed the backstop, 12.7 s at 14).
 expect('K39: cat "$X"×16 a? (adjacent references collapse to one star) answers inside the backstop', sbash('cat ' + '"$X"'.repeat(16) + 'a?', other), 'allow');
 expect('K39: ls -la "${A}…${P}"*.log (16 adjacent references) answers inside the backstop', sbash('ls -la "' + 'ABCDEFGHIJKLMNOP'.split('').map((c) => '${' + c + '}').join('') + '"*.log', other), 'allow');
-// Pending the operator's ruling (K28 / K35's lone-bare-run rule): a lone reference before a bare run is not read.
-expect('K39: cat $UNK* standing in the secret dir (a lone reference before a bare run, not read)', sbash('cat $UNK*', secDir), 'allow');
+// A lone reference before a bare run is judged as that run where the directory is known (operator pick 2026-11-27,
+// option B); from an unknown head a lone bare run names no directory (K28 / K35). Every BLOCK cell exits 0 on 9b438135.
+expect('K39: cat $UNK* standing in the secret dir (judged as cat * there)', sbash('cat $UNK*', secDir), 'block', S);
+expect('K39: cat docker/secrets/$UNK*', sbash('cat docker/secrets/$UNK*'), 'block', S);
+expect('K39: cat ~/.ssh/${UNK}* (judged as cat ~/.ssh/*)', bash('cat ~/.ssh/${UNK}*'), 'block', K);
+expect('K39: cat $UNK* from repo/other (a bare run there selects nothing protected)', sbash('cat $UNK*', other), 'allow');
+expect('K39: cd "$(git rev-parse --show-toplevel)" && cat $UNK* (an unknown head: a lone bare run names no directory)', sbash('cd "$(git rev-parse --show-toplevel)" && cat $UNK*', other), 'allow');
+expect('K39: cat $PWD* standing in the secret dir ($PWD is an absolute path, never any text)', sbash('cat $PWD*', secDir), 'allow');
+expect('K39: cat ${PWD##*/}penai_api_ke? (an operator on $PWD can give any text)', sbash('cat ${PWD##*/}penai_api_ke?', other), 'block', S);
 // An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
 // read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
 // reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
@@ -1444,6 +1451,8 @@ expectMutant('negative control: without the fused-reference judgement, cat "${UN
 expectMutant('negative control: without the fused-reference gate, cat ${UNK}openai_api_ke? passes', mutant('no-fused-gate', [NO_FUSED_GATE]), sbash('cat ${UNK}openai_api_ke?', other), 'allow');
 const NO_FUSED_ASSIGNED = ['    for (const re of [FUSED_ASSIGN_RE, FUSED_LOOP_RE]) for (const m of t.matchAll(re)) _fusedNames.add(m[1]);\n', ''];
 expectMutant('negative control: reading an assigned name as *, for p in a b; do cat tests/$p.*; done is refused', mutant('no-fused-assigned', [NO_FUSED_ASSIGNED]), sbash('for p in a b; do cat tests/$p.*; done', other), 'block', S);
+const NO_FUSED_BARE = ["  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n", "  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n  if (/^[*?]+$/.test(out)) return null;\n"];
+expectMutant('negative control: with the lone-bare-run exception back, cat $UNK* standing in the secret dir passes', mutant('no-fused-bare', [NO_FUSED_BARE]), sbash('cat $UNK*', secDir), 'allow');
 
 // K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
 const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];

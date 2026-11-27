@@ -313,33 +313,40 @@
 // so an operator holding `/` or `,` (`${UNK##*/}`) is read whole (F1). A reference to a name the call assigns
 // (`NAME=`, `NAME+=`, a `for` / `select` variable) is left as written: its value is the FILLED VALUES pass's to show
 // (K25 / K31 / K36 rebuild the word with it), and read as `*` it refused 38 calls of the 60-day corpus, loop variables
-// and `P=` values (`for p in …; do cat tests/$p.*`). An unterminated `${` runs to the end of the text (F5: a rescan
-// from every `$` was quadratic). A wholly quoted word (`cat "${UNK}openai_api_ke?"`) is no pattern and stays the
-// literal name bash opens. Not read (stated): a component that is then a bare `*` / `?` run (`cat $UNK*` standing in a
-// secret dir, `cat docker/secrets/$UNK*`), a lone reference before a bare run: K28 / K35's lone-bare-run rule, put to
-// the operator; a name the call assigns, by the textual match, whose value the extractor cannot show (`p=$(cat f)`,
-// read only as K27 reads it) or that is not an assignment at all (`echo UNK=1`; review F3); a reference after literal
-// text in the component whose value holds `/` (`docker${UNK}*`) is read within the component; a word judged with no
-// quoting record (an input-redirect target, a producer's operand) is read as if nothing in it were quoted; a reference
-// in a directory component, a substitution fused before a pattern (`$(cat f)ai_api_ke?`: spliced out as empty text) and
-// a reference fused before a literal name (`${UNK}openai_api_key`), all three filed apart.
+// and `P=` values (`for p in …; do cat tests/$p.*`). A plain A plain `$PWD` and `$HOME` are left as written too: each
+// holds an absolute path the shell always sets (K24 reads them), never any text, and read as `*` `cat $PWD*` standing
+// in a secret dir was refused as `cat *` is; under an operator (`${PWD##*/}`) either can be any text and is read as
+// `*`. An unterminated `${` runs to the end of the text (F5: a rescan from every `$` was quadratic). A wholly quoted
+// word (`cat "${UNK}openai_api_ke?"`) is no pattern and stays the literal name bash opens. A component that is then a
+// bare `*` / `?` run, a lone reference before a bare run (`cat $UNK*` standing in a secret dir, `cat
+// docker/secrets/$UNK*`, `cat ~/.ssh/${UNK}*`), is judged as that run in each directory the set knows, as a written
+// `cat *` is (operator pick 2026-11-27, option B; it moved none of the 326 corpus calls holding such a word); from an
+// unknown head a lone bare run still names no directory (K28 / K35), so `cd "$(git rev-parse --show-toplevel)" && cat
+// $UNK*` stays allowed. Not read (stated): a name the call assigns, by the textual match, whose value the extractor
+// cannot show (`p=$(cat f)`, read only as K27 reads it) or that is not an assignment at all (`echo UNK=1`; review F3);
+// a reference after literal text in the component whose value holds `/` (`docker${UNK}*`) is read within the
+// component; a word judged with no quoting record (an input-redirect target, a producer's operand) is read as if
+// nothing in it were quoted; a reference in a directory component, a substitution fused before a pattern (`$(cat
+// f)ai_api_ke?`: spliced out as empty text) and a reference fused before a literal name (`${UNK}openai_api_key`), all
+// three filed apart.
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
-// naming a parent of a secret dir, a later relative word was judged from the payload cwd only:
-// `cd "$(git rev-parse --show-toplevel)" && cat docker/secrets/*`, `… && cd docker/secrets && cat *` and
-// `cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*` read every secret in the dir with exit 0 from a
-// subdirectory of the repo. Operator ruling (2026-11-25, the unknown-cwd marker): such a target also leaves an
-// UNKNOWN HEAD in the set, holding its literal tail (possibly none). A later relative cd from it joins the set as a
-// head holding the combined tail (the head's components, then the target's; `.` dropped, `..` taking back one) and
-// steps to every secret dir and ~/.ssh / ~/.aws that combined tail ends, as K26 steps a target. A later relative read
-// word is read from each place the head can stand: each proper ancestor of a secret dir, a secret file, ~/.ssh or
-// ~/.aws down which the combined tail runs, the word then judged there by the directory tests as any word is. A
-// component of a word bash does not pathname-expand is kept literal. On that path at least one component must be
-// more than a bare `*` / `?` run, or (K35) two or more components on it: a lone bare run names no directory, as the
-// name test anywhere leaves it, so `cd "$(git rev-parse --show-toplevel)" && cat *` stays allowed (stated, not read:
-// `… && grep -r x *` after a head with no tail), while `… && cat */*/*` is read. The set never drops a head, so an
-// absolute cd after one keeps it (a false deny, never a miss).
+// naming a parent of a secret dir, a later relative word was judged from the payload cwd only: `cd "$(git rev-parse
+// --show-toplevel)" && cat docker/secrets/*`, `… && cd docker/secrets && cat *` and `cd "$(git rev-parse
+// --show-toplevel)/docker" && cat secrets/*` read every secret in the dir with exit 0 from a subdirectory of the repo.
+// Operator ruling (2026-11-25, the unknown-cwd marker): such a target also leaves an UNKNOWN HEAD in the set, holding
+// its literal tail (possibly none). A later relative cd from it joins the set as a head holding the combined tail (the
+// head's components, then the target's; `.` dropped, `..` taking back one) and steps to every secret dir and ~/.ssh /
+// ~/.aws that combined tail ends, as K26 steps a target. A later relative read word is read from each place the head
+// can stand: each proper ancestor of a secret dir, a secret file, ~/.ssh or ~/.aws down which the combined tail runs,
+// the word then judged there by the directory tests as any word is. A component of a word bash does not pathname-expand
+// is kept literal. On that path at least one component must be more than a bare `*` / `?` run, or (K35) two or more
+// components on it: from an unknown head a lone bare run names no directory, as the name test anywhere leaves it (in a
+// directory the set knows the directory tests read one, and since K39 a lone unknown reference before one, `cat
+// $UNK*`), so `cd "$(git rev-parse --show-toplevel)" && cat *` stays allowed (stated, not read: `… && grep -r x *`
+// after a head with no tail), while `… && cat */*/*` is read. The set never drops a head, so an absolute cd after one
+// keeps it (a false deny, never a miss).
 //
 // THE GATE READS CD TARGETS (dhx, 2026-11-26 — hooks docs/decisions.md row of that date; vendor transform K32). The
 // gate's cwd half tested the payload cwd only, and its pattern half skips a bare `*` / `?` run, so a command that cds
@@ -807,6 +814,11 @@ function fusedAssignedNames(text) {
   }
   return _fusedNames;
 }
+// A plain `$PWD` / `${PWD}` or `$HOME` / `${HOME}` holds an absolute path the shell always sets (K24 reads them as the
+// directory set and the home directory), never any text: read as `*`, `cat $PWD*` standing in a secret dir was refused
+// as `cat *` is, while bash opens the paths beside the directory itself. One under an operator (`${PWD##*/}`) can be
+// any text and is read as `*`, as is an inherited `$OLDPWD` (unknown, K24).
+const FUSED_SHOWN = new Set(['PWD', 'HOME']);
 function fusedRefName(t, i, e) {
   const m = /^\$\{?([A-Za-z_]\w*)/.exec(t.slice(i, e));
   return m === null ? null : m[1];
@@ -835,9 +847,10 @@ function fusedQuoting(tok) {
 }
 // `tok` with each parameter reference in its last component read as `*`, the text before that component unchanged:
 // bash may expand the reference to any text, so the component selects what the pattern with `*` there selects. A
-// reference to a name the call assigns stays as written. null when the last component holds no reference read so, or
-// when it is then a bare `*` / `?` run (a lone reference before a bare run names no name, K28 / K35's lone-bare-run
-// rule). With no quoting record a backslash escapes the character after it.
+// reference to a name the call assigns stays as written. null when the last component holds no reference read so. A
+// component that is then a bare `*` / `?` run (`$UNK*`) is returned too: the directory tests judge it in each
+// directory the set knows, as they judge a written `*`, and from an unknown head it names no directory (K28 / K35;
+// operator pick 2026-11-27, option B). With no quoting record a backslash escapes the character after it.
 function fusedRefsAsAny(tok) {
   if (typeof tok !== 'string' || !tok.includes('$')) return null;
   const q = fusedQuoting(tok);
@@ -858,7 +871,8 @@ function fusedRefsAsAny(tok) {
     if (isRef(i)) {
       const e = fusedRefEnd(tok, i, stop);
       const name = e === -1 ? null : fusedRefName(tok, i, e);
-      if (e !== -1 && (name === null || !assigned.has(name))) {
+      const plain = name !== null && (e - i === name.length + 1 || (tok[i + 1] === '{' && e - i === name.length + 3));
+      if (e !== -1 && (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name))))) {
         if (!out.endsWith('*') || out.endsWith('\\*')) out += '*';
         any = true;
         i = e - 1;
@@ -870,7 +884,6 @@ function fusedRefsAsAny(tok) {
   if (!any) return null;
   // a run of stars is one star (review round 2: `globAltToRegex` backtracks on a long run, past the hook timeout)
   out = out.replace(/(^|[^\\])\*{2,}/g, '$1*');
-  if (/^[*?]+$/.test(out)) return null;
   return tok.slice(0, start) + out;
 }
 // The gate's reading (K39): the raw text with each parameter reference outside single quotes read as `*` (a name ends
