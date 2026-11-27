@@ -162,7 +162,7 @@ CONTROL = re.compile(r"control:\s*(?!none\b)[^\s)]")
 DECISIVE = re.compile(r"\b(?:read|measured)\s+\S.*?(?:→|->)")
 INLINE_CODE = re.compile(r"`[^`]*`")
 DECLINE_LIST = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)*Declined \(worth bar\):")
-ANSWER_PREFIX = ("User has answered your questions:", "Your questions have been answered:")
+ANSWER_PREFIX = ("User has answered your questions:", "Your questions have been answered:", "The user answered:")
 NOT_HUMAN_TEXT = ("<task-notification>", "<local-command-stdout>", "<local-command-caveat>", "<system-reminder>",
                   "<bash-stdout>", "<bash-stderr>", "<bash-input>", "[Request interrupted")
 STORE = os.environ.get("DHX_WORTH_TRANSCRIPT_ROOT") or os.path.join(
