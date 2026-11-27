@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SUITE_TIMEOUT: 120  (924 cells, each spawning the hook: ~39 s wall alone at load 5, 27 + 7 CPU-s; the 846-cell
+// SUITE_TIMEOUT: 120  (946 cells, each spawning the hook: ~39 s wall alone at load 4, 28 + 7 CPU-s; the 846-cell
 //   probe of 845ab1fa took ~35 s alone, over the 30 s default, and passed the tier only by its load extension)
 // SAFE_FOR_LIVE: yes  (spawns dhx/dhx-key-read-guard.js on synthetic PreToolUse payloads with
 //   DHX_KEY_GUARD_CONFIG pointed at a mkdtemp fixture; the hook reads only the fixture ssh
@@ -757,6 +757,24 @@ expect('K34: HOME=.. ; cd && cat */README.md', sbash('HOME=.. ; cd && cat */READ
 // The first candidate recursed on a value reading HOME itself (a stack overflow, a command-too-complex refusal of 20
 // corpus calls); a value's own `~` / `$HOME` is the home bash had before the assignment. Exits 2 on that candidate.
 expect('K34: cd ~ && cat */README.md; echo "HOME=$HOME" (a value reading HOME itself)', sbash('cd ~ && cat */README.md; echo "HOME=$HOME"', other), 'allow');
+// The cd residuals the operator reversed (K35, the K34 prompt's relayed forks; operator picks 2026-11-27). cwd =
+// repo/other. Every BLOCK cell exits 0 on 77a943aa's build (K34's); real bash prints the secret for each
+// (reports/2026-11-27-key-read-guard-cd-forms-evidence/k35-*).
+expect('K35: OLDPWD=.. cd - && cat */*/* (cd - goes to the OLDPWD the call assigns)', sbash('OLDPWD=.. cd - && cat */*/*', other), 'block', S);
+expect('K35: OLDPWD=..; cd - && cat */*/*', sbash('OLDPWD=..; cd - && cat */*/*', other), 'block', S);
+expect('K35: CDPATH=.. cd docker && cat */* (a relative target through CDPATH)', sbash('CDPATH=.. cd docker && cat */*', other), 'block', S);
+expect('K35: CDPATH=/nowhere:..; cd docker && cat */* (a later entry)', sbash('CDPATH=/nowhere:..; cd docker && cat */*', other), 'block', S);
+expect('K35: CDPATH=../..; cd other && cd .. && cat */*/* from repo/other/sub (no word the gate reads otherwise)', sbash('CDPATH=../..; cd other && cd .. && cat */*/*', otherSub), 'block', S);
+expect('K35: CDPATH=<repo> cd docker && cat */* (an absolute entry)', sbash(`CDPATH=${repo} cd docker && cat */*`, other), 'block', S);
+expect('K35: cd "$(git rev-parse --show-toplevel)" && cat */*/* (two or more bare-run components from a head with no tail)', sbash(`${TOPLEVEL} && cat */*/*`, other), 'block', S);
+expect("K35: echo .. | xargs -I{} sh -c 'cd {} && cat */*/*' (an xargs replace string is an unknown head)", sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect("K35: echo .. | xargs --replace sh -c 'cd {} && cat */*/*'", sbash("echo .. | xargs --replace sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect("K35: echo .. | xargs -I% sh -c 'cd %/docker && cat */*' (a replace string with a tail)", sbash("echo .. | xargs -I% sh -c 'cd %/docker && cat */*'", other), 'block', S);
+expect('K35: HOME=$(echo ..); cd && cat */*/* (a HOME value that is a substitution alone)', sbash('HOME=$(echo ..); cd && cat */*/*', other), 'block', S);
+expect('K35: OLDPWD=..; cd - && cat */README.md', sbash('OLDPWD=..; cd - && cat */README.md', other), 'allow');
+expect('K35: OLDPWD=-; cd - && cat */README.md (a value of - is not stepped again)', sbash('OLDPWD=-; cd - && cat */README.md', other), 'allow');
+expect('K35: CDPATH=..; cd docker && ls', sbash('CDPATH=..; cd docker && ls', other), 'allow');
+expect("K35: echo .. | xargs -I{} sh -c 'cd {} && cat */README.md'", sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */README.md'", other), 'allow');
 expect('K34: cd ../doc?er && ls (a listing reads nothing)', sbash('cd ../doc?er && ls', other), 'allow');
 expect('K34: cd ../ot?er && cat */README.md (a pattern target selecting no secret dir\'s ancestor)', sbash('cd ../ot?er && cat */README.md', other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
@@ -1362,7 +1380,7 @@ expectMutant("negative control: without the -exec arm, find docker -name 'openai
 const NO_HEAD = ['  if (!all.includes(m) && all.length < MAX_CD_DIRS) cdDirs = [...all, m];\n', ''];
 const NO_HEAD_READ = ['  for (const p of unknownPaths(f)) out.push(p);\n', ''];
 const NO_HEAD_CD = ['    for (const m of heads) {\n', '    for (const m of []) {\n'];
-const ANY_RUN = ['if (on.every((c) => /^[*?]+$/.test(c)) || !componentsMatch(', 'if (!componentsMatch('];
+const ANY_RUN = ['if ((on.length < 2 && on.every((c) => /^[*?]+$/.test(c))) || !componentsMatch(', 'if (!componentsMatch('];
 const NO_ESCAPE = ["out.push(!bare && /[*?[\\]]/.test(c) ? c.replace(/[*?[\\]\\\\]/g, '\\\\$&') : c);", 'out.push(c);'];
 expectMutant('negative control: without the unknown head, cd "$(git rev-parse …)/docker" && cat secrets/* passes', mutant('no-head', [NO_HEAD]), sbash('cd "$(git rev-parse --show-toplevel)/docker" && cat secrets/*', other), 'allow');
 expectMutant('negative control: without the read from a head, cd "$(git rev-parse …)" && cat <secret dir>/* passes', mutant('no-head-read', [NO_HEAD_READ]), sbash(`${TOPLEVEL} && cat docker/secrets/*`, other), 'allow');
@@ -1401,6 +1419,24 @@ expectMutant("negative control: without the gate's $IFS blank, cd${IFS}.. && cat
 expectMutant('negative control: without the HOME steps, HOME=.. ; cd && cat */*/* passes', mutant('no-home-steps', [NO_HOME_STEPS]), sbash('HOME=.. ; cd && cat */*/*', other), 'allow');
 expectMutant("negative control: without the gate's HOME test, HOME=.. ; cd && cat */*/* passes", mutant('no-gate-home', [NO_GATE_HOME]), sbash('HOME=.. ; cd && cat */*/*', other), 'allow');
 expectMutant('negative control: without the pattern head, cd ../doc?er && cat */* passes', mutant('no-pattern-head', [NO_PATTERN_HEAD]), sbash('cd ../doc?er && cat */*', other), 'allow');
+
+// K35 negative controls: the OLDPWD step and gate term, the CDPATH step and gate term, the two-component read, the
+// xargs body reading and its gate term each decide a cell.
+const NO_OLDPWD_STEP = ["    if (noHome !== true) memoSteps(['oldpwd'], _oldpwds, (v) => ({ text: v.text, subs: v.subs, subPos: v.subPos, globBare: false }), reading);\n", ''];
+const NO_GATE_OLDPWD = ['  const oldpwdAssigned = GATE_OLDPWD_RE.test(command);\n', '  const oldpwdAssigned = false;\n'];
+const NO_CDPATH_STEP = ['  if (noHome !== true) cdpathSteps(w, reading);\n', ''];
+const NO_GATE_CDPATH = ['  if (GATE_CDPATH_RE.test(command)) steps =', '  if (false) steps ='];
+const NO_RUN2 = ['if ((on.length < 2 && on.every((c) => /^[*?]+$/.test(c))) || !componentsMatch(', 'if (on.every((c) => /^[*?]+$/.test(c)) || !componentsMatch('];
+const NO_XARGS_REF = ['    if (repl.length) {\n', '    if (false) {\n'];
+const NO_GATE_XARGS = ['  const xr = gateXargsReplace(command);\n', '  const xr = [];\n'];
+expectMutant('negative control: without the OLDPWD step, OLDPWD=..; cd - && cat */*/* passes', mutant('no-oldpwd-step', [NO_OLDPWD_STEP]), sbash('OLDPWD=..; cd - && cat */*/*', other), 'allow');
+expectMutant("negative control: without the gate's OLDPWD term, OLDPWD=..; cd - && cat */*/* passes", mutant('no-gate-oldpwd', [NO_GATE_OLDPWD]), sbash('OLDPWD=..; cd - && cat */*/*', other), 'allow');
+expectMutant('negative control: without the CDPATH step, CDPATH=..; cd docker && cat */* passes', mutant('no-cdpath-step', [NO_CDPATH_STEP]), sbash('CDPATH=..; cd docker && cat */*', other), 'allow');
+// (a target named docker passes the gate through its container-runtime word, so this cell names none)
+expectMutant("negative control: without the gate's CDPATH term, CDPATH=../..; cd other && cd .. && cat */*/* from repo/other/sub passes", mutant('no-gate-cdpath', [NO_GATE_CDPATH]), sbash('CDPATH=../..; cd other && cd .. && cat */*/*', otherSub), 'allow');
+expectMutant('negative control: without the two-component read, cd "$(git rev-parse …)" && cat */*/* passes', mutant('no-run2', [NO_RUN2]), sbash(`${TOPLEVEL} && cat */*/*`, other), 'allow');
+expectMutant("negative control: without the xargs body reading, echo .. | xargs -I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-xargs-ref', [NO_XARGS_REF]), sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
+expectMutant("negative control: without the gate's xargs term, echo .. | xargs -I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-gate-xargs', [NO_GATE_XARGS]), sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
 
 const NO_DOT_ROOT = [' || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', ' || credentialsInDirs(tok);\n'];
 const NO_IMPLICIT_ROOT = ["    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n", ''];
