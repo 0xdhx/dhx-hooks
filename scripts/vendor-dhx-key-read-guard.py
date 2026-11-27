@@ -79,6 +79,9 @@ K35 reads `cd -` under an `OLDPWD=` assignment, a relative cd under a `CDPATH=` 
 bare run from a head with no tail, and an xargs replace string in a shell body as an unset reference.
 K36 rebuilds a filled pattern word unknown only by references the extractor leaves as written (its `globsHead`,
 `cat $PWD/$p`) with each such reference kept a reference beside the pattern, as the same text written out.
+K37 reads further cd spellings: IFS operator forms and variables assigned from IFS, a `{name}>` redirection, `$OLDPWD` /
+`~-` after an OLDPWD assignment, `+=` / `printf -v` on OLDPWD and CDPATH, and xargs's replace option in a cluster or
+heading a body word.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -468,9 +471,7 @@ HEADER = f"""#!/usr/bin/env node
 // target or to a `~` head also steps to each value a `HOME=` word in the call assigns (taken together and
 // order-blind, as K26 takes assignments; a value nothing shows is K28's unknown head); and a pattern target also
 // stays in the set as an unknown head holding the pattern path, so a later read or relative cd is read from wherever
-// it can stand. Not read (stated): HOME set any other way (`read HOME`, `printf -v HOME`, `HOME+=`, a loop variable);
-// an IFS reference with an operator or held in another variable (`cd${{IFS:0:1}}..`, `a=$IFS; cd$a..`); a `{{name}}`
-// redirection on a cd, which the gate skips and the analyzer still reads as the target (`cd {{fd}}>/dev/null ..`).
+// it can stand. Not read (stated): HOME set any other way (`read HOME`, `printf -v HOME`, `HOME+=`, a loop variable).
 //
 // THE CD RESIDUALS THE OPERATOR REVERSED (dhx, 2026-11-27 — hooks docs/decisions.md row of that date; vendor transform
 // K35; operator picks of 2026-11-27 on K34's relayed forks). `OLDPWD=.. cd - && cat */*/*`, `CDPATH=.. cd docker && cat
@@ -482,11 +483,34 @@ HEADER = f"""#!/usr/bin/env node
 // with `-I R` / `-IR` / `--replace[=R]`, R is read as an unset reference, so `cd R` leaves an unknown head (with the
 // literal tail after it). At the gate each of these is an unknown head: `cd -` under an OLDPWD assignment with no tail,
 // a relative target under a CDPATH assignment holding the target, a target holding a replace string with what follows
-// it. A `HOME=` value that is a substitution alone is read too. Not read (stated): OLDPWD or CDPATH set any other way
-// (`OLDPWD+=`, `printf -v CDPATH`, `read`); an assigned OLDPWD read as `$OLDPWD` or `~-` (still each directory in
-// the set, K24); `**` under globstar, a lone bare run; `xargs -i` (the vendored option table takes its next word as a
-// value), `-I` inside a short-option cluster (`-0I{{}}`), a replace string single-quoted inside the body
-// (`sh -c "cd '{{}}'"`) and one heading a read operand (`cat {{}}/*/*/*`), as `x=$(echo ..); cat $x/*/*/*` is not read.
+// it. A `HOME=` value that is a substitution alone is read too. Not read (stated): OLDPWD or CDPATH set by `read` or
+// any form K37 does not name; `**` under globstar, a lone bare run (`shopt -s globstar; … && cat **`); `xargs -i` (the
+// vendored option table takes its next word as a value); a replace string single-quoted inside the body where it is a
+// cd target (`sh -c "cd '{{}}'"`).
+//
+// FURTHER CD SPELLINGS (dhx, 2026-11-27 — hooks docs/decisions.md row of that date; vendor transform K37; the K34 / K35
+// review-out). `cd${{IFS:0:1}}.. && cat */*/*`, `a=$IFS; cd$a.. && cat */*/*`, `cd {{fd}}>/dev/null .. && cat */*/*`,
+// `OLDPWD=..; cd "$OLDPWD" && cat */*/*`, `OLDPWD=..; cd ~- && cat */*/*`, `echo .. | xargs -0I{{}} sh -c 'cd {{}} && cat
+// */*/*'`, `OLDPWD=; OLDPWD+=..; cd - && cat */*/*`, `printf -v CDPATH %s ..; cd docker && cat */*` and `echo .. | xargs
+// -I{{}} sh -c 'cat {{}}/*/*/*'` read every secret with exit 0. Now every parameter expansion of IFS (an operator form
+// too: `${{IFS:0:1}}`, `${{IFS%??}}`) and of a variable the text assigns from one (`a=$IFS`, chains followed, at most 16
+// names) splits an unquoted word in the analyzer and is read as a blank at the gate, beside the written text as K34
+// reads `$IFS`; a `{{name}}` word written against a redirection is its fd variable, dropped as the gate skips it; a cd to
+// `$OLDPWD`, `${{OLDPWD}}` or `~-` (with a literal rest) also steps to each value an OLDPWD assignment in the call gives,
+// as `cd -` does; `OLDPWD+=` / `CDPATH+=` give the appended value, the inherited value then it (an unknown head) and each
+// `=` value then it, and `printf -v OLDPWD|CDPATH` gives its format when that holds no `%`, its operands under a lone
+// `%s`, else a value nothing shows (the gate reads `printf -v` as it reads `=`); xargs's replace option is found inside a
+// short-option cluster (`-0I{{}}`, `-0I {{}}`, whose sub-command is then the word after the value); and a body word the
+// replace string heads (`cat {{}}/*/*/*`, `"{{}}"/…`) is read under a head nothing shows (the body read again after a cd
+// to it; at the gate an unknown head holding the rest). A `{{name}}` word set apart from its redirection by a blank stays
+// a word, as bash reads it. Not read (stated; review round 1 F2-F4): an IFS operator form holding a lone or quoted brace
+// (`${{IFS#{{}}`, `${{IFS#"}}"}}`); IFS reached by indirection, a nameref or an array element (`${{!x}}`, `declare -n r=IFS`,
+// `a[0]=$IFS`); a variable whose value holds IFS characters after another part (`a=$u$IFS`, `a="x$IFS"`,
+// `a=${{u:-$IFS}}`) or gets them any other way (`a=' '`, `a=$(printf ' ')`, `read`); OLDPWD or CDPATH set as an array or
+// an element (`CDPATH=(..)`, `OLDPWD[0]=..`), by `${{OLDPWD:=..}}`, `mapfile`, `read` or a nameref; HOME's appends (K34's
+// decline); a read operand an xargs body reaches other than through a word the replace string heads (`cat ./{{}}/…`,
+// `sh -c 'cat "$1"/…' _ {{}}`, `f={{}}; cat $f/…`), and a substitution or variable heading one outside an xargs body
+// (`x=$(echo ..); cat $x/*/*/*`).
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -5557,6 +5581,311 @@ out = once(out, "    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(
            "    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));\n"
            "    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w)\n"
            "      : head.has(i) ? shQuoteHeadPattern(w, head.get(i)) : shQuote(w))).join(' '));\n", 'K36-rebuild')
+
+# K37: FURTHER CD SPELLINGS (2026-11-27; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-27-key-read-guard-misses-cd-spellings-from-k34-k35-review-out-prompt.md, the K34 / K35 review-out).
+# Each of `cd${IFS:0:1}.. && cat */*/*`, `a=$IFS; cd$a.. && cat */*/*`, `cd {fd}>/dev/null .. && cat */*/*`,
+# `OLDPWD=..; cd "$OLDPWD" && cat */*/*`, `OLDPWD=..; cd ~- && cat */*/*`, `echo .. | xargs -0I{} sh -c 'cd {} && cat
+# */*/*'`, `-0I {}`, `OLDPWD=; OLDPWD+=..; cd - && cat */*/*`, `printf -v CDPATH %s ..; cd docker && cat */*` and
+# `echo .. | xargs -I{} sh -c 'cat {}/*/*/*'` (from repo/other) read every secret with exit 0 on K36's build.
+# IFS: every parameter expansion of IFS (an operator form too) and of a variable the text assigns from one splits an
+# unquoted word in the analyzer and is read as a blank at the gate (beside the written text, never instead: K34 F1).
+# `{name}>`: the analyzer drops a `{name}` word written against a redirection, as the K34 gate skips it. OLDPWD: a cd to
+# `$OLDPWD` / `${OLDPWD}` / `~-` (with a literal rest) also steps to each assigned value, as `cd -` does. `+=` and
+# `printf -v` on OLDPWD and CDPATH assign values too (HOME's stay declined, K34 W2). xargs: the replace option is found
+# inside a short-option cluster, and a replace string heading a word in the body is read as a path under a head nothing
+# shows (the body read again after `cd R`).
+K37IFS = r"""// IFS EXPANSIONS (K37). Every parameter expansion of IFS (`$IFS`, `${IFS}`, an operator form: `${IFS:0:1}`,
+// `${IFS%??}`) and of a variable the text assigns from one (`a=$IFS; cd$a..`; chains followed, at most 16 names) expands
+// to IFS characters, so unquoted it splits its word (K34 read `$IFS` / `${IFS}` only). The names are read from the text,
+// order-blind; `${#IFS}` / `${!IFS}` are not IFS characters and are not read.
+const IFS_VAR_ASSIGN_RE = /(?:^|[^\w$])([A-Za-z_]\w*)=["]?\$\{?([A-Za-z_]\w*)/g;
+function ifsNames(text) {
+  const names = new Set(['IFS']);
+  if (typeof text !== 'string' || !text.includes('IFS')) return names;
+  const pairs = [];
+  IFS_VAR_ASSIGN_RE.lastIndex = 0;
+  let m;
+  while (pairs.length < 256 && (m = IFS_VAR_ASSIGN_RE.exec(text)) !== null) pairs.push([m[1], m[2]]);
+  for (let grew = true; grew && names.size < 16;) {
+    grew = false;
+    for (const [n, v] of pairs) if (names.size < 16 && names.has(v) && !names.has(n)) { names.add(n); grew = true; }
+  }
+  return names;
+}
+// The [start, end) of each expansion of a name in `names` in `text` (a `${…}` to its matching brace); at most 256.
+function ifsRefRanges(text, names) {
+  const out = [];
+  if (typeof text !== 'string') return out;
+  for (let i = text.indexOf('$'); i !== -1 && out.length < 256; i = text.indexOf('$', i + 1)) {
+    const braced = text[i + 1] === '{';
+    const j = braced ? i + 2 : i + 1;
+    let k = j;
+    while (k < text.length && /\w/.test(text[k])) k++;
+    const name = text.slice(j, k);
+    if (!/^[A-Za-z_]/.test(name) || !names.has(name)) continue;
+    if (!braced) { out.push([i, k]); i = k - 1; continue; }
+    let depth = 1;
+    let e = k;
+    for (; e < text.length && depth > 0; e++) { if (text[e] === '{') depth++; else if (text[e] === '}') depth--; }
+    // An unclosed `${` runs to the end (bash refuses the text); scanning on would make each later `$` rescan it.
+    if (depth !== 0) break;
+    out.push([i, e]);
+    i = e - 1;
+  }
+  return out;
+}
+// The text with each such expansion a blank (the gate's reading of an unquoted one).
+function ifsBlank(text) {
+  let out = '';
+  let from = 0;
+  for (const [a, e] of ifsRefRanges(text, ifsNames(text))) { out += text.slice(from, a) + ' '; from = e; }
+  return out + text.slice(from);
+}
+let _ifsNamesFor = null;
+let _ifsNames = new Set(['IFS']);
+function ifsNamesNow() {
+  if (_ifsNamesFor !== bashCommandText) { _ifsNames = ifsNames(bashCommandText); _ifsNamesFor = bashCommandText; }
+  return _ifsNames;
+}
+"""
+out = once(out, "function ifsSplits(w) { return w.expBare === true && IFS_REF_RE.test(w.text); }\n",
+           K37IFS + "// K37: any expansion of IFS, or of a name the text assigns from one, splits.\n"
+           "function ifsSplits(w) { return w.expBare === true && w.text.includes('$') && ifsRefRanges(w.text, ifsNamesNow()).length > 0; }\n", 'K37-ifs-splits')
+out = once(out, "    const re = new RegExp(IFS_REF_RE.source, 'g');\n    let from = 0;\n    let m;\n"
+                "    while ((m = re.exec(w.text)) !== null) { piece(from, m.index); from = m.index + m[0].length; }\n",
+           "    let from = 0;\n    for (const [a, e] of ifsRefRanges(w.text, ifsNamesNow())) { piece(from, a); from = e; }\n", 'K37-ifs-pieces')
+out = once(out, "    const blanked = command.replace(GATE_IFS_RE, ' ');\n",
+           "    // K37: an operator form and a name assigned from IFS too (`cd${IFS:0:1}..`, `a=$IFS; cd$a..`).\n"
+           "    const blanked = ifsBlank(command);\n", 'K37-gate-ifs')
+# `{name}>`: the analyzer's word loop.
+out = once(out, "      words.push(t);\n    }\n    if (!words.length) continue;\n",
+           "      // K37: a `{name}` word written against a redirection (`cd {fd}>/dev/null ..`) is its fd variable, not a word.\n"
+           "      if (t.braceBare === true && /^\\{[A-Za-z_]\\w*\\}$/.test(t.text) && segTokens[k + 1] && segTokens[k + 1].kind === 'op'\n"
+           "        && namedFdWords(command).has(t.text)) continue;\n"
+           "      words.push(t);\n    }\n    if (!words.length) continue;\n", 'K37-named-fd')
+# OLDPWD read as `$OLDPWD` / `${OLDPWD}` / `~-`; `+=` and `printf -v` on OLDPWD and CDPATH.
+K37DIRS = r"""// K37: the `{name}` words written against a redirection operator in a text (`{fd}>`, `{fd}<`), memoised per text: one
+// pass, where a search per word made 50,000 such words take 8 s.
+let _namedFdFor = null;
+let _namedFds = new Set();
+function namedFdWords(text) {
+  if (_namedFdFor !== text) {
+    _namedFds = new Set();
+    for (const m of text.matchAll(/\{[A-Za-z_]\w*\}(?=[<>])/g)) _namedFds.add(m[0]);
+    _namedFdFor = text;
+  }
+  return _namedFds;
+}
+// K37: a cd to `$OLDPWD` / `${OLDPWD}` / `~-`, with a literal rest, also steps to each value an OLDPWD assignment in
+// the call gives, as `cd -` does (K24's reading, each directory in the set, still stands beside it).
+const OLDPWD_REF_RE = /^(?:\$OLDPWD(?![A-Za-z0-9_])|\$\{OLDPWD\}|~-(?=\/|$))/;
+function oldpwdRefSteps(w, reading) {
+  if (w === null) return;
+  const m = OLDPWD_REF_RE.exec(w.text);
+  if (m === null) return;
+  const rest = w.text.slice(m[0].length);
+  if (rest.includes('$') || rest.includes('`') || (w.subs && w.subs.length)) return;
+  const glob = w.globBare === true;
+  memoSteps(['oldpwdref', rest, glob], _oldpwds, (v) => ({ text: v.text + rest, subs: v.subs, subPos: v.subPos, globBare: glob }), reading);
+}
+// K37: `NAME+=v` and `printf -v NAME …` on OLDPWD and CDPATH. An append gives v (appended to an empty value), the
+// inherited value then v (`${NAME}v`: K28's unknown head) and each value an `=` word gives then v, order-blind as the
+// `=` values are; a printf value is its format when that holds no `%`, its operands joined under a lone `%s`, else a
+// value nothing shows. HOME's appends stay unread (K34 W2's decline).
+let _dirBase = { OLDPWD: [], CDPATH: [] };
+let _dirApp = { OLDPWD: [], CDPATH: [] };
+function pushNewValue(list, v) {
+  const key = JSON.stringify([v.text, v.subs, v.subPos]);
+  if (list.length >= MAX_CD_DIRS || list.some((h) => JSON.stringify([h.text, h.subs, h.subPos]) === key)) return false;
+  list.push(v);
+  return true;
+}
+function concatValues(u, a) {
+  return { text: u.text + a.text, subs: [...u.subs, ...a.subs],
+    subPos: [...u.subPos, ...a.subPos.map((p) => ({ ...p, at: p.at + u.text.length }))] };
+}
+function addDirValue(name, v) {
+  if (name === 'CDPATH') { for (const e of cdpathEntries(v)) addValue(_cdpaths, e); return; }
+  if (v.text === '' && !v.subs.length) return;
+  addValue(_oldpwds, v);
+}
+function noteDirValue(name, v, append) {
+  if (!append) {
+    if (!pushNewValue(_dirBase[name], v)) return;
+    addDirValue(name, v);
+    for (const a of _dirApp[name]) addDirValue(name, concatValues(v, a));
+    return;
+  }
+  if (!pushNewValue(_dirApp[name], v)) return;
+  addDirValue(name, v);
+  addDirValue(name, concatValues({ text: '${' + name + '}', subs: [], subPos: [] }, v));
+  for (const u of _dirBase[name]) addDirValue(name, concatValues(u, v));
+}
+// `printf -v NAME FORMAT ARGS…` after tokens[i] (a `printf` word), NAME OLDPWD or CDPATH: { name, value }, else null.
+function printfVAssign(tokens, i) {
+  const ws = [];
+  for (let k = i + 1; k < tokens.length && ws.length < 64; k++) {
+    const t = tokens[k];
+    if (t.kind === 'sep' || t.seg !== tokens[i].seg) break;
+    if (t.kind === 'word') ws.push(t);
+  }
+  let name = null;
+  let k = 0;
+  for (; k < ws.length; k++) {
+    const x = ws[k].text;
+    if (x === '-v' && k + 1 < ws.length) { name = ws[++k].text; continue; }
+    if (x.startsWith('-v') && x.length > 2) { name = x.slice(2); continue; }
+    if (x === '--') k++;
+    break;
+  }
+  if (name !== 'OLDPWD' && name !== 'CDPATH') return null;
+  const lit = (w) => !w.text.includes('$') && !w.text.includes('`') && !w.text.includes('\\') && !(w.subs && w.subs.length);
+  const fmt = ws[k];
+  const args = ws.slice(k + 1);
+  let text = null;
+  if (fmt !== undefined && lit(fmt) && args.every(lit)) {
+    if (!fmt.text.includes('%')) text = fmt.text;
+    else if (fmt.text === '%s') text = args.map((w) => w.text).join('');
+  }
+  return { name, value: { text: text === null ? '${__dhx_printf_value}' : text, subs: [], subPos: [] } };
+}
+"""
+out = once(out, "const CDPATH_SKIPS_RE = /^(?:\\/|~|\\.\\.?(?:\\/|$))/;\n", K37DIRS + "const CDPATH_SKIPS_RE = /^(?:\\/|~|\\.\\.?(?:\\/|$))/;\n", 'K37-dir-fns')
+out = once(out, "function noteDirAssignments(tokens) {\n"
+                "  if (_homeFor !== bashCommandText) { _homes = []; _oldpwds = []; _cdpaths = []; _homeFor = bashCommandText; }\n"
+                "  for (const t of tokens) {\n"
+                "    if (t.kind !== 'word' || typeof t.text !== 'string') continue;\n"
+                "    const m = /^(HOME|OLDPWD|CDPATH)=/.exec(t.text);\n"
+                "    if (m === null) continue;\n"
+                "    const v = assignedValue(t, m[0].length);\n"
+                "    if (m[1] === 'CDPATH') { for (const e of cdpathEntries(v)) addValue(_cdpaths, e); continue; }\n"
+                "    if (v.text === '' && !v.subs.length) continue;\n"
+                "    addValue(m[1] === 'HOME' ? _homes : _oldpwds, v);\n"
+                "  }\n}\n",
+           "function noteDirAssignments(tokens) {\n"
+           "  if (_homeFor !== bashCommandText) {\n"
+           "    _homes = []; _oldpwds = []; _cdpaths = []; _homeFor = bashCommandText;\n"
+           "    _dirBase = { OLDPWD: [], CDPATH: [] }; _dirApp = { OLDPWD: [], CDPATH: [] };\n  }\n"
+           "  for (let i = 0; i < tokens.length; i++) {\n"
+           "    const t = tokens[i];\n"
+           "    if (t.kind !== 'word' || typeof t.text !== 'string') continue;\n"
+           "    // K37: `printf -v OLDPWD|CDPATH …` assigns too.\n"
+           "    if (t.text === 'printf') { const p = printfVAssign(tokens, i); if (p !== null) noteDirValue(p.name, p.value, false); continue; }\n"
+           "    const m = /^(HOME|OLDPWD|CDPATH)(\\+?)=/.exec(t.text);\n"
+           "    if (m === null) continue;\n"
+           "    const v = assignedValue(t, m[0].length);\n"
+           "    if (m[1] === 'HOME') { if (m[2] === '' && (v.text !== '' || v.subs.length)) addValue(_homes, v); continue; }\n"
+           "    // K37: an OLDPWD or CDPATH value, `+=` an append.\n"
+           "    noteDirValue(m[1], v, m[2] === '+');\n"
+           "  }\n}\n", 'K37-note')
+out = once(out, "  // K34: under a HOME assignment the call makes, a step with no target or to a `~` head also steps to each value.\n",
+           "  // K37: a target reading OLDPWD by name (`$OLDPWD`, `${OLDPWD}`, `~-`) also steps to each assigned value.\n"
+           "  if (noHome !== true) oldpwdRefSteps(w, reading);\n"
+           "  // K34: under a HOME assignment the call makes, a step with no target or to a `~` head also steps to each value.\n", 'K37-oldpwd-ref')
+out = once(out, "const GATE_OLDPWD_RE = /(?:^|[^\\w$])OLDPWD[+:]?=/;\nconst GATE_CDPATH_RE = /(?:^|[^\\w$])CDPATH[+:]?=/;\n",
+           "// K37: `printf -v NAME` assigns too.\n"
+           "const GATE_OLDPWD_RE = /(?:^|[^\\w$])OLDPWD[+:]?=|(?:^|[\\s;&|(`'\"])printf\\s+-v\\s*['\"]?OLDPWD(?!\\w)/;\n"
+           "const GATE_CDPATH_RE = /(?:^|[^\\w$])CDPATH[+:]?=|(?:^|[\\s;&|(`'\"])printf\\s+-v\\s*['\"]?CDPATH(?!\\w)/;\n", 'K37-gate-assign')
+# xargs: the replace option in a short-option cluster, at the gate and in the analyzer.
+out = once(out, "    if (t === '-I' && i + 1 < ws.length) out.push(ws[++i]);\n    else if (t.startsWith('-I') && t.length > 2) out.push(t.slice(2));\n",
+           "    if (t === '-I' && i + 1 < ws.length) out.push(ws[++i]);\n    else if (t.startsWith('-I') && t.length > 2) out.push(t.slice(2));\n"
+           "    // K37: inside a short-option cluster (`-0I{}`, `-0I {}`).\n"
+           "    else if (/^-[0-9A-Za-z]+I/.test(t)) {\n"
+           "      const r = t.slice(t.indexOf('I') + 1);\n"
+           "      if (r !== '') out.push(r);\n      else if (i + 1 < ws.length) out.push(ws[++i]);\n    }\n", 'K37-gate-xargs-cluster')
+K37XARGS = r"""// K37: xargs's short options taking a value (GNU findutils: `-a`, `-d`, `-E`, `-I`, `-L`, `-n`, `-P`, `-s` always; `-e`,
+// `-i`, `-l` only attached). The letter of a cluster's first such option and the rest after it, or letter null.
+const XARGS_REQ_VALUE = new Set(['a', 'd', 'E', 'I', 'L', 'n', 'P', 's']);
+const XARGS_OPT_VALUE = new Set(['e', 'i', 'l']);
+function xargsCluster(t) {
+  for (let i = 1; i < t.length; i++) if (XARGS_REQ_VALUE.has(t[i]) || XARGS_OPT_VALUE.has(t[i])) return { letter: t[i], rest: t.slice(i + 1) };
+  return { letter: null, rest: '' };
+}
+// The sub-command's index with a cluster ending in a letter that takes a value (`-0I {}`) taking the next word, which
+// xargsSubCommand reads as the sub-command (-1 for none).
+function xargsClusterSubIdx(operands) {
+  for (let m = 0; m < operands.length; m++) {
+    const t = operands[m].text;
+    if (XARGS_VALUE_FLAGS.has(t) || t === '--arg-file') { m++; continue; }
+    if (t.startsWith('--')) continue;
+    if (t.startsWith('-') && t.length > 1) {
+      const c = xargsCluster(t);
+      if (c.letter !== null && c.rest === '' && XARGS_REQ_VALUE.has(c.letter)) m++;
+      continue;
+    }
+    return m;
+  }
+  return -1;
+}
+// K37: a body word headed by the replace string (`cat {}/*/*/*`, `"{}"/x`) reads a path under the input, a directory
+// nothing shows: the body again with that head dropped, after `cd` to the input (an unknown head with no tail, K28).
+// null when no word is so headed.
+const XARGS_HEAD_RE = /(^|[\s"'=(;|&<>`])\$\{__dhx_xargs_input\}(["']?)\/+/g;
+function xargsHeadedBody(body) {
+  let changed = false;
+  const outw = body.map((w) => {
+    const t = w.text.replace(XARGS_HEAD_RE, '$1$2');
+    if (t === w.text) return w;
+    changed = true;
+    return { ...w, text: 'cd ' + XARGS_INPUT_REF + ' && ' + t };
+  });
+  return changed ? outw : null;
+}
+// The K35 readings of a shell body at sub-command index `idx` (the body as written is read by the caller): with each
+// replace string an unset reference, then (K37) with a word it heads read under it.
+function scanXargsReplaced(operands, idx, s, bySeg, sepAfter, depth, reading) {
+  const strings = xargsReplaceStrings(operands.slice(0, idx));
+  if (!strings.length) return null;
+  const body = operands.slice(idx + 1).map((w) => ({ ...w, text: strings.reduce((t, r) => t.split(r).join(XARGS_INPUT_REF), w.text) }));
+  const fed = scanShellInterpreter(body, [], [], s, bySeg, sepAfter, depth, reading);
+  if (fed) return fed;
+  const headed = xargsHeadedBody(body);
+  return headed === null ? null : scanShellInterpreter(headed, [], [], s, bySeg, sepAfter, depth, reading);
+}
+"""
+out = once(out, "function xargsReplaceStrings(opts) {\n  const out = [];\n  for (let m = 0; m < opts.length && out.length < 8; m++) {\n"
+                "    const t = opts[m].text;\n    if (t === '-I' && m + 1 < opts.length) out.push(opts[++m].text);\n"
+                "    else if (t.startsWith('-I') && t.length > 2) out.push(t.slice(2));\n",
+           K37XARGS + "function xargsReplaceStrings(opts) {\n  const out = [];\n  for (let m = 0; m < opts.length && out.length < 8; m++) {\n"
+           "    const t = opts[m].text;\n    if (t === '-I' && m + 1 < opts.length) out.push(opts[++m].text);\n"
+           "    else if (t.startsWith('-I') && t.length > 2) out.push(t.slice(2));\n"
+           "    // K37: inside a short-option cluster (`-0I{}`, `-0I {}`); a cluster ending in another value letter takes the next word.\n"
+           "    else if (/^-[^-]/.test(t) && !XARGS_VALUE_FLAGS.has(t)) {\n"
+           "      const c = xargsCluster(t);\n"
+           "      if (c.letter === 'I') { if (c.rest !== '') out.push(c.rest); else if (m + 1 < opts.length) out.push(opts[++m].text); }\n"
+           "      else if (c.letter !== null && c.rest === '' && XARGS_REQ_VALUE.has(c.letter)) m++;\n    }\n", 'K37-xargs-cluster')
+out = once(out, "      const fed = scanShellInterpreter(body, [], [], s, bySeg, sepAfter, depth, reading);\n      if (fed) return fed;\n    }\n  }\n",
+           "      const fed = scanShellInterpreter(body, [], [], s, bySeg, sepAfter, depth, reading);\n      if (fed) return fed;\n"
+           "      // K37: a word the replace string heads (`cat {}/*/*/*`) read under it.\n"
+           "      const headed = xargsHeadedBody(body);\n"
+           "      const under = headed === null ? null : scanShellInterpreter(headed, [], [], s, bySeg, sepAfter, depth, reading);\n"
+           "      if (under) return under;\n    }\n  }\n"
+           "  // K37: a cluster ending in a value letter (`-0I {}`) takes the next word, so the sub-command is the word after it.\n"
+           "  const csub = xargsClusterSubIdx(operands);\n"
+           "  if (csub !== -1 && csub !== subIdx && SHELL_INTERPRETERS.has(lastSegment(operands[csub].text).toLowerCase())) {\n"
+           "    const asWritten = scanShellInterpreter(operands.slice(csub + 1), [], [], s, bySeg, sepAfter, depth, reading);\n"
+           "    if (asWritten) return asWritten;\n"
+           "    const replaced = scanXargsReplaced(operands, csub, s, bySeg, sepAfter, depth, reading);\n"
+           "    if (replaced) return replaced;\n  }\n", 'K37-xargs-scan')
+# At the gate: a word an xargs replace string heads stands under a head nothing shows.
+K37GATE = r"""// K37: each word an xargs replace string heads (`cat {}/*/*/*`, `"{}"/x`) as an unknown head holding the rest; at most 32.
+function gateXargsHeads(command, strings) {
+  const steps = [];
+  for (const r of strings) {
+    const re = new RegExp('(?:^|[\\s"\'=(;|&<>`])' + r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '["\']?(/[^\\s;&|()<>\'"]*)', 'g');
+    let m;
+    while (steps.length < 32 && (m = re.exec(command)) !== null) steps.push(GATE_UNKNOWN + m[1]);
+  }
+  return steps;
+}
+"""
+out = once(out, "function cdTargetGate(command, glob) {\n", K37GATE + "function cdTargetGate(command, glob) {\n", 'K37-gate-fns')
+out = once(out, "  if (!GATE_CD_ANY_RE.test(command)) return false;\n  let steps;\n",
+           "  // K37: a word an xargs replace string heads may stand anywhere the input names.\n"
+           "  const heads = gateXargsHeads(command, gateXargsReplace(command));\n"
+           "  if (heads.length && gateStepsAdmit(heads, glob, false)) return true;\n"
+           "  if (!GATE_CD_ANY_RE.test(command)) return false;\n  let steps;\n", 'K37-gate-heads')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

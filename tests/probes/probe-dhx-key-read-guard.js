@@ -789,6 +789,34 @@ expect('K35: OLDPWD=..; cd - && cat */README.md', sbash('OLDPWD=..; cd - && cat 
 expect('K35: OLDPWD=-; cd - && cat */README.md (a value of - is not stepped again)', sbash('OLDPWD=-; cd - && cat */README.md', other), 'allow');
 expect('K35: CDPATH=..; cd docker && ls', sbash('CDPATH=..; cd docker && ls', other), 'allow');
 expect("K35: echo .. | xargs -I{} sh -c 'cd {} && cat */README.md'", sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */README.md'", other), 'allow');
+// Further cd spellings (K37, prompt 2026-11-27-key-read-guard-misses-cd-spellings-from-k34-k35-review-out; the K34 / K35
+// review-out). cwd = repo/other unless named. Every BLOCK cell exits 0 on 026dea47's build (K36's); real bash prints the
+// secret for each (the `-0I` rows with a NUL-free input: printf, not echo) (reports/2026-11-27-key-read-guard-cd-spellings-evidence/).
+expect('K37: cd${IFS:0:1}.. && cat */*/* (an IFS expansion with an operator splits)', sbash('cd${IFS:0:1}.. && cat */*/*', other), 'block', S);
+expect('K37: cd${IFS%??}.. && cat */*/*', sbash('cd${IFS%??}.. && cat */*/*', other), 'block', S);
+expect('K37: a=$IFS; cd$a.. && cat */*/* (a variable assigned from IFS)', sbash('a=$IFS; cd$a.. && cat */*/*', other), 'block', S);
+expect('K37: b=${IFS:0:1}; c=$b; cd$c.. && cat */*/* (a chain of such variables)', sbash('b=${IFS:0:1}; c=$b; cd$c.. && cat */*/*', other), 'block', S);
+expect('K37: cd {fd}>/dev/null .. && cat */*/* (a named-fd redirection is not the target)', sbash('cd {fd}>/dev/null .. && cat */*/*', other), 'block', S);
+expect('K37: OLDPWD=..; cd "$OLDPWD" && cat */*/* (an assigned OLDPWD read by name)', sbash('OLDPWD=..; cd "$OLDPWD" && cat */*/*', other), 'block', S);
+expect('K37: OLDPWD=..; cd ~- && cat */*/*', sbash('OLDPWD=..; cd ~- && cat */*/*', other), 'block', S);
+expect('K37: OLDPWD=..; cd ${OLDPWD} && cat */*/*', sbash('OLDPWD=..; cd ${OLDPWD} && cat */*/*', other), 'block', S);
+expect('K37: OLDPWD=..; cd ~-/docker && cat */* (with a literal rest)', sbash('OLDPWD=..; cd ~-/docker && cat */*', other), 'block', S);
+expect("K37: echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*' (-I inside a short-option cluster)", sbash("echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect("K37: echo .. | xargs -rI{} sh -c 'cd {} && cat */*/*'", sbash("echo .. | xargs -rI{} sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect("K37: echo .. | xargs -tI{} sh -c 'cd {} && cat */*/*'", sbash("echo .. | xargs -tI{} sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect("K37: echo .. | xargs -0I {} sh -c 'cd {} && cat */*/*' (the cluster takes the next word)", sbash("echo .. | xargs -0I {} sh -c 'cd {} && cat */*/*'", other), 'block', S);
+expect('K37: OLDPWD=; OLDPWD+=..; cd - && cat */*/* (an OLDPWD append)', sbash('OLDPWD=; OLDPWD+=..; cd - && cat */*/*', other), 'block', S);
+expect('K37: CDPATH=; CDPATH+=..; cd docker && cat */* (a CDPATH append)', sbash('CDPATH=; CDPATH+=..; cd docker && cat */*', other), 'block', S);
+expect('K37: printf -v CDPATH %s ..; cd docker && cat */* (printf -v assigns)', sbash('printf -v CDPATH %s ..; cd docker && cat */*', other), 'block', S);
+expect('K37: printf -v CDPATH %s ../..; cd other && cd .. && cat */*/* from repo/other/sub (no word the gate reads otherwise)', sbash('printf -v CDPATH %s ../..; cd other && cd .. && cat */*/*', otherSub), 'block', S);
+expect("K37: echo .. | xargs -I{} sh -c 'cat {}/*/*/*' (a replace string heading a read operand)", sbash("echo .. | xargs -I{} sh -c 'cat {}/*/*/*'", other), 'block', S);
+expect("K37: echo .. | xargs -I{} sh -c 'cat \"{}\"/*/*/*' (quoted)", sbash("echo .. | xargs -I{} sh -c 'cat \"{}\"/*/*/*'", other), 'block', S);
+expect('K37: cd {fd}>/dev/null .. && cat */README.md (the prompt\'s ALLOW cell)', sbash('cd {fd}>/dev/null .. && cat */README.md', other), 'allow');
+expect('K37: export CDPATH=.:~/repos; cd hooks && cat */* (the prompt\'s ALLOW cell)', sbash('export CDPATH=.:~/repos; cd hooks && cat */*', other), 'allow');
+expect("K37: find . | xargs -I{} sh -c 'echo {}; wc -l {}' (the prompt's ALLOW cell)", sbash("find . | xargs -I{} sh -c 'echo {}; wc -l {}'", other), 'allow');
+expect('K37: OLDPWD=..; cd "$OLDPWD" && cat */README.md', sbash('OLDPWD=..; cd "$OLDPWD" && cat */README.md', other), 'allow');
+expect('K37: printf -v CDPATH %s ..; cd docker && ls', sbash('printf -v CDPATH %s ..; cd docker && ls', other), 'allow');
+expect("K37: echo .. | xargs -I{} sh -c 'cat {}/*/README.md'", sbash("echo .. | xargs -I{} sh -c 'cat {}/*/README.md'", other), 'allow');
 expect('K34: cd ../doc?er && ls (a listing reads nothing)', sbash('cd ../doc?er && ls', other), 'allow');
 expect('K34: cd ../ot?er && cat */README.md (a pattern target selecting no secret dir\'s ancestor)', sbash('cd ../ot?er && cat */README.md', other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
@@ -1455,6 +1483,34 @@ expectMutant("negative control: without the gate's CDPATH term, CDPATH=../..; cd
 expectMutant('negative control: without the two-component read, cd "$(git rev-parse …)" && cat */*/* passes', mutant('no-run2', [NO_RUN2]), sbash(`${TOPLEVEL} && cat */*/*`, other), 'allow');
 expectMutant("negative control: without the xargs body reading, echo .. | xargs -I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-xargs-ref', [NO_XARGS_REF]), sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
 expectMutant("negative control: without the gate's xargs term, echo .. | xargs -I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-gate-xargs', [NO_GATE_XARGS]), sbash("echo .. | xargs -I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
+
+// K37 negative controls: the IFS ranges in the analyzer and at the gate, the named-fd drop, the OLDPWD-by-name step, the
+// append, printf -v in the analyzer and at the gate, the xargs cluster in the analyzer (attached and next-word) and at
+// the gate, and the headed-word reading in the analyzer and at the gate each decide a cell.
+const NO_IFS_OPS = ["function ifsSplits(w) { return w.expBare === true && w.text.includes('$') && ifsRefRanges(w.text, ifsNamesNow()).length > 0; }\n", 'function ifsSplits(w) { return w.expBare === true && IFS_REF_RE.test(w.text); }\n'];
+const NO_GATE_IFS_OPS = ['    const blanked = ifsBlank(command);\n', "    const blanked = command.replace(GATE_IFS_RE, ' ');\n"];
+const NO_NAMED_FD = ['        && namedFdWords(command).has(t.text)) continue;\n', '        && false) continue;\n'];
+const NO_OLDPWD_REF = ['  if (noHome !== true) oldpwdRefSteps(w, reading);\n', ''];
+const NO_DIR_APPEND = ["    noteDirValue(m[1], v, m[2] === '+');\n", "    if (m[2] === '') noteDirValue(m[1], v, false);\n"];
+const NO_PRINTF_V = ["    if (t.text === 'printf') { const p = printfVAssign(tokens, i); if (p !== null) noteDirValue(p.name, p.value, false); continue; }\n", ''];
+const NO_GATE_PRINTF = ["const GATE_CDPATH_RE = /(?:^|[^\\w$])CDPATH[+:]?=|(?:^|[\\s;&|(`'\"])printf\\s+-v\\s*['\"]?CDPATH(?!\\w)/;\n", 'const GATE_CDPATH_RE = /(?:^|[^\\w$])CDPATH[+:]?=/;\n'];
+const NO_XARGS_CLUSTER = ["      if (c.letter === 'I') { if (c.rest !== '') out.push(c.rest); else if (m + 1 < opts.length) out.push(opts[++m].text); }\n", "      if (false) { /* mutant */ }\n"];
+const NO_XARGS_CLUSTER_SUB = ['  if (csub !== -1 && csub !== subIdx && ', '  if (false && '];
+const NO_GATE_XARGS_CLUSTER = ['    else if (/^-[0-9A-Za-z]+I/.test(t)) {\n', '    else if (false) {\n'];
+const NO_XARGS_HEADED = ['      const headed = xargsHeadedBody(body);\n', '      const headed = null;\n'];
+const NO_GATE_XARGS_HEADS = ['  if (heads.length && gateStepsAdmit(heads, glob, false)) return true;\n', ''];
+expectMutant('negative control: without the IFS operator forms, cd${IFS:0:1}.. && cat */*/* passes', mutant('no-ifs-ops', [NO_IFS_OPS]), sbash('cd${IFS:0:1}.. && cat */*/*', other), 'allow');
+expectMutant("negative control: without the gate's IFS operator forms, cd${IFS:0:1}.. && cat */*/* passes", mutant('no-gate-ifs-ops', [NO_GATE_IFS_OPS]), sbash('cd${IFS:0:1}.. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the named-fd drop, cd {fd}>/dev/null .. && cat */*/* passes', mutant('no-named-fd', [NO_NAMED_FD]), sbash('cd {fd}>/dev/null .. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the OLDPWD-by-name step, OLDPWD=..; cd "$OLDPWD" && cat */*/* passes', mutant('no-oldpwd-ref', [NO_OLDPWD_REF]), sbash('OLDPWD=..; cd "$OLDPWD" && cat */*/*', other), 'allow');
+expectMutant('negative control: without the append, OLDPWD=; OLDPWD+=..; cd - && cat */*/* passes', mutant('no-dir-append', [NO_DIR_APPEND]), sbash('OLDPWD=; OLDPWD+=..; cd - && cat */*/*', other), 'allow');
+expectMutant('negative control: without printf -v, printf -v CDPATH %s ..; cd docker && cat */* passes', mutant('no-printf-v', [NO_PRINTF_V]), sbash('printf -v CDPATH %s ..; cd docker && cat */*', other), 'allow');
+expectMutant("negative control: without the gate's printf -v term, printf -v CDPATH %s ../..; cd other && cd .. && cat */*/* from repo/other/sub passes", mutant('no-gate-printf', [NO_GATE_PRINTF]), sbash('printf -v CDPATH %s ../..; cd other && cd .. && cat */*/*', otherSub), 'allow');
+expectMutant("negative control: without the xargs cluster, echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-xargs-cluster', [NO_XARGS_CLUSTER]), sbash("echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
+expectMutant("negative control: without the cluster's sub-command, echo .. | xargs -0I {} sh -c 'cd {} && cat */*/*' passes", mutant('no-xargs-cluster-sub', [NO_XARGS_CLUSTER_SUB]), sbash("echo .. | xargs -0I {} sh -c 'cd {} && cat */*/*'", other), 'allow');
+expectMutant("negative control: without the gate's xargs cluster, echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*' passes", mutant('no-gate-xargs-cluster', [NO_GATE_XARGS_CLUSTER]), sbash("echo .. | xargs -0I{} sh -c 'cd {} && cat */*/*'", other), 'allow');
+expectMutant("negative control: without the headed-word reading, echo .. | xargs -I{} sh -c 'cat {}/*/*/*' passes", mutant('no-xargs-headed', [NO_XARGS_HEADED]), sbash("echo .. | xargs -I{} sh -c 'cat {}/*/*/*'", other), 'allow');
+expectMutant("negative control: without the gate's headed-word term, echo .. | xargs -I{} sh -c 'cat {}/*/*/*' passes", mutant('no-gate-xargs-heads', [NO_GATE_XARGS_HEADS]), sbash("echo .. | xargs -I{} sh -c 'cat {}/*/*/*'", other), 'allow');
 
 const NO_DOT_ROOT = [' || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', ' || credentialsInDirs(tok);\n'];
 const NO_IMPLICIT_ROOT = ["    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n", ''];
