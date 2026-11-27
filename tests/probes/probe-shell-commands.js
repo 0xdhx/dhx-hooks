@@ -2604,8 +2604,10 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
     mq("rm item'*'?") === '0@1' && mq('rm item\\*?') === '0@1' && mq("rm 'item*?'") === '0' && mq('rm "item"*?').startsWith('0@1,g1')
       && mq("rm g[a]'t'").startsWith('0@1,g1'),
     JSON.stringify(["rm item'*'?", 'rm item\\*?', "rm 'item*?'", 'rm "item"*?', "rm g[a]'t'"].map(mq)));
+  // "$d"/* re-pinned 2026-11-27 (close review round 6, operator-ruled trade): a quoted fill into a pattern word is now
+  // unknown without ,g whatever its value, so this word lost its ,g1 (PG29).
   ok('PG22 PIN a pattern value beside quoting is unknown without ,g ("item"$X); inside one quoted part it is literal',
-    mq("X='*'; rm \"item\"$X") === '0@1' && mq("X='*'; rm \"item$X\"") === '0' && mq('d=/s; rm "$d"/*').startsWith('0@1,g1'),
+    mq("X='*'; rm \"item\"$X") === '0@1' && mq("X='*'; rm \"item$X\"") === '0' && mq('d=/s; rm "$d"/*') === '0@1',
     JSON.stringify(["X='*'; rm \"item\"$X", "X='*'; rm \"item$X\"", 'd=/s; rm "$d"/*'].map(mq)));
   ok('PG23 FIX the tokenizer flags a quoted or escaped pattern character (K16 globQuoted), never an unquoted one', (() => {
     const t = (s) => require(path.join(LIB, 'shell-tokenize.js')).tokenize(s).tokens.filter((x) => x.kind === 'word').map((x) => !!x.globQuoted);
@@ -2630,6 +2632,22 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
       && gmx("X='*'; Y=a; rm \"$X\"$Y") === '[[],[]]' && gmx("X='*'; rm item$X") === '[[1],[]]' && gmx("X=a; rm \"item\"$X") === '[[],[]]'
       && gmx('for f in */x.md; do sed -i "s/$f [^|]*/y/" t.md; done', 'sed') === '[[],[]]' && mq("X='*'; rm \"item\"$X") === '0@1',
     JSON.stringify(["X='*'; rm \"item\"$X", "X='*'; rm ./\"\"$X", "X='*'; rm \"item$X\"", "X='*'; Y=a; rm \"$X\"$Y", "X='*'; rm item$X", 'X=a; rm "item"$X'].map((s) => gmx(s))));
+  // QUOTED FILL AND ASSEMBLED PATTERN (close-review round 6, 2026-11-27): bash matches a quoted reference's value
+  // literally, so `X=-; rm item[a"${X}"z]` is the set {a,-,z} — unknown without ,g, never the range a..z (beside only
+  // item- goodnight let it through while bash removed item-); a bracket no single unquoted value completes is still a
+  // pattern (,g). Ground truth: reports/2026-11-24-close-review-2026-11-04-extractor-pathname-expansion-of-a-command-
+  // name-not-modelled-evidence/item-dash-probe.txt. Control: cases 1-3 and 5-9 fail on 9b438135's lib (measured 2026-11-27).
+  const pg29 = [
+    ['X=-; rm item[a"${X}"z]', '0@1', '[[],[1]]'], ['X=-; rm item[a"$X"z]', '0@1', '[[],[1]]'],
+    ['X=-; rm item[a"${X:-q}"z]', '0@1', '[[],[1]]'], ["X='['; rm item\"$X\"a]", '0', '[[],[]]'],
+    ['d=/s; rm "$d"/*', '0@1', '[[],[1]]'], ["X='item[a'; Y=-; Z='z]'; rm $X$Y$Z", '0@1,g1', '[[1],[]]'],
+    ["X='item[a'; rm $X]", '0@1,g1', '[[1],[]]'], ['X=x; rm item\\[$X]', '0@1', '[[],[]]'],
+    ["X='keep item[a'; Z='z]'; rm $X-$Z", '0@1,2,g1,g2', '[[1,2],[]]'], ["X='i*[a'; Y=-; rm $X\"$Y\"z]", '0@1', '[[],[1]]'],
+    ['rm item[a-z]', '0@1,g1', '[[1],[]]'],
+  ];
+  ok('PG29 FIX a quoted fill into a pattern word is unknown without ,g; a bracket assembled from unquoted fills is a pattern (marks and globs/globsMixed: a quoted fill stays in globsMixed for the key-read guard)',
+    pg29.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
+    JSON.stringify(pg29.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
   // UNFILLED HEAD PATTERN (2026-11-27, the key-read guard's K36): a pattern word unknown only by references left as
   // written is listed in `globsHead` with each reference's place and whether its `$` is unquoted; a wholly quoted word,
   // a non-pattern value and a value holding whitespace are not; `--scoped` is unchanged. (A substitution beside it:

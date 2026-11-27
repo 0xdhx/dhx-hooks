@@ -530,6 +530,13 @@ expect('K24: cd "$(git rev-parse --show-toplevel)" && cat * (an unknown output t
 // but the K24 edge exits 0 on 13e26615's build (HEAD's before K25); cwd = repo/other, as the prompt measured.
 const other = path.join(repo, 'other');
 expect('K25: p=openai_api_ke?; cat $p', sbash('p=openai_api_ke?; cat $p', other), 'block', S);
+// A bracket the extractor's 2026-11-27 repair touches (close-review round 6 of the pathname-expansion brief): a quoted
+// fill into a word holding a bracket (`X=o; cat "$X"penai_api_[j-l]ey`) must keep the pattern rescan though goodnight now
+// reads the word unknown (it moves from `globs` to `globsMixed`); a bracket assembled from unquoted fills is a pattern;
+// the fully quoted word is the literal name (control).
+expect('FB: X=o; cat "$X"penai_api_[j-l]ey (a quoted fill beside a bracket keeps the rescan)', sbash('X=o; cat "$X"penai_api_[j-l]ey', other), 'block', S);
+expect("FB: X='openai_api_[j'; Z='l]ey'; cat $X-$Z (an assembled bracket)", sbash("X='openai_api_[j'; Z='l]ey'; cat $X-$Z", other), 'block', S);
+expect("FB: cat 'openai_api_[j-l]ey' (fully quoted: the literal name, control)", sbash("cat 'openai_api_[j-l]ey'", other), 'allow');
 expect('K25: d=~/.s?h; cat $d/*', bash('d=~/.s?h; cat $d/*'), 'block', K);
 expect('K25: d=~/.a?s/cred*; cat $d', bash('d=~/.a?s/cred*; cat $d'), 'block', K);
 expect('K25: p=openai_api_ke?; cat < $p (an input redirect)', sbash('p=openai_api_ke?; cat < $p', other), 'block', S);

@@ -2771,11 +2771,17 @@ class Extractor {
       // (any unquoted expansion in it: fail closed).
       if (bareAt === undefined) { const wit = x.frags ? witnessed(x) : null; bareAt = wit ? (k) => wit.kinds[k] === 0 : () => !!x.expBare || (x.quoted === 'none' && !x.expDouble); }
       const bare = vals !== null && bareAt(m.index);
+      // QUOTED FILL INTO A PATTERN WORD (close review round 6, 2026-11-27): a quoted reference's value is matched literally
+      // by bash, however it reads alone — `X=-; rm item[a"${X}"z]` is the set {a,-,z}, not the range a..z — so a quoted fill
+      // into a word holding an unquoted pattern character makes the word unknown with no `glob` reading (`qg`). It is also
+      // `gm`, so the word stays in `globsMixed`: the key-read guard keeps rescanning it as a pattern (K31), as it did
+      // while the word sat in `globs` (`d=o; cat "$d"penai_api_ke?`, its K39 cell).
+      const qf = vals !== null && !bareAt(m.index) && !!x.globUnknown;
       for (const a of alts) {
         // UNFILLED HEAD PATTERN (`globsHead`): where each reference left as written sits in the alternative's text
         // (`uk`: a chain of { prev, at: [start, end, 1 when its `$` is unquoted] }, shared by the alternatives it came from,
         // so a word of n such references costs n, not n^2), so a consumer can keep it a reference beside the filled rest.
-        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, globbed: a.globbed, qg: a.qg, gm: a.gm, read: a.read,
+        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, globbed: a.globbed, qg: a.qg, gm: a.gm, read: a.read, fb: a.fb,
           uk: { prev: a.uk || null, at: [a.t.length + lit.length, a.t.length + lit.length + ref.length, bareAt(m.index) ? 1 : 0] } });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
         // A value with pattern characters in a word that also holds quoting (`"item"$X`, `"$d"/*`): which of them bash
@@ -2784,11 +2790,11 @@ class Extractor {
         else for (const v of vals) {
           const pv = GLOB_PATTERN_RE.test(v);
           next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && pv),
-            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || (bare && (pv || gv)), read: a.read, uk: a.uk });
+            qg: a.qg || qf || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || qf || (bare && (pv || gv)), read: a.read, uk: a.uk, fb: true });
         }
       }
       // (A′): the readings follow every alternative the (b′) reading gives, so a cap cuts a reading first.
-      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg, gm: a.gm, read: true, uk: a.uk });
+      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg || qf, gm: a.gm || qf, read: true, uk: a.uk, fb: true });
       // A reading (A′) never counts toward the cap: past it a reading is dropped, and the word is capped (unknown) only
       // when the alternatives it had without its readings pass it (close review round 1, 2026-11-25).
       if (next.reduce((k, n) => k + (n.read ? 0 : 1), 0) > MAX_VARIANTS) capped = true;
@@ -2806,7 +2812,11 @@ class Extractor {
       const rest = a.unknown || sub || capped || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       const other = rest || mixed;
       // `glob`: unknown only because bash may glob the filled text (PATHNAME EXPANSION): `parts` is that pattern.
-      const pat = !!x.globUnknown || !!a.globbed;
+      // ASSEMBLED PATTERN (2026-11-27): a pattern no single filled value completes (`X='item[a'; Z='z]'; rm $X-$Z`) is
+      // still a pattern to bash, so each field of a wholly unquoted word a reference filled is tested after splitting
+      // (`fb`). A word that also holds quoting beside an unquoted fill is already unknown (`mixed`); an escaped pattern
+      // character reaches `mix` through K16's `globQuoted`, so it reads unknown, never as a wrong pattern.
+      const pat = !!x.globUnknown || !!a.globbed || (x.quoted === 'none' && !!a.fb && parts.some((p) => GLOB_PATTERN_RE.test(p)));
       const mix = !!a.qg || (pat && !!x.globQuoted);
       const glob = !other && pat && !mix;
       // `globMixed`: not `glob`, unknown only by its quoting, and bash globs it (an unquoted reference filled a pattern):
@@ -5477,6 +5487,13 @@ function heredocText(h) {
 // as written); a head pattern matching more than MAX_VARIANTS names is an unknown head, which the git guard judges by
 // its head-unknown arm; a builtin's name operand that is a pattern (`read F*`) is scanned for writes as written, so a
 // file named FOO in the directory, which makes it write FOO, is not seen.
+// QUOTED FILL INTO A PATTERN WORD and ASSEMBLED PATTERN (close review round 6, 2026-11-27; `expandWord`): a quoted
+// reference filled into a word holding an unquoted pattern character is unknown with no `glob` reading, listed in
+// `globsMixed`; a pattern no single unquoted value completes is a pattern. The scope (assembled patterns included,
+// the escaped-bracket reading kept unknown) and the tests were decided by a released pre-steer pass, recorded at:
+/*
+presteer-evidence: reports/2026-11-27-presteer-filled-pattern-repair-evidence/presteer-release-1.json
+*/
 const GLOB_PATTERN_RE = /[*?]|\[[^]*\]/;
 const globActive = (x) => !!x && !!x.globBare && GLOB_PATTERN_RE.test(x.text);
 // A word whose value an expansion step makes unknown here: a brace word bash may expand (BRACE EXPANSION) or a

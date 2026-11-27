@@ -545,6 +545,24 @@ hook "$TP" "$WT" "$LED" "rm -f '$GB/item[a-z]'"
 expect_allow "GW39 the fully quoted word is the literal name, which names nothing there"
 hook "$TP" "$WT" "$LED" "rm -f $GB/item[a-z]"
 expect_deny "GW40 the unquoted range still matches outside the worktree" "$GB/itemb"
+# GW41-GW45: a quoted fill into a pattern word, and a bracket assembled from unquoted fills (close-review round 6,
+# 2026-11-27). Bash matches a quoted value literally: `X=-; rm item[a"${X}"z]` is the set {a,-,z}, so beside only
+# `item-` bash removes item- while the range a..z matches nothing. Ground truth and the pre-fix silent allow:
+# reports/2026-11-24-close-review-2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled-evidence/
+# item-dash-probe.txt. Control: all five fail on 9b438135's extractor; GW45 was allowed there, which bash agrees with
+# (a literal name), and is refused now: the escaped-bracket reading ruled conservative (unknown) on 2026-11-27.
+GD="$R/gw-dash"; mkdir -p "$GD" && : > "$GD/item-" || perr "mkdir gw-dash"
+hook "$TP" "$WT" "$LED" "X=-; rm -f $GD/item[a\"\${X}\"z]"
+expect_deny "GW41 a hyphen filled from a quoted reference inside a bracket, beside only item-: unknown" "filled in at run time"
+hook "$TP" "$WT" "$LED" "X=-; rm -f $GD/item[a\"\$X\"z]"
+expect_deny "GW42 the same with \"\$X\": unknown" "filled in at run time"
+hook "$TP" "$WT" "$LED" "X=-; rm -f $GB/item[a\"\${X}\"z]"
+expect_deny "GW43 round 6's fixture beside itemm: unknown, never naming itemm" "filled in at run time" -- "$GB/itemm"
+GA="$R/gw-asm"; mkdir -p "$GA" && : > "$GA/itemb" || perr "mkdir gw-asm"
+hook "$TP" "$WT" "$LED" "X='$GA/item[a'; Y=-; Z='z]'; rm -f \$X\$Y\$Z"
+expect_deny "GW44 a bracket assembled from unquoted fills is a pattern matched outside the worktree" "$GA/itemb"
+hook "$TP" "$WT" "$LED" "X=x; rm -f $GA/item\\[\$X]"
+expect_deny "GW45 an escaped bracket beside a fill: unknown, never a pattern" "filled in at run time" -- "$GA/itemb"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link
