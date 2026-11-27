@@ -20,7 +20,8 @@
 # SKILL.md alone, so a skill whose SKILL.md is a pointer delivered the pointer and logged
 # `injected`: z-gsdui, measured 2026-11-05. No other configured skill carried a rules/ folder.
 #
-# Outcomes (one JSONL line each in $DHX_STATE/agent-skills-inject.jsonl):
+# Outcomes (one JSONL line each in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/dhx-state/agent-skills-inject.jsonl,
+# i.e. per CCS lane — a manual run writes to the invoking lane's live log):
 #   injected         every body and rule injected
 #   partial          some delivered; what did not load is named to the subagent
 #   none             the project configures nothing for this type — silent
