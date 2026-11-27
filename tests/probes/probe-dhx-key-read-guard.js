@@ -562,6 +562,20 @@ expect('K31: p=openai_api_ke?; cat ./""$p (an empty quoted pair)', sbash('p=open
 expect('K31: p=openai_api_ke?; cat "./$p" (wholly quoted: bash opens the literal name)', sbash('p=openai_api_ke?; cat "./$p"', other), 'allow');
 expect('K31: p=README?; cat "./"$p (a pattern selecting no protected name)', sbash('p=README?; cat "./"$p', other), 'allow');
 expect('K31: p=openai_api_ke?; q=x; cat "$p"$q (the pattern is in the quoted reference)', sbash('p=openai_api_ke?; q=x; cat "$p"$q', other), 'allow');
+// A filled pattern beside a reference left as written (K36, prompt 2026-11-26-key-read-guard-reads-a-filled-pattern-
+// beside-an-unfilled-pwd-as-literal). The extractor lists the word in `globsHead`; the rebuild keeps the reference a
+// reference and the rest a pattern. Every BLOCK cell exits 0 on f13e5bfc's build (HEAD's before K36).
+expect('K36: p=openai_api_ke?; cat $PWD/$p standing in the secret dir', sbash('p=openai_api_ke?; cat $PWD/$p', secDir), 'block', S);
+expect('K36: p=openai_api_ke?; cat $PWD/$p from repo/other', sbash('p=openai_api_ke?; cat $PWD/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat "$PWD/"$p', sbash('p=openai_api_ke?; cat "$PWD/"$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat $HOME/$p', sbash('p=openai_api_ke?; cat $HOME/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat $OLDPWD/$p', sbash('p=openai_api_ke?; cat $OLDPWD/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat $UNK/$p (an unassigned reference)', sbash('p=openai_api_ke?; cat $UNK/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat ${PWD}/$p', sbash('p=openai_api_ke?; cat ${PWD}/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat "$PWD"/$p (a quoted reference before the bare one)', sbash('p=openai_api_ke?; cat "$PWD"/$p', other), 'block', S);
+expect('K36: p=openai_api_ke?; cat "$PWD/$p" (wholly quoted: bash opens the literal name)', sbash('p=openai_api_ke?; cat "$PWD/$p"', other), 'allow');
+expect('K36: p=README?; cat $PWD/$p (a pattern selecting no protected name)', sbash('p=README?; cat $PWD/$p', other), 'allow');
+expect('K36: p=README?; cat "$PWD/"$p', sbash('p=README?; cat "$PWD/"$p', other), 'allow');
 // An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
 // read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
 // reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
@@ -1327,13 +1341,17 @@ expectMutant('negative control: without the user lookup, cd ~<user>/… && cat *
 expectMutant('negative control: dropping a substitution-only wrapper value, env -C "$(echo <secret dir>)" cat * passes', mutant('no-wrap-subs', [NO_WRAP_SUBS]), sbash('env -C "$(echo docker/secrets)" cat *'), 'allow');
 
 // K25 negative controls: each half of the pattern rebuild decides its cell.
-const NO_PATTERN_REBUILD = ['(pat.has(i) ? shQuotePattern(w) : shQuote(w))', 'shQuote(w)'];
+// (K36 re-anchored: the rebuild's ternary now also reads `globsHead`; a `globs` word still falls to shQuote.)
+const NO_PATTERN_REBUILD = ['(pat.has(i) ? shQuotePattern(w)\n', '(false ? shQuotePattern(w)\n'];
 const NO_PATTERN_REDIRECT = ['    for (const v of r.vals) if (namesKeyOperand(v, true)) return', '    for (const v of r.vals) if (namesKeyOperand(v)) return'];
 expectMutant('negative control: without the pattern rebuild, p=openai_api_ke?; cat $p passes', mutant('no-pattern-rebuild', [NO_PATTERN_REBUILD]), sbash('p=openai_api_ke?; cat $p', other), 'allow');
 expectMutant('negative control: without the pattern redirect, p=openai_api_ke?; cat < $p passes', mutant('no-pattern-redirect', [NO_PATTERN_REDIRECT]), sbash('p=openai_api_ke?; cat < $p', other), 'allow');
 // K31 negative control: without `globsMixed` in the rebuild, the mixed-quoting word is the literal K25 left it.
 const NO_MIXED_REBUILD = ['new Set((c.globs || []).concat(c.globsMixed || []))', 'new Set(c.globs || [])'];
 expectMutant('negative control: without globsMixed, p=openai_api_ke?; cat "./"$p passes', mutant('no-mixed-rebuild', [NO_MIXED_REBUILD]), sbash('p=openai_api_ke?; cat "./"$p', other), 'allow');
+// K36 negative control: without `globsHead` in the rebuild, the word beside `$PWD` is the literal K31 left it.
+const NO_HEAD_REBUILD = ['    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));\n', '    const head = new Map();\n'];
+expectMutant('negative control: without globsHead, p=openai_api_ke?; cat $PWD/$p passes', mutant('no-head-rebuild', [NO_HEAD_REBUILD]), sbash('p=openai_api_ke?; cat $PWD/$p', other), 'allow');
 
 // K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
 const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];

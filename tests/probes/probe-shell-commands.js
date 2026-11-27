@@ -2630,6 +2630,17 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
       && gmx("X='*'; Y=a; rm \"$X\"$Y") === '[[],[]]' && gmx("X='*'; rm item$X") === '[[1],[]]' && gmx("X=a; rm \"item\"$X") === '[[],[]]'
       && gmx('for f in */x.md; do sed -i "s/$f [^|]*/y/" t.md; done', 'sed') === '[[],[]]' && mq("X='*'; rm \"item\"$X") === '0@1',
     JSON.stringify(["X='*'; rm \"item\"$X", "X='*'; rm ./\"\"$X", "X='*'; rm \"item$X\"", "X='*'; Y=a; rm \"$X\"$Y", "X='*'; rm item$X", 'X=a; rm "item"$X'].map((s) => gmx(s))));
+  // UNFILLED HEAD PATTERN (2026-11-27, the key-read guard's K36): a pattern word unknown only by references left as
+  // written is listed in `globsHead` with each reference's place and whether its `$` is unquoted; a wholly quoted word,
+  // a non-pattern value, a substitution beside it and a value holding whitespace are not; `--scoped` is unchanged.
+  const ghx = (s) => { const c = sc.extractCommands(s, FO).commands.find((x) => x.words[0] === 'rm'); return c ? JSON.stringify([c.words[1], c.globsHead || []]) : 'none'; };
+  const ghCases = ["X='*'; rm $PWD/$X", "X='*'; rm \"$PWD/\"$X", "X='*'; rm $X/${U}", "X='*'; rm \"$PWD/$X\"", 'X=a; rm $PWD/$X', "X='*'; rm $(pwd)/$X", "X='a *'; rm $PWD/$X"];
+  ok('PG27 FIX globsHead lists $PWD/$X and "$PWD/"$X holding a pattern (with the reference place and bareness); never "$PWD/$X", a plain value, a substitution or a split value',
+    ghx(ghCases[0]) === '["$PWD/*",[{"i":1,"refs":[[0,4,1]]}]]' && ghx(ghCases[1]) === '["$PWD/*",[{"i":1,"refs":[[0,4,0]]}]]'
+      && ghx(ghCases[2]) === '["*/${U}",[{"i":1,"refs":[[2,6,1]]}]]' && ghx(ghCases[3]) === '["$PWD/*",[]]' && ghx(ghCases[4]) === '["$PWD/a",[]]'
+      && !ghx(ghCases[5]).includes('"refs"') && !ghx(ghCases[6]).includes('"refs"')
+      && mq("X='*'; rm $PWD/$X") === '0@1',
+    JSON.stringify(ghCases.map(ghx)));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

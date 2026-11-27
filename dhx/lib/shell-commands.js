@@ -2752,7 +2752,11 @@ class Extractor {
       if (bareAt === undefined) { const wit = x.frags ? witnessed(x) : null; bareAt = wit ? (k) => wit.kinds[k] === 0 : () => !!x.expBare || (x.quoted === 'none' && !x.expDouble); }
       const bare = vals !== null && bareAt(m.index);
       for (const a of alts) {
-        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, read: a.read });
+        // UNFILLED HEAD PATTERN (`globsHead`): where each reference left as written sits in the alternative's text
+        // (`uk`: a chain of { prev, at: [start, end, 1 when its `$` is unquoted] }, shared by the alternatives it came from,
+        // so a word of n such references costs n, not n^2), so a consumer can keep it a reference beside the filled rest.
+        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, globbed: a.globbed, qg: a.qg, gm: a.gm, read: a.read,
+          uk: { prev: a.uk || null, at: [a.t.length + lit.length, a.t.length + lit.length + ref.length, bareAt(m.index) ? 1 : 0] } });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
         // A value with pattern characters in a word that also holds quoting (`"item"$X`, `"$d"/*`): which of them bash
         // matches literally is not knowable here (`qg`: unknown, no `glob` reading). `gm`: an unquoted reference
@@ -2760,11 +2764,11 @@ class Extractor {
         else for (const v of vals) {
           const pv = GLOB_PATTERN_RE.test(v);
           next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && pv),
-            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || (bare && (pv || gv)), read: a.read });
+            qg: a.qg || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || (bare && (pv || gv)), read: a.read, uk: a.uk });
         }
       }
       // (A′): the readings follow every alternative the (b′) reading gives, so a cap cuts a reading first.
-      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg, gm: a.gm, read: true });
+      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg, gm: a.gm, read: true, uk: a.uk });
       // A reading (A′) never counts toward the cap: past it a reading is dropped, and the word is capped (unknown) only
       // when the alternatives it had without its readings pass it (close review round 1, 2026-11-25).
       if (next.reduce((k, n) => k + (n.read ? 0 : 1), 0) > MAX_VARIANTS) capped = true;
@@ -2788,6 +2792,19 @@ class Extractor {
       const globMixed = !rest && !glob && !!a.gm;
       const o = a.read ? { parts, unknown: other || pat || mix, changed: true, glob, read: true } : { parts, unknown: other || pat || mix, changed, glob };
       if (globMixed) o.globMixed = true;
+      // `globHead`: unknown only by references left as written (`$PWD`, `$UNK`; no substitution, no cap, no other
+      // expansion outside them), one word, and bash globs it (a pattern written bare or filled by an unquoted
+      // reference): `parts[0]` is the filled text and `globHead` where each such reference sits in it (UNFILLED HEAD
+      // PATTERN).
+      if (a.uk && !sub && !capped && !glob && !globMixed && parts.length === 1 && parts[0] === text && ((pat && !mix) || !!a.gm)) {
+        const uk = [];
+        for (let l = a.uk; l; l = l.prev) uk.push(l.at);
+        uk.reverse();
+        let outside = '';
+        let k = homeRef.length;
+        for (const [s, e] of uk) { outside += text.slice(k, s); k = e; }
+        if (!LEFT_EXPANSION_RE.test(outside + text.slice(k))) o.globHead = uk;
+      }
       return o;
     });
   }
@@ -2833,6 +2850,7 @@ class Extractor {
               hints: hint && a.unknown && a.parts.length === 1 ? [{ i: at, ...hint }] : NONE,
               gl: a.glob ? idx : NONE,
               gm: a.globMixed ? idx : NONE,
+              gh: a.globHead ? [{ i: at, refs: a.globHead }] : NONE,
             },
             len: at + a.parts.length, at: f.at === undefined && a.unknown ? at : f.at, start: at, rd: !!f.rd || !!a.read,
           });
@@ -2853,7 +2871,7 @@ class Extractor {
     forms = forms.map((f) => {
       const links = [];
       for (let l = f.link; l; l = l.prev) links.push(l);
-      const words = [], subst = [], unk = [], rp = [], hints = [], gl = [], gm = [];
+      const words = [], subst = [], unk = [], rp = [], hints = [], gl = [], gm = [], gh = [];
       for (let k = links.length - 1; k >= 0; k--) {
         const l = links[k];
         for (const x of l.parts) words.push(x);
@@ -2863,8 +2881,9 @@ class Extractor {
         for (const x of l.hints) hints.push(x);
         for (const x of l.gl || NONE) gl.push(x);
         for (const x of l.gm || NONE) gm.push(x);
+        for (const x of l.gh || NONE) gh.push(x);
       }
-      return { words, at: f.at, subst, unk, rp, hints, gl, gm };
+      return { words, at: f.at, subst, unk, rp, hints, gl, gm, gh };
     });
     // A word reading a name an unmodelled write may reach: one more form, after every literal one
     // (so the cap never cuts a literal form), with each such word left as written and unknown. Not
@@ -2890,7 +2909,7 @@ class Extractor {
       forms.push(f);
       changed = true;
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [], hints: f.hints || [], gl: f.gl || [], gm: f.gm || [] }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [], hints: f.hints || [], gl: f.gl || [], gm: f.gm || [], gh: f.gh || [] }));
   }
 
   // judgeHead, top level and bodies alike: a head that is `$NAME` / `${NAME}`, optionally with a
@@ -4781,6 +4800,12 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
         // reading every one as bare over-approximates only where the quoted part holds one.
         const globsMixed = f.gm.filter((i) => unknown.includes(i) && !f.subst.includes(i) && !globs.includes(i));
         if (globsMixed.length) entry.globsMixed = globsMixed;
+        // UNFILLED HEAD PATTERN: the unknown words bash globs that are unknown only by references left as written
+        // (`$PWD/$p` with `p` holding `?`): `globsHead`, `[{ i, refs: [[start, end, bare]] }]`, each reference's place in
+        // the word's filled text and 1 when its `$` is unquoted; never in `globs` / `globsMixed`, never in the `--scoped` /
+        // `--json` streams. Which pattern characters are quoted is not kept, as for `globsMixed`.
+        const globsHead = f.gh.filter((g) => unknown.includes(g.i) && !f.subst.includes(g.i) && !globs.includes(g.i) && !globsMixed.includes(g.i));
+        if (globsHead.length) entry.globsHead = globsHead;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -5407,7 +5432,10 @@ function heredocText(h) {
 //     unquoted reference fills with a pattern beside quoted text (`"./"$p`: which of its pattern characters bash
 //     matches literally is not kept) is listed apart, in `globsMixed` (2026-11-26, the key-read guard's K31; at
 //     expandWord), read from the word's K12 witness where it agrees, else from its flags; it stays out of `globs`
-//     and out of the `--scoped` / `--json` streams. Residual: a copy of such a loop variable (`X=$f`) is not marked.
+//     and out of the `--scoped` / `--json` streams. A pattern word unknown only by references left as written
+//     (`$PWD/$p`, `"$PWD/"$p`) is listed apart again, in `globsHead` (2026-11-27, the key-read guard's K36; at
+//     expandWord), with each such reference's place in the filled text and whether its `$` is unquoted, so a consumer
+//     can keep it a reference; same streams rule. Residual: a copy of such a loop variable (`X=$f`) is not marked.
 //   - a command NAME holding one is also read as each name in GLOB_NAMES its last component matches (globHead):
 //     the commands the extractor unwraps and the ones a consumer judges, each walked as a reading of its own (via
 //     `glob`), the head as written kept beside them and known: whatever else it matches is a program no consumer

@@ -275,6 +275,19 @@
 // value holding whitespace stays one word (bash splits it); a single-quote-first word (`cat './'$p`) the extractor
 // does not fill.
 //
+// A FILLED PATTERN BESIDE A REFERENCE LEFT AS WRITTEN (dhx, 2026-11-27 — hooks docs/decisions.md row of that date;
+// vendor transform K36). K25 and K31 rebuild as a pattern only a word whose references the extractor all fills, so a
+// filled pattern beside one it leaves as written (`$PWD`, `$HOME`, `$OLDPWD`, an unassigned `$UNK`) was rebuilt
+// single-quoted: `p=openai_api_ke?; cat $PWD/$p` and `cat "$PWD/"$p` read the file with exit 0, standing in the
+// secret dir too, while `cat "$PWD/"openai_api_ke?` was refused. The extractor now lists such a word in `globsHead`,
+// with where each reference left as written sits in it, and the rebuild keeps each one a reference (bare where its
+// `$` was unquoted, double-quoted where it was quoted) beside the filled rest with every pattern character bare: the
+// word is judged as the same text written out, the reference an unknown head as the scan reads a written one. A
+// wholly quoted word (`cat "$PWD/$p"`) is not listed and stays the literal name bash opens. Not read (stated): as for
+// K31, which pattern characters a quoted part holds (one there selecting a protected name is a false deny) and a value
+// holding whitespace (one word); a substitution beside the pattern (`cat $(pwd)/$p`) is not a reference and is not
+// listed.
+//
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
 // naming a parent of a secret dir, a later relative word was judged from the payload cwd only:
@@ -4327,6 +4340,21 @@ function shQuotePattern(s) {
   }
   return run !== '' ? out + shQuote(run) : out;
 }
+// A `globsHead` word rebuilt for the rescan (K36): each reference left as written kept a reference, bare where its
+// `$` was unquoted (a `$NAME` braced, so the text after it cannot extend the name) and double-quoted where it was
+// quoted; every other run rebuilt as K25 rebuilds a pattern word.
+function shQuoteHeadPattern(s, refs) {
+  let out = '';
+  let k = 0;
+  for (const [a, e, bare] of refs) {
+    if (a < k || e > s.length) return shQuote(s);
+    out += shQuotePattern(s.slice(k, a));
+    const ref = s.slice(a, e);
+    out += bare ? (/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(ref) ? '${' + ref.slice(1) + '}' : ref) : '"' + ref + '"';
+    k = e;
+  }
+  return out + shQuotePattern(s.slice(k));
+}
 // FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
 function filledValueRead(command) {
   if (!command.includes('$')) return null;
@@ -4340,7 +4368,10 @@ function filledValueRead(command) {
     if (!Array.isArray(c.src) || !Array.isArray(c.words) || !c.words.length) continue;
     // K31: a mixed-quoting word bash globs (`globsMixed`) is rebuilt as a pattern too.
     const pat = new Set((c.globs || []).concat(c.globsMixed || []));
-    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w) : shQuote(w))).join(' '));
+    // K36: a pattern word unknown only by references left as written (`globsHead`) keeps them references.
+    const head = new Map((c.globsHead || []).map((g) => [g.i, g.refs]));
+    const hit = scanBashCommand(c.words.map((w, i) => (pat.has(i) ? shQuotePattern(w)
+      : head.has(i) ? shQuoteHeadPattern(w, head.get(i)) : shQuote(w))).join(' '));
     if (hit === null) continue;
     // The deny text is chosen from these two (emitBlock); the as-written rescan may reset them.
     const code = hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code;
