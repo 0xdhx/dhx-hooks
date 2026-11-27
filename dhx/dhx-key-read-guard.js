@@ -320,6 +320,22 @@
 // (`jq .`, `cut -d .`) is refused there too: a false deny, only inside a secret dir. The parent residual stands
 // (`grep -r x .` from the dir holding the secret dir, `rg THROW` from the repo), as does K28's head with no tail.
 //
+// CD FORMS THE GATE AND THE ANALYZER MISSED (dhx, 2026-11-27 — hooks docs/decisions.md row of that date; vendor
+// transform K34). `cd 2>/dev/null .. && cat */*/*`, `sudo -D .. >/dev/null cat */*/*`, `/usr/bin/env -C .. cat */*/*`,
+// `builtin cd .. && cat */*/*`, `cd${IFS}.. && cat */*/*`, `HOME=.. ; cd && cat */*/*` and `cd ../doc?er && cat */*`
+// from a subdirectory of the repo read every secret with exit 0. At the gate a redirection (an fd or `{name}`, its
+// operator and target word) is skipped where the word reader used to end the word and read the fd number as the
+// target; a cd / pushd / env / sudo keyword is matched after a path; the text is also read with each `$IFS` reference as
+// a blank (as well as written: a quoted one is part of its word); and in a
+// text assigning HOME (`HOME=`, `HOME+=`, `${HOME:=…}`) a cd with no target or to a `~` head is also an unknown head.
+// In the analyzer `builtin` is a wrapper; an unquoted `$IFS` reference splits its word where it stands; a cd with no
+// target or to a `~` head also steps to each value a `HOME=` word in the call assigns (taken together and
+// order-blind, as K26 takes assignments; a value nothing shows is K28's unknown head); and a pattern target also
+// stays in the set as an unknown head holding the pattern path, so a later read or relative cd is read from wherever
+// it can stand. Not read (stated): HOME set any other way (`read HOME`, `printf -v HOME`, `HOME+=`, a loop variable);
+// an IFS reference with an operator or held in another variable (`cd${IFS:0:1}..`, `a=$IFS; cd$a..`); a `{name}`
+// redirection on a cd, which the gate skips and the analyzer still reads as the target (`cd {fd}>/dev/null ..`).
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -448,6 +464,8 @@ const WRAPPERS = new Map([
   ['nice', { short: 'n', long: ['--adjustment'] }],
   ['nohup', {}],
   ['command', {}],
+  // dhx K34: bash's `builtin` runs the builtin it names (`builtin cd ..` steps the directory set as `cd ..` does).
+  ['builtin', {}],
   ['time', { short: 'fo', long: ['--format', '--output'] }],
   ['timeout', { short: 'sk', long: ['--signal', '--kill-after'], operands: 1 }],
   ['stdbuf', { short: 'ioe', long: ['--input', '--output', '--error'] }],
@@ -1156,9 +1174,79 @@ function patternNamesProtected(tok) {
   return false;
 }
 
+// CD FORMS (K34). An unquoted `$IFS` / `${IFS}` reference splits its word where it stands (`cd${IFS}..` runs `cd ..`):
+// the segment's words are split there before the command is resolved. Whatever IFS holds, its expansion is made of IFS
+// characters, so a reference splits (an empty IFS joins: a false deny only). A word whose only expansions are quoted
+// (`expBare` false) is never split.
+const IFS_REF_RE = /\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/;
+function ifsSplits(w) { return w.expBare === true && IFS_REF_RE.test(w.text); }
+function ifsSplitWords(words) {
+  const out = [];
+  for (const w of words) {
+    if (!ifsSplits(w)) { out.push(w); continue; }
+    const subs = Array.isArray(w.subs) ? w.subs : [];
+    const subPos = Array.isArray(w.subPos) ? w.subPos : [];
+    // Each substitution goes with the piece its splice position falls in (positions ascend: one pass over them).
+    let k = 0;
+    const piece = (a, b) => {
+      const idx = [];
+      while (k < subPos.length && (!subPos[k] || subPos[k].at < a)) k++;
+      while (k < subPos.length && subPos[k] && subPos[k].at <= b) idx.push(k++);
+      if (b <= a && idx.length === 0) return;
+      out.push({ ...w, text: w.text.slice(a, b), subs: idx.map((i) => subs[i]), subPos: idx.map((i) => ({ ...subPos[i], at: subPos[i].at - a })) });
+    };
+    const re = new RegExp(IFS_REF_RE.source, 'g');
+    let from = 0;
+    let m;
+    while ((m = re.exec(w.text)) !== null) { piece(from, m.index); from = m.index + m[0].length; }
+    piece(from, w.text.length);
+  }
+  return out;
+}
+// A HOME ASSIGNMENT (K34). A cd with no target, or to a `~` head, goes where HOME names, so every `HOME=` word in a
+// text this call scans (an assignment, `export HOME=…`, `env HOME=…`) is kept as a value word, order-blind and taken
+// together as K26's assignments are, and such a step also steps to each one (a value nothing shows: K28's unknown head).
+let _homeFor = null;
+let _homes = [];
+function noteHomeAssignments(tokens) {
+  if (_homeFor !== bashCommandText) { _homes = []; _homeFor = bashCommandText; }
+  for (const t of tokens) {
+    if (t.kind !== 'word' || typeof t.text !== 'string' || !t.text.startsWith('HOME=') || t.text === 'HOME=') continue;
+    if (_homes.length >= MAX_CD_DIRS) break;
+    const v = t.text.slice(5);
+    if (_homes.some((h) => h.text === v)) continue;
+    const subs = Array.isArray(t.subs) ? t.subs : [];
+    const subPos = Array.isArray(t.subPos) ? t.subPos.map((p) => ({ ...p, at: p.at - 5 })) : [];
+    _homes.push({ text: v, subs, subPos });
+  }
+}
+// The steps are a function of the set, the step's rest, the reading and the assignments read so far, so each result is
+// memoised on those: without it 20,000 bare `cd`s under 32 `HOME=$x/…` values took 29 s, past the hook's 5 s timeout
+// (where its onFailure: block refuses the call). A hit sets the set to the memoised result (a wrapper's step may have
+// put an earlier set back since).
+let _homeMemo = { text: null, m: new Map() };
+// A value's own `~` / `$HOME` is the home directory bash had before the assignment, so a step under a value never takes
+// the HOME steps again (`HOME=$HOME` recursed into a stack overflow, a command-too-complex refusal, on 20 corpus calls).
+let _homeStepping = false;
+function homeSteps(w, reading) {
+  if (_homeStepping || _homeFor !== bashCommandText || !_homes.length) return;
+  if (w !== null && w.text !== '~' && !w.text.startsWith('~/')) return;
+  const rest = w === null ? '' : w.text.slice(1);
+  const glob = w !== null && w.globBare === true;
+  if (_homeMemo.text !== bashCommandText) _homeMemo = { text: bashCommandText, m: new Map() };
+  const key = JSON.stringify([_homes.length, _assignFor === bashCommandText ? _assigns.size : -1, String(reading), rest, glob, dirsAll()]);
+  const hit = _homeMemo.m.get(key);
+  if (hit !== undefined) { cdDirs = hit; return; }
+  _homeStepping = true;
+  try {
+    for (const h of _homes) stepDirTo({ text: h.text + rest, subs: h.subs, subPos: h.subPos, globBare: glob }, reading, undefined, true);
+  } finally { _homeStepping = false; }
+  if (_homeMemo.m.size < 4096) _homeMemo.m.set(key, dirsAll());
+}
 // A `cd` / `pushd` step: its target, resolved against every directory in the set, joins it. A pattern target
-// adds the secret dirs and .ssh / .aws it selects; a target holding an expansion adds each value K24 shows it
-// holds; `-` and a pushd `+N` / `-N` add nothing (the set keeps what it holds).
+// adds the secret dirs and .ssh / .aws it selects (and, since K34, stays as an unknown head holding its pattern
+// path); a target holding an expansion adds each value K24 shows it holds; `-` and a pushd `+N` / `-N` add
+// nothing (the set keeps what it holds).
 function stepDirs(operands, reading) {
   let w = null;
   for (const o of operands) {
@@ -1170,8 +1258,10 @@ function stepDirs(operands, reading) {
 }
 // One step to word `w` (null: the home directory), as a cd to it takes. A target holding an expansion steps to
 // each value heldDirTargets shows it holds (K24; `held`: a value, never expanded again).
-function stepDirTo(w, reading, held) {
+function stepDirTo(w, reading, held, noHome) {
   if (w !== null && w.text === '-') return;
+  // K34: under a HOME assignment the call makes, a step with no target or to a `~` head also steps to each value.
+  if (noHome !== true) homeSteps(w, reading);
   if (w !== null && Array.isArray(w.unknownTail)) { addUnknownHead(w.unknownTail); return; }
   if (w !== null && (w.text.includes('$') || w.text.includes('`') || (w.subs && w.subs.length))) {
     if (held !== true) for (const v of heldDirTargets(w, reading)) stepDirTo(v, reading, true);
@@ -1189,6 +1279,9 @@ function stepDirTo(w, reading, held) {
         const cs = r.split('/');
         if ((expandBraces(abs) || [abs]).some((a) => { const ps = a.split('/'); return ps.length === cs.length && componentsMatch(ps, cs); })) next.add(r);
       }
+      // K34: a pattern target may name a directory above a secret dir (`cd ../doc?er && cat */*`), so it also stays
+      // in the set as an unknown head holding the pattern path (its literal parts pin where it can stand).
+      if (next.size < MAX_CD_DIRS) next.add(UNKNOWN_HEAD + joinTail(path.isAbsolute(t) ? [] : joinTail([], d.split('/'), false), t.split('/'), true).join('/'));
     } else next.add(abs);
   }
   // K28: from each unknown head, a relative target's combined tail joins the set as a head, and every secret dir,
@@ -1221,8 +1314,15 @@ function cdTargetWord(operands) {
 }
 // Every cd / pushd target the shared extractor fills in this call (a wrapper's directory option is read there
 // as a cd), taken together: the step cannot tell which filled command a written target is, so it takes them all.
+// K34: memoised per call text (it reads nothing else); the HOME steps ask it once per value per step.
+let _filledDirsFor = null;
+let _filledDirs = [];
 function filledDirTargets() {
   if (typeof bashCommandText !== 'string' || !bashCommandText.includes('$')) return [];
+  if (_filledDirsFor !== bashCommandText) { _filledDirs = filledDirTargetsOnce(); _filledDirsFor = bashCommandText; }
+  return _filledDirs;
+}
+function filledDirTargetsOnce() {
   const out = [];
   for (const c of filledExtraction(bashCommandText).commands) {
     if (!Array.isArray(c.src) || !Array.isArray(c.words) || (c.words[0] !== 'cd' && c.words[0] !== 'pushd')) continue;
@@ -1451,8 +1551,9 @@ function wrapperChdirs(words) {
 // tail it is tested at each place that tail can run along a secret dir's path (inside: always; above: with a pattern
 // character). Text-level, as the other halves: a keyword anywhere in the text is read (inside a quoted body too, so
 // the dequoted pass reads `bash -c 'cd .. && …'`), over-approximating which steps run.
-const GATE_CD_ANY_RE = /(?:^|[\s;&|(){}!`'"])(?:cd|pushd|env|sudo)(?=[\s;&|)]|$)/;
-const GATE_CD_RE = /(?:^|[\s;&|(){}!`'"])(cd|pushd|env|sudo)(?=[\s;&|)]|$)/g;
+// K34: the keyword is also matched after a path (`/usr/bin/env -C ..`), and before a redirection (`cd>/dev/null ..`).
+const GATE_CD_ANY_RE = /(?:^|[\s;&|(){}!`'"])(?:[^\s;&|(){}!`'"<>]*\/)?(?:cd|pushd|env|sudo)(?=[\s;&|)<>]|$)/;
+const GATE_CD_RE = /(?:^|[\s;&|(){}!`'"])(?:[^\s;&|(){}!`'"<>]*\/)?(cd|pushd|env|sudo)(?=[\s;&|)<>]|$)/g;
 const GATE_WORD_END_RE = /[\s;&|()<>]/;
 const GATE_UNKNOWN = '\0';
 // Past MAX_GATE_STEPS steps, MAX_GATE_WORDS words read, or characters read beyond four times the text's length plus
@@ -1535,6 +1636,28 @@ function gateWordAt(text, i) {
   }
   return { text: out, end: i };
 }
+// K34: a redirection's end (its fd or `{name}`, operator and target word), or -1 when none starts at text[i]: K32's word
+// reader ended a word at `<` / `>` and read `2` of `cd 2>/dev/null ..` as the target. A `<(` / `>(` is a word's end.
+const GATE_REDIRECT_RE = /[ \t]*(?:\d+|\{[A-Za-z_]\w*\})?(?:&>>?|<<<|<<-?|<>|[<>]&|>>|>\||<(?!\()|>(?!\())/y;
+function gateRedirectEnd(text, i) {
+  GATE_REDIRECT_RE.lastIndex = i;
+  if (!GATE_REDIRECT_RE.test(text)) return -1;
+  const end = GATE_REDIRECT_RE.lastIndex;
+  const w = gateWordAt(text, end);
+  return w.text === null ? end : w.end;
+}
+// K34: a HOME assignment in the text (`HOME=`, `HOME+=`, `${HOME:=…}`): a cd with no target or to a `~` head may then
+// stand where the value names, read as an unknown head.
+const GATE_HOME_RE = /(?:^|[^\w$])HOME[+:]?=/;
+const GATE_IFS_RE = /\$\{IFS\}|\$IFS(?![A-Za-z0-9_])/g;
+// The rest after the home directory of a word written with a bare `~` head (`~`, `~/x`), else undefined.
+function gateHomeRest(text, at, w) {
+  let k = at;
+  while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+  if (text[k] !== '~' || !(k + 1 >= text.length || /[\/\s;&|()<>]/.test(text[k + 1]))) return undefined;
+  const home = joinTail([], os.homedir().split('/'), false).map((x) => '/' + x).join('');
+  return w.startsWith(home) ? w.slice(home.length) : undefined;
+}
 // The directory steps the text's cd / pushd / wrapper directory options take, in text order: each target word as
 // gateWordAt gives it, null for the home directory (a cd with no target). null past the step or word bound.
 function gateCdSteps(text) {
@@ -1542,6 +1665,8 @@ function gateCdSteps(text) {
   let read = 0;
   let chars = 0;
   const charBound = 4 * text.length + MAX_GATE_CHARS;
+  // K34: a cd with no target, or to a `~` head, also stands where a HOME assignment in the text puts it.
+  const homeAssigned = GATE_HOME_RE.test(text);
   GATE_CD_RE.lastIndex = 0;
   let m;
   while ((m = GATE_CD_RE.exec(text)) !== null) {
@@ -1549,23 +1674,38 @@ function gateCdSteps(text) {
     const cd = m[1] === 'cd' || m[1] === 'pushd';
     const words = [];
     let j = m.index + m[0].length;
+    const rests = [];
+    let redirected = false;
     while (words.length < MAX_GATE_STEPS) {
       if (++read > MAX_GATE_WORDS) return null;
+      // K34: a redirection is skipped (operator and target), never read as a word or as the command's end.
+      const r = gateRedirectEnd(text, j);
+      if (r !== -1) { chars += r - j; if (chars > charBound) return null; j = r; redirected = true; continue; }
       const w = gateWordAt(text, j);
       chars += w.end - j;
       if (chars > charBound) return null;
       if (w.text === null) break;
       words.push(w.text);
+      rests.push(homeAssigned ? gateHomeRest(text, j, w.text) : undefined);
       j = w.end;
       if (cd && !(w.text === '--' || /^-[LPe@n]+$/.test(w.text) || /^[+-]\d+$/.test(w.text))) break;
     }
     if (cd) {
-      const t = cdTargetWord(words.map((text) => ({ text })));
+      const t = cdTargetWord(words.map((text, k) => ({ text, rest: rests[k] })));
       steps.push(t === null ? null : t.text);
+      // K34: under a HOME assignment, a cd with no target or to a `~` head may stand where the value names.
+      if (homeAssigned && (t === null || t.rest !== undefined)) steps.push(GATE_UNKNOWN + (t === null ? '' : t.rest));
+      // K34: K32's reader stopped at the redirection, a cd with no target (home): kept, so no call it admitted is lost.
+      if (redirected && t !== null) steps.push(null);
     } else {
       // As scanCommand: a wrapper's directory option is read only when a command follows it (resolveCommand).
-      const ws = [m[1], ...words].map((text) => ({ text, subs: [] }));
-      if (resolveCommand(ws)) for (const w of wrapperChdirs(ws)) steps.push(w.text);
+      const ws = [m[1], ...words].map((text, k) => ({ text, subs: [], rest: k === 0 ? undefined : rests[k - 1] }));
+      if (resolveCommand(ws)) {
+        for (const w of wrapperChdirs(ws)) {
+          steps.push(w.text);
+          if (homeAssigned && w.rest !== undefined) steps.push(GATE_UNKNOWN + w.rest);
+        }
+      }
     }
   }
   return steps;
@@ -1590,6 +1730,13 @@ function gateDirAdmits(e, glob) {
   return false;
 }
 function cdTargetGate(command, glob) {
+  // K34: an unquoted `$IFS` splits the word where it stands (`cd${IFS}..` runs `cd ..`): the text is also read with
+  // each reference as a blank. Also, never instead: a quoted one is part of its word (`IFS=/; cd "..${IFS}.."` is
+  // `cd ../..`, an unknown head as written; review round 1 F1, a refusal the blanked text alone lost).
+  if (command.includes('IFS')) {
+    const blanked = command.replace(GATE_IFS_RE, ' ');
+    if (blanked !== command && cdTargetGate(blanked, glob)) return true;
+  }
   if (!GATE_CD_ANY_RE.test(command)) return false;
   let steps;
   try { steps = gateCdSteps(command); } catch (e) {
@@ -3572,6 +3719,7 @@ function scanCommand(command, depth, reading) {
   // K29: the top-level command is Claude Code's shell's (bash or zsh: `[[` is a test there); a body may be sh's.
   const { tokens, nested, unreadable } = tokenizeCharged(command, reading, true, depth === 0);
   noteSubstitutionAssignments(tokens);
+  noteHomeAssignments(tokens);
 
   for (const sub of nested) {
     if (depth < MAX_NESTING_DEPTH) {
@@ -3635,6 +3783,8 @@ function scanCommand(command, depth, reading) {
       words.push(t);
     }
     if (!words.length) continue;
+    // K34: an unquoted `$IFS` reference splits its word (`cd${IFS}..` is `cd ..`).
+    if (words.some(ifsSplits)) words.splice(0, words.length, ...ifsSplitWords(words));
 
     const cmd = resolveCommand(words);
     if (!cmd) continue;

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SUITE_TIMEOUT: 120  (892 cells, each spawning the hook: ~41 s wall alone at load 8, 28 + 8 CPU-s; the 846-cell
+// SUITE_TIMEOUT: 120  (924 cells, each spawning the hook: ~39 s wall alone at load 5, 27 + 7 CPU-s; the 846-cell
 //   probe of 845ab1fa took ~35 s alone, over the 30 s default, and passed the tier only by its load extension)
 // SAFE_FOR_LIVE: yes  (spawns dhx/dhx-key-read-guard.js on synthetic PreToolUse payloads with
 //   DHX_KEY_GUARD_CONFIG pointed at a mkdtemp fixture; the hook reads only the fixture ssh
@@ -725,6 +725,40 @@ expect('K33: grep -r x - in the secret dir (a lone - is stdin)', sbash('grep -r 
 expect('K33: rg --files in the secret dir (lists names, reads none)', sbash('rg --files', secDir), 'allow');
 expect('K33: ls . in the secret dir (a listing reads nothing)', sbash('ls .', secDir), 'allow');
 expect('K33: cd "$(git rev-parse --show-toplevel)" && grep -r x . (a head with no tail: K28\'s residual)', sbash(`${TOPLEVEL} && grep -r x .`, other), 'allow');
+// Cd forms the gate and the analyzer missed (K34, prompt 2026-11-26-key-read-guard-misses-cd-forms-a-redirection-a-
+// wrapper-path-or-a-builtin-step; K32's review-out). cwd = repo/other unless named. Every BLOCK cell exits 0 on
+// b8de3280's build (K33's): the gate ended a word at a redirection and matched no wrapper after a path; the analyzer read
+// no `builtin`, no `$IFS` split, no HOME assignment and no pattern target above a secret dir. Real bash prints the secret
+// for every cd form here; the wrapper rows are K20's false-deny class (bash expands the pattern before env moves)
+// (reports/2026-11-27-key-read-guard-cd-forms-evidence/).
+expect('K34: cd 2>/dev/null .. && cat */*/* (the prompt\'s row: a redirection before the target)', sbash('cd 2>/dev/null .. && cat */*/*', other), 'block', S);
+expect('K34: cd 2>&1 .. && cat */*/* (an fd duplication)', sbash('cd 2>&1 .. && cat */*/*', other), 'block', S);
+expect('K34: cd >/dev/null .. && cat */*/* (no fd number)', sbash('cd >/dev/null .. && cat */*/*', other), 'block', S);
+expect('K34: sudo -D .. >/dev/null cat */*/* (the prompt\'s row: a redirection among a wrapper\'s words)', sbash('sudo -D .. >/dev/null cat */*/*', other), 'block', S);
+expect('K34: env -C ..>/dev/null cat */*/* (a redirection joined to the value)', sbash('env -C ..>/dev/null cat */*/*', other), 'block', S);
+expect('K34: /usr/bin/env -C .. cat */*/* (the prompt\'s row: a wrapper named by path)', sbash('/usr/bin/env -C .. cat */*/*', other), 'block', S);
+expect('K34: /usr/bin/sudo -D .. cat */*/*', sbash('/usr/bin/sudo -D .. cat */*/*', other), 'block', S);
+expect('K34: timeout 5 /usr/bin/env -C .. cat */*/* (a path behind another wrapper)', sbash('timeout 5 /usr/bin/env -C .. cat */*/*', other), 'block', S);
+expect('K34: builtin cd .. && cat */*/*', sbash('builtin cd .. && cat */*/*', other), 'block', S);
+expect('K34: cd${IFS}.. && cat */*/* (an unquoted $IFS splits the word)', sbash('cd${IFS}.. && cat */*/*', other), 'block', S);
+expect('K34: HOME=.. ; cd && cat */*/* (a cd with no target goes to HOME)', sbash('HOME=.. ; cd && cat */*/*', other), 'block', S);
+expect('K34: HOME=.. cd && cat */*/* (a prefix assignment)', sbash('HOME=.. cd && cat */*/*', other), 'block', S);
+expect('K34: HOME=..; cd ~ && cat */*/* (a ~ target)', sbash('HOME=..; cd ~ && cat */*/*', other), 'block', S);
+// Review round 1 (F1, a regression on the first candidate): a quoted `$IFS` is part of its word, so the gate's blanked
+// reading is an extra one, never a replacement. Exits 2 on b8de3280's build too.
+expect('K34: IFS=/; cd "..${IFS}.."; cat */*/* from repo/other/sub (a quoted $IFS: the written reading kept)', sbash('IFS=/; cd "..${IFS}.."; cat */*/*', otherSub), 'block', S);
+expect('K34: cd ../doc?er && cat */* (a pattern target above the secret dir)', sbash('cd ../doc?er && cat */*', other), 'block', S);
+expect('K34: cd ../../../re?o && cat */*/* from repo/other/sub', sbash('cd ../../../re?o && cat */*/*', otherSub), 'block', S);
+expect('K34: cd <repo>/ot?er && cd .. && cat */*/* from repo/other/sub (a relative cd from a pattern target)', sbash(`cd ${path.join(repo, 'ot?er')} && cd .. && cat */*/*`, otherSub), 'block', S);
+expect('K34: cd 2>/dev/null .. && cat */README.md (the prompt\'s ALLOW cell)', sbash('cd 2>/dev/null .. && cat */README.md', other), 'allow');
+expect('K34: /usr/bin/env -C .. ls (the prompt\'s ALLOW cell)', sbash('/usr/bin/env -C .. ls', other), 'allow');
+expect('K34: builtin cd .. && cat */README.md', sbash('builtin cd .. && cat */README.md', other), 'allow');
+expect('K34: HOME=.. ; cd && cat */README.md', sbash('HOME=.. ; cd && cat */README.md', other), 'allow');
+// The first candidate recursed on a value reading HOME itself (a stack overflow, a command-too-complex refusal of 20
+// corpus calls); a value's own `~` / `$HOME` is the home bash had before the assignment. Exits 2 on that candidate.
+expect('K34: cd ~ && cat */README.md; echo "HOME=$HOME" (a value reading HOME itself)', sbash('cd ~ && cat */README.md; echo "HOME=$HOME"', other), 'allow');
+expect('K34: cd ../doc?er && ls (a listing reads nothing)', sbash('cd ../doc?er && ls', other), 'allow');
+expect('K34: cd ../ot?er && cat */README.md (a pattern target selecting no secret dir\'s ancestor)', sbash('cd ../ot?er && cat */README.md', other), 'allow');
 // A configured secret path a name-producing substitution prints (K27, prompt 2026-11-25-key-read-guard-reads-no-
 // secret-path-a-substitution-prints; operator rulings: the pattern check, a variable assigned from the substitution).
 // Every BLOCK cell exits 0 on 4e71590b's build: producedKeyName read a substitution only when the key-class text was in
@@ -1348,6 +1382,25 @@ expectMutant('negative control: without the head\'s tail run, cd "$T/repo" && ca
 expectMutant('negative control: resolving from the payload cwd only, cd .. && cd .. && cat */*/* from repo/other/sub passes', mutant('no-gate-order', [NO_GATE_ORDER]), sbash('cd .. && cd .. && cat */*/*', otherSub), 'allow');
 const GATE_BOUND_DROPS = ['    if (steps.length >= MAX_GATE_STEPS) return null;\n', '    if (steps.length >= MAX_GATE_STEPS) break;\n'];
 expectMutant('negative control: dropping the steps past the bound, 64 × cd . then cd .. && cat */*/* passes', mutant('gate-bound-drops', [GATE_BOUND_DROPS]), sbash('cd . && '.repeat(64) + 'cd .. && cat */*/*', other), 'allow');
+
+// K34 negative controls: the redirection skip, the path match, `builtin`, both $IFS arms, both HOME arms and the
+// pattern head each decide a cell.
+const NO_GATE_REDIRECT = ['      if (r !== -1) { chars += r - j; if (chars > charBound) return null; j = r; redirected = true; continue; }\n', ''];
+const NO_GATE_PATH = ["const GATE_CD_RE = /(?:^|[\\s;&|(){}!`'\"])(?:[^\\s;&|(){}!`'\"<>]*\\/)?(cd|", "const GATE_CD_RE = /(?:^|[\\s;&|(){}!`'\"])(cd|"];
+const NO_BUILTIN = ["  ['builtin', {}],\n", ''];
+const NO_IFS_SPLIT = ['    if (words.some(ifsSplits)) words.splice(0, words.length, ...ifsSplitWords(words));\n', ''];
+const NO_GATE_IFS = ['    if (blanked !== command && cdTargetGate(blanked, glob)) return true;\n', ''];
+const NO_HOME_STEPS = ['  if (noHome !== true) homeSteps(w, reading);\n', ''];
+const NO_GATE_HOME = ['  const homeAssigned = GATE_HOME_RE.test(text);\n', '  const homeAssigned = false;\n'];
+const NO_PATTERN_HEAD = ["      if (next.size < MAX_CD_DIRS) next.add(UNKNOWN_HEAD + joinTail(path.isAbsolute(t) ? [] : joinTail([], d.split('/'), false), t.split('/'), true).join('/'));\n", ''];
+expectMutant('negative control: without the redirection skip, cd 2>/dev/null .. && cat */*/* passes', mutant('no-gate-redirect', [NO_GATE_REDIRECT]), sbash('cd 2>/dev/null .. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the path match, /usr/bin/env -C .. cat */*/* passes', mutant('no-gate-path', [NO_GATE_PATH]), sbash('/usr/bin/env -C .. cat */*/*', other), 'allow');
+expectMutant('negative control: without builtin, builtin cd .. && cat */*/* passes', mutant('no-builtin', [NO_BUILTIN]), sbash('builtin cd .. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the $IFS split, cd${IFS}.. && cat */*/* passes', mutant('no-ifs-split', [NO_IFS_SPLIT]), sbash('cd${IFS}.. && cat */*/*', other), 'allow');
+expectMutant("negative control: without the gate's $IFS blank, cd${IFS}.. && cat */*/* passes", mutant('no-gate-ifs', [NO_GATE_IFS]), sbash('cd${IFS}.. && cat */*/*', other), 'allow');
+expectMutant('negative control: without the HOME steps, HOME=.. ; cd && cat */*/* passes', mutant('no-home-steps', [NO_HOME_STEPS]), sbash('HOME=.. ; cd && cat */*/*', other), 'allow');
+expectMutant("negative control: without the gate's HOME test, HOME=.. ; cd && cat */*/* passes", mutant('no-gate-home', [NO_GATE_HOME]), sbash('HOME=.. ; cd && cat */*/*', other), 'allow');
+expectMutant('negative control: without the pattern head, cd ../doc?er && cat */* passes', mutant('no-pattern-head', [NO_PATTERN_HEAD]), sbash('cd ../doc?er && cat */*', other), 'allow');
 
 const NO_DOT_ROOT = [' || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', ' || credentialsInDirs(tok);\n'];
 const NO_IMPLICIT_ROOT = ["    if (readsImplicitRoot(rooted.base, rooted.operands, stdinFed) && dotRootNamesProtected('.')) return secretRead('.');\n", ''];
