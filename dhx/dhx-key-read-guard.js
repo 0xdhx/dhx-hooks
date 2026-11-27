@@ -323,12 +323,33 @@
 // `cat *` is (operator pick 2026-11-27, option B; it moved none of the 326 corpus calls holding such a word); from an
 // unknown head a lone bare run still names no directory (K28 / K35), so `cd "$(git rev-parse --show-toplevel)" && cat
 // $UNK*` stays allowed. Not read (stated): a name the call assigns, by the textual match, whose value the extractor
-// cannot show (`p=$(cat f)`, read only as K27 reads it) or that is not an assignment at all (`echo UNK=1`; review F3);
-// a reference after literal text in the component whose value holds `/` (`docker${UNK}*`) is read within the
-// component; a word judged with no quoting record (an input-redirect target, a producer's operand) is read as if
-// nothing in it were quoted; a reference in a directory component, a substitution fused before a pattern (`$(cat
-// f)ai_api_ke?`: spliced out as empty text) and a reference fused before a literal name (`${UNK}openai_api_key`), all
-// three filed apart.
+// cannot show (`p=$(cat f)`, read only as K27 reads it); a reference after literal text in the component whose value
+// holds `/` (`docker${UNK}*`) is read within the component; a word judged with no quoting record (an input-redirect
+// target, a producer's operand) is read as if nothing in it were quoted. K40 (below) widens this reading past pattern
+// words.
+//
+// A REFERENCE OR SUBSTITUTION FUSED INTO A NAME OR A DIRECTORY COMPONENT (dhx, 2026-11-27 — hooks docs/decisions.md
+// row of that date; vendor transform K40). K39 read a reference as `*` only in a pattern word's last component, so
+// `cat ${UNK}openai_api_key`, `cat ${UNK}penai_api_key`, `cat ${UNK}_rsa` (a literal word), `cat $(echo open)ai_api_ke?`,
+// `cat $(cat f)ai_api_key` (the tokenizer splices a substitution out as empty text) and `cat docker/${UNK}secrets/*`
+// (a reference inside a directory component) read the protected file with exit 0 while bash, with the reference
+// unset or holding a prefix, opens it. Now: every word of a Bash call takes K39's second judgement, a word that is no
+// pattern with each reference beside literal text in a component read as `*` (a lone `$f` stays one name) and its
+// quoted `*` / `?` / `[` kept literal (`"${UNK}openai_api_ke?"` is `*openai_api_ke[?]`); a read operand's or an
+// input-redirect target's substitution (its `subPos`) is read as `*` beside other text in its component (one that is
+// the whole component stays as K27 / K28 read it), an arithmetic one, and `$$` / `$#` / `$?` / `${#NAME}`, as a
+// number (`[-0-9]*`); a reference or substitution beside literal text in a DIRECTORY component is read as `*` too, so
+// the directory tests run (a component that is then a bare run stays as written: K28 / K35). A component ends at `/`
+// or where namesKey splits fragments. The gate reads the raw text a third time with every substitution read as `*`.
+// Price, measured over the 60-day corpus: operands no program opens are read only as K39 reads them: a segment GSD
+// heads with a reserved word or a leading assignment (`then echo "…$(…)s"`, `TAG=r$$ timeout …`) up to its real command,
+// all of it when that command opens nothing (NON_READING_COMMANDS) or declares (`local` …), and past it the command's
+// own skipped and name-only operands; a word that is no pattern and holds whitespace (prose, an inline program, a
+// message) takes no K40 reading. Two K39 review-outs of the class are repaired: a `NAME=` counts as an assignment only
+// where bash reads one (`echo UNK=1` assigns nothing), and a brace word's made words keep which quoted parts were
+// double-quoted (`{x,}"$UNK"openai_api_ke?`). Not read (stated): `cat $f` / `cat $(cat f)` standing in a secret dir
+// (one unknown name); a word holding whitespace (`cat "my ${UNK}openai_api_key"`); an unknown program's output operand
+// fused with an expansion is checked as a read (`curl -o x/$(…)-y`, a false deny the corpus shows).
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -810,9 +831,55 @@ function fusedAssignedNames(text) {
   if (t !== _fusedNamesFor) {
     _fusedNamesFor = t;
     _fusedNames = new Set();
-    for (const re of [FUSED_ASSIGN_RE, FUSED_LOOP_RE]) for (const m of t.matchAll(re)) _fusedNames.add(m[1]);
+    // K40: a `NAME=` counts only where bash reads an assignment (fusedAssignScan).
+    fusedAssignScan(t, 0, t.length, 0, _fusedNames);
+    for (const m of t.matchAll(FUSED_LOOP_RE)) _fusedNames.add(m[1]);
   }
   return _fusedNames;
+}
+// K40: the names a call text assigns where bash reads an assignment (K39 review round 1 F3: `echo UNK=1` counted), in
+// one forward pass (K40 review round 1 F1: a backward walk per `NAME=` was quadratic, 7 s on a 63 KB `--set k=v,…`
+// list). A `NAME=` / `NAME+=` word counts when every word before it in its segment is an assignment (its value may be
+// quoted), an option, a reserved word that opens a command (`do`, `then`, `else`, `elif`, `if`, `while`, `until`, `!`,
+// `time`) or a declaration (`local`, `export`, `declare`, `typeset`, `readonly`, `env`); a segment starts at the start
+// of the text or after `;`, `&`, `|`, `(`, `)`, `{`, `}`, a newline or a backquote. A quoted word after a shell or
+// `eval` word in its segment (`bash -c 'p=x; …'`, `eval "p=x"`) is read the same way as a text of its own, to a depth
+// of 4. Textual, order-blind; a word it cannot read (an `echo` before it, a quoted body under another program) assigns
+// nothing, so the reference is read as `*`: a false deny, never a miss. Linear in the text at each depth: every
+// character not in a word is stepped over, whatever whitespace it is (a `\r` once held the pass in place).
+const FUSED_PRE_RE = /^(?:[A-Za-z_]\w*\+?=[\s\S]*|-\S*|do|then|else|elif|if|while|until|!|time|local|export|declare|typeset|readonly|env)$/;
+const FUSED_BODY_HEADS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval']);
+const FUSED_SEP_RE = /[;&|(){}\n`]/;
+const FUSED_WORD_END_RE = /[\s;&|(){}`]/;
+function fusedAssignScan(t, from, to, depth, names) {
+  let cmd = true;
+  let shell = false;
+  let i = from;
+  while (i < to) {
+    const c = t[i];
+    if (FUSED_SEP_RE.test(c)) { cmd = true; shell = false; i++; continue; }
+    if (FUSED_WORD_END_RE.test(c)) { i++; continue; }
+    const s = i;
+    while (i < to && !FUSED_WORD_END_RE.test(t[i])) {
+      const ch = t[i];
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === "'" || ch === '"') {
+        let e = t.indexOf(ch, i + 1);
+        if (e === -1 || e > to) e = to;
+        if (i === s && shell && depth < 4) fusedAssignScan(t, i + 1, e, depth + 1, names);
+        i = e + 1;
+        continue;
+      }
+      i++;
+    }
+    const w = t.slice(s, Math.min(i, to));
+    if (cmd) {
+      const m = /^([A-Za-z_]\w*)\+?=/.exec(w);
+      if (m !== null) names.add(m[1]);
+      if (!FUSED_PRE_RE.test(w)) cmd = false;
+    }
+    if (FUSED_BODY_HEADS.has(w.slice(w.lastIndexOf('/') + 1))) shell = true;
+  }
 }
 // A plain `$PWD` / `${PWD}` or `$HOME` / `${HOME}` holds an absolute path the shell always sets (K24 reads them as the
 // directory set and the home directory), never any text: read as `*`, `cat $PWD*` standing in a secret dir was refused
@@ -851,7 +918,8 @@ function fusedQuoting(tok) {
 // component that is then a bare `*` / `?` run (`$UNK*`) is returned too: the directory tests judge it in each
 // directory the set knows, as they judge a written `*`, and from an unknown head it names no directory (K28 / K35;
 // operator pick 2026-11-27, option B). With no quoting record a backslash escapes the character after it.
-function fusedRefsAsAny(tok) {
+// K40: kept as K39 wrote it and judged first, so the K40 reading below only adds.
+function fusedRefsAsAnyK39(tok) {
   if (typeof tok !== 'string' || !tok.includes('$')) return null;
   const q = fusedQuoting(tok);
   const stop = q === null ? null : q.stop;
@@ -886,11 +954,158 @@ function fusedRefsAsAny(tok) {
   out = out.replace(/(^|[^\\])\*{2,}/g, '$1*');
   return tok.slice(0, start) + out;
 }
+// K40: the character that marks where a substitution splices into an operand's text (the tokenizer takes a `$( … )`,
+// `$(( … ))` or backquoted span out as empty text and records its place in `subPos`); read as a substitution only while
+// fusedSubsMarked is set (fusedSubsNamed).
+const FUSED_SUB = '\u0001';
+// K40: the mark of an arithmetic expansion (`$(( … ))`), and what it and a digits-only special parameter (`$$`, `$#`,
+// `$?`, `${#NAME}`) are read as in a word that is no pattern: bash expands each to a decimal number (an arithmetic one
+// perhaps negative), so `/tmp/.a$$` is read as `/tmp/.a[-0-9]*`, never as `.a*` selecting `.aws`.
+const FUSED_ARITH = '\u0002';
+const FUSED_DIGITS = '[-0-9]*';
+const FUSED_DIGIT_REF_RE = /^\$(?:[$#?]|\{#[A-Za-z_0-9]*\})$/;
+let fusedSubsMarked = false;
+// K40: operands no program opens take K39's judgement only (the as-written tests still run). GSD reads a reserved word
+// or a leading assignment as the segment's command, so every word after it is checked: the scan's operands of `then
+// echo …`, `do printf …`, `TAG=r$$ timeout …`. Quiet: the leading reserved words and assignments of such a segment,
+// and every operand when the command after them opens nothing (NON_READING_COMMANDS), is a declaration (`local`,
+// `declare`, `typeset`, `readonly`: each operand an assignment) or is absent (`then n="${a}_${b}"`). Read as `*`, a
+// reference or substitution fused into such a word (`do echo "=== $f ($(du …)K)"`) was refused as a pattern 21 times
+// in a quarter of the 60-day corpus. Past them, the command's own skipped and name-only operands (operandRoles,
+// nameOnlyOperandIndices: a grep pattern, a one-source `cp` destination) are quiet too, as the scan skips them when
+// it reads that command directly. The quiet operand indices: a Set, or true for all.
+const FUSED_RESERVED = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time']);
+const FUSED_DECLARE = new Set(['local', 'declare', 'typeset', 'readonly']);
+const FUSED_ASSIGN_WORD_RE = /^[A-Za-z_]\w*\+?=/;
+let fusedQuiet = false;
+function fusedQuietFor(base, operands) {
+  if (FUSED_DECLARE.has(base)) return true;
+  const quiet = new Set();
+  if ((!FUSED_RESERVED.has(base) && !FUSED_ASSIGN_WORD_RE.test(base)) || !Array.isArray(operands)) return quiet;
+  let k = 0;
+  while (k < operands.length && (FUSED_RESERVED.has(operands[k].text) || FUSED_ASSIGN_WORD_RE.test(operands[k].text))) quiet.add(k++);
+  if (k === operands.length || FUSED_DECLARE.has(operands[k].text)) return true;
+  const real = normalizeWindowsBasename(lastSegment(operands[k].text)).toLowerCase();
+  if (NON_READING_COMMANDS.has(real)) return true;
+  const rest = operands.slice(k + 1);
+  for (const j of operandRoles(real, rest).skip) quiet.add(k + 1 + j);
+  for (const j of nameOnlyOperandIndices(real, rest)) quiet.add(k + 1 + j);
+  return quiet;
+}
+// The characters namesKey splits a word's fragments at (wordFragments): each ends a last component, as `/` ends a
+// directory one (`=== $f (B)` holds the fragments `===`, `$f` and `B`).
+const FUSED_FRAG_SEP_RE = /[\s"'`()=;,<>]/;
+// `tok` with each parameter reference or substitution fused into a component read as `*` (K39, K40): bash may expand it
+// to any text, so the component selects what the pattern with `*` there selects. A component ends at a `/` (a directory
+// one) or where namesKey splits fragments (a last one). In a pattern word's last component every reference is read so
+// (K39; one that is then a bare `*` / `?` run, `$UNK*`, is judged by the directory tests in each directory the set
+// knows, as they judge a written `*`, and from an unknown head names no directory: K28 / K35, operator pick 2026-11-27,
+// option B); in any other word's, a reference beside literal text (a lone `$f` stays as written: bash opens one name,
+// and read as `*` every `echo "=== $f"` a misread operand reaches was refused in a directory holding a secret). A
+// substitution in a last component is read so when the component holds anything besides substitutions (one that is
+// the whole component stays as K27 / K28 read it). In a directory component a reference or substitution is read so only
+// beside literal text, and a component that is then a bare run stays as written (K28 / K35's question). A reference to
+// a name the call assigns, and a plain `$PWD` / `$HOME`, stay as written; a substitution kept is the empty text the
+// tokenizer left. In a word bash does not pathname-expand (`bare` not true) every `*`, `?` and `[` is quoted, so each
+// is kept a literal character, written as a bracket (`[?]`: `"${UNK}openai_api_ke?"` is read as `*openai_api_ke[?]`),
+// and a number (FUSED_DIGITS) is read as one; in a pattern word both stay as K39 reads them, a quoted pattern character
+// a pattern character and a number `*` (review round 2 of K40: rewritten inside a bracket expression, `${UNK}id_rs[a"?"]`
+// as `*id_rs[a[?]]`, they selected nothing K39 refused). null when
+// nothing is read so. With no quoting record a backslash escapes the character after it.
+function fusedRefsAsAny(tok, bare) {
+  if (typeof tok !== 'string') return null;
+  const subs = fusedSubsMarked && (tok.includes(FUSED_SUB) || tok.includes(FUSED_ARITH));
+  if (!subs && !tok.includes('$')) return null;
+  const q = fusedQuoting(tok);
+  const stop = q === null ? null : q.stop;
+  const isRef = (i) => tok[i] === '$' && !(q !== null && q.lit[i]);
+  const comps = [];
+  let start = 0;
+  for (let i = 0; i < tok.length; i++) {
+    if (q === null && tok[i] === '\\') { i++; continue; }
+    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { i = e - 1; continue; } }
+    if (tok[i] === '/') { comps.push([start, i, false]); start = i + 1; } else if (FUSED_FRAG_SEP_RE.test(tok[i])) { comps.push([start, i, true]); start = i + 1; }
+  }
+  comps.push([start, tok.length, true]);
+  const assigned = fusedAssignedNames(bashCommandText);
+  const star = (s) => (!s.endsWith('*') || s.endsWith('\\*') ? s + '*' : s);
+  let out = '';
+  let any = false;
+  for (let ci = 0; ci < comps.length; ci++) {
+    const [a, b, last] = comps[ci];
+    let starred = '';
+    let written = '';
+    let text = false;
+    let refs = false;
+    let subsIn = false;
+    for (let i = a; i < b; i++) {
+      const c = tok[i];
+      if (q === null && c === '\\' && i + 1 < b) { starred += c + tok[i + 1]; written += c + tok[i + 1]; text = true; i++; continue; }
+      if (subs && c === FUSED_SUB) { starred = star(starred); subsIn = true; continue; }
+      if (subs && c === FUSED_ARITH) { starred = bare !== true ? starred + FUSED_DIGITS : star(starred); subsIn = true; continue; }
+      if (isRef(i)) {
+        const e = fusedRefEnd(tok, i, stop);
+        if (e !== -1) {
+          const name = fusedRefName(tok, i, e);
+          const plain = name !== null && (e - i === name.length + 1 || (tok[i + 1] === '{' && e - i === name.length + 3));
+          const ref = tok.slice(i, e);
+          written += ref;
+          if (bare !== true && FUSED_DIGIT_REF_RE.test(ref)) { starred += FUSED_DIGITS; refs = true; }
+          else if (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name)))) { starred = star(starred); refs = true; }
+          else { starred += ref; text = true; }
+          i = e - 1;
+          continue;
+        }
+      }
+      const ch = bare !== true && /[*?[]/.test(c) ? '[' + c + ']' : c;
+      starred += ch;
+      written += ch;
+      text = true;
+    }
+    const take = last ? (refs && (bare === true || text)) || (subsIn && (text || refs)) : (refs || subsIn) && text && !/^[*?]+$/.test(starred);
+    if (take) any = true;
+    out += (take ? starred : written) + (b < tok.length ? tok[b] : '');
+  }
+  // a run of stars is one star (review round 2 of K39: `globAltToRegex` backtracks on a long run, past the hook timeout)
+  return any ? out.replace(/(^|[^\\])\*{2,}/g, '$1*') : null;
+}
+// K40: an operand or input-redirect target word whose substitutions (`subPos`) splice into its text, judged with each
+// splice read as `*` by fusedRefsAsAny (`$(echo open)ai_api_ke?` as `*ai_api_ke?`; an arithmetic one, its text in
+// parentheses with no quote or `;`, as a number); the word's quoting record moves with the marks. `operand`: the text
+// is an operand (normalizeOperand applies). False when it has none, and for a word holding whitespace: prose, an
+// inline program or a message (`sed -i "$((n+1))a …"`, `python3 -c "…$(…)…"`) far more often than a path, and read
+// so it was refused 11 times in the 60-day corpus (a stated residual: `cat "my $(x)openai_api_key"`).
+const FUSED_ARITH_RE = /^\([^'"`;]*\)$/;
+function fusedSubsNamed(w, operand) {
+  if (fusedQuiet || !w || !Array.isArray(w.subPos) || w.subPos.length === 0 || typeof w.text !== 'string' || /\s/.test(w.text)) return false;
+  const t = w.text;
+  const subs = Array.isArray(w.subs) ? w.subs : [];
+  const marks = w.subPos.map((p, i) => [p && typeof p.at === 'number' ? p.at : -1, FUSED_ARITH_RE.test(String(subs[i])) ? FUSED_ARITH : FUSED_SUB])
+    .filter(([at]) => at >= 0 && at <= t.length).sort((x, y) => x[0] - y[0]);
+  if (marks.length === 0) return false;
+  const ats = marks.map(([at]) => at);
+  let text = '';
+  let k = 0;
+  for (const [at, mark] of marks) { text += t.slice(k, at) + mark; k = at; }
+  text += t.slice(k);
+  const before = (x) => { let n = 0; while (n < ats.length && ats[n] < x) n++; return n; };
+  const rec = w.frags && w.frags.of === t && Array.isArray(w.frags.list) ? w.frags.list : [];
+  const prev = fusedFrags;
+  fusedFrags = { of: text, list: rec.map(([from, to, kind]) => [from + before(from), to + before(to), kind]) };
+  fusedSubsMarked = true;
+  try {
+    const any = fusedRefsAsAny(operand ? normalizeOperand(text) : text, w.globBare === true);
+    return any !== null && namesKeyAsWritten(any, true);
+  } finally { fusedSubsMarked = false; fusedFrags = prev; }
+}
+// K40 (`subs` true, a second reading): each substitution outside single quotes is read as `*` too (a `$( … )` /
+// `$(( … ))` ends where findParenClose ends it, a backquoted span at the next unescaped backquote), as bash splices
+// its output there; K39's reading (`subs` false) keeps a substitution's text, its references starred inside it.
 // The gate's reading (K39): the raw text with each parameter reference outside single quotes read as `*` (a name ends
 // at a quote or a backslash, as bash ends it), then its quoting removed (K19's GATE_QUOTING_RE); null when there is
 // none. Every reference, an assigned one too: the gate only admits, and an admitted word the FILLED VALUES pass
 // rebuilds with its value (`d=o; cat ${d}penai_api_ke?`) is judged there.
-function gateRefsStarred(text) {
+function gateRefsStarred(text, subs) {
   let out = '';
   let any = false;
   let sq = false;
@@ -901,19 +1116,36 @@ function gateRefsStarred(text) {
     if (!dq && c === "'") sq = !sq;
     else if (!sq && c === '"') dq = !dq;
     else if (!sq && c === '$') {
-      const e = fusedRefEnd(text, i, null);
-      if (e !== -1) { out += '*'; any = true; i = e - 1; continue; }
+      // K40 (`subs`): a substitution (`$( … )`, `$(( … ))`) read as `*` too: bash splices its output there.
+      const e = subs && text[i + 1] === '(' ? findParenClose(text, i + 2) + 1 : fusedRefEnd(text, i, null);
+      if (e > 0) { out += '*'; any = true; i = e - 1; continue; }
+    } else if (subs && !sq && c === '`') {
+      let e = i + 1;
+      while (e < text.length && text[e] !== '`') e += text[e] === '\\' ? 2 : 1;
+      out += '*';
+      any = true;
+      i = e;
+      continue;
     }
     out += c;
   }
   // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)
   return any ? out.replace(GATE_QUOTING_RE, '').replace(/\*{2,}/g, '*') : null;
 }
-// K39: a pattern word whose last component holds a reference is judged again with each such reference read as `*`.
+// K39: a pattern word whose last component holds a reference is judged again with each such reference read as `*`;
+// K40: K39's reading first, unchanged; then every word of a Bash call (a literal `${UNK}openai_api_key`), and a
+// reference or substitution beside
+// literal text in a directory component. A Read / Grep tool path is no shell word: `$` there is text. A word that
+// is no pattern and holds whitespace takes no second judgement (fusedSubsNamed says why).
 function namesKey(tok, bare) {
   if (namesKeyAsWritten(tok, bare)) return true;
-  if (bare !== true) return false;
-  const any = fusedRefsAsAny(tok);
+  if (bare === true) {
+    const k39 = fusedRefsAsAnyK39(tok);
+    if (k39 !== null && namesKeyAsWritten(k39, true)) return true;
+  }
+  if (bare !== true && (bashCommandText === '' || fusedQuiet)) return false;
+  if (bare !== true && /\s/.test(tok)) return false;
+  const any = fusedRefsAsAny(tok, bare);
   return any !== null && namesKeyAsWritten(any, true);
 }
 function namesKeyAsWritten(tok, bare) {
@@ -2278,7 +2510,19 @@ const FIND_PATH_GATE_RE = /(?:^|[\s;&|(`])find\s[\s\S]*?\s-i?(?:path|wholename|r
 // K39: the gate reads the text once more with each parameter reference read as `*`.
 function patternGate(command) {
   if (patternGateAsWritten(command)) return true;
-  const starred = command.includes('$') ? gateRefsStarred(command) : null;
+  if (!command.includes('$') && !command.includes('`')) return false;
+  let starred;
+  // K40: a span the tokenizer cannot read within its budget or stack admits the call, as substitutionGate does.
+  try { starred = gateRefsStarred(command, false); } catch (e) {
+    if (e === SCAN_BUDGET_SPENT || e instanceof RangeError) return true;
+    throw e;
+  }
+  if (starred !== null && patternGateAsWritten(starred)) return true;
+  if (!command.includes('$(') && !command.includes('`')) return false;
+  try { starred = gateRefsStarred(command, true); } catch (e) {
+    if (e === SCAN_BUDGET_SPENT || e instanceof RangeError) return true;
+    throw e;
+  }
   return starred !== null && patternGateAsWritten(starred);
 }
 function patternGateAsWritten(command) {
@@ -2313,7 +2557,8 @@ function patternGateAsWritten(command) {
 const MAX_BRACE_WORDS = 4096;
 const MAX_BRACE_CHARS = 65536;
 const BRACE_OVER = Symbol('brace-over');
-// bash's brace_gobbler tables over text `t` whose quoted characters are marked '1' in `m` (a quoted or escaped
+// bash's brace_gobbler tables over text `t` whose quoted characters are marked in `m` ('1' single-quoted or escaped,
+// '2' double-quoted, K40; '0' unquoted; a quoted or escaped
 // character is never brace syntax): every unquoted `{` is paired with a stack (a `}` with none open is text).
 // Then, right to left: open[p] is the first `{` at or after p that may start a group (a `${` is skipped whole,
 // it opens a level of its own); close0[p] is the `}` closing a group whose inside starts at p, skipping every
@@ -2321,7 +2566,7 @@ const BRACE_OVER = Symbol('brace-over');
 // (close1[p]: one was), so `{01},a}` is ONE group. Linear in the text.
 function braceTables(t, m) {
   const n = t.length;
-  const live = (p, c) => t[p] === c && m[p] !== '1';
+  const live = (p, c) => t[p] === c && m[p] === '0';
   const match = new Int32Array(n).fill(-1);
   const st = [];
   for (let i = 0; i < n; i++) {
@@ -2353,9 +2598,9 @@ function braceParts(t, m) {
   let level = 0;
   let last = 0;
   for (let i = 0; i < t.length; i++) {
-    if (m[i] === '1') continue;
+    if (m[i] !== '0') continue;
     const c = t[i];
-    if (c === '$' && t[i + 1] === '{' && m[i + 1] !== '1') { level++; i++; continue; }
+    if (c === '$' && t[i + 1] === '{' && m[i + 1] === '0') { level++; i++; continue; }
     if (c === ',' && level === 0) { parts.push([t.slice(last, i), m.slice(last, i)]); last = i + 1; continue; }
     if (c === '{') level++;
     else if (c === '}' && level) level--;
@@ -2367,7 +2612,7 @@ function braceParts(t, m) {
 // single ASCII letters; the step's sign ignored, 0 read as 1) as its words, or null when the inside is not one
 // (the group then stays as written). Counted before it is built: more than `room` words is BRACE_OVER.
 function braceSeqWords(t, m, room) {
-  if (m.includes('1')) return null;
+  if (/[12]/.test(m)) return null;
   const f = t.split('..');
   if (f.length !== 2 && f.length !== 3) return null;
   let step = 1;
@@ -2412,7 +2657,7 @@ function braceExpandMasked(t, m, depth) {
   let out = [['', '']];
   let s = 0;
   for (;;) {
-    const skip = t[s] === '{' && m[s] !== '1' && t[s + 1] === '}' && m[s + 1] !== '1';
+    const skip = t[s] === '{' && m[s] === '0' && t[s + 1] === '}' && m[s + 1] === '0';
     let o = open[skip ? s + 2 : s];
     let c = -1;
     while (o !== -1) {
@@ -2425,7 +2670,7 @@ function braceExpandMasked(t, m, depth) {
       const it = t.slice(o + 1, c);
       const im = m.slice(o + 1, c);
       let comma = false;
-      for (let k = 0; k < it.length && !comma; k++) comma = it[k] === ',' && im[k] !== '1';
+      for (let k = 0; k < it.length && !comma; k++) comma = it[k] === ',' && im[k] === '0';
       if (comma) {
         tack = [];
         let size = 0;
@@ -2487,11 +2732,12 @@ function braceCouldSpell(text) {
   }
   return _spellWords.some((w) => [...w].every((c) => have.has(c)));
 }
-// A word's quoting mask: '1' for each character of its text inside a quoted fragment (K12 `frags`), else '0'.
+// A word's quoting mask: for each character of its text inside a quoted fragment (K12 `frags`) '2' double-quoted
+// (K40) or '1' single-quoted or escaped, else '0'.
 function braceMask(w) {
   const m = new Uint8Array(w.text.length).fill(48);
   if (w.frags && Array.isArray(w.frags.list)) {
-    for (const [from, to] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = 49;
+    for (const [from, to, kind] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = kind === 'D' ? 50 : 49;
   }
   return Buffer.from(m).toString('latin1');
 }
@@ -2517,18 +2763,18 @@ function braceTokens(w) {
   const { braceBare, braceQuoted, braceEsc, globBare, ...rest } = w;
   const out = [];
   for (const [t, m] of made) {
-    if (t === '' && w.quoted === 'none' && !m.includes('1')) continue;
+    if (t === '' && w.quoted === 'none' && !/[12]/.test(m)) continue;
     const tok = { ...rest, text: t };
     let glob = false;
     for (let i = 0; i < t.length && !glob; i++) glob = m[i] === '0' && (t[i] === '*' || t[i] === '?' || t[i] === '[');
     if (glob && globBare) tok.globBare = true;
     const list = [];
     for (let i = 0; i < m.length; i++) {
-      if (m[i] !== '1') continue;
+      if (m[i] === '0') continue;
       let j = i;
-      while (j < m.length && m[j] === '1') j++;
-      list.push([i, j, 'S']);
-      i = j;
+      while (j < m.length && m[j] === m[i]) j++;
+      list.push([i, j, m[i] === '2' ? 'D' : 'S']);
+      i = j - 1;
     }
     Object.defineProperty(tok, 'frags', { value: { of: t, list, raw: null, braced: true } });
     out.push(tok);
@@ -4256,7 +4502,7 @@ function scanCommand(command, depth, reading) {
           k++;
           if (t.text.endsWith('<<<')) hereStrings.push(target.text); // stdin data for a shell
           // Input redirects are reads regardless of the command's exemption.
-          else if (t.read && namesKeyOperand(target.text, target.globBare === true)) return secretRead(target.text);
+          else if (t.read && (namesKeyOperand(target.text, target.globBare === true) || fusedSubsNamed(target, false))) return secretRead(target.text);
           else if (t.read && subBuiltCredentials(target) !== null) return secretRead(subBuiltCredentials(target));
           else if (t.read) {
             const made = producedKeyName(target.subs, reading, target.text === '', subsGlobbed(target)) || assignedProducedName(target, reading);
@@ -4396,6 +4642,7 @@ function scanCommand(command, depth, reading) {
     // and an rg glob stay checked.
     for (const i of nameOnlyOperandIndices(base, operands)) skip.add(i);
     if (containerSkip) for (const i of containerSkip) skip.add(i);
+    const fusedQuietHere = fusedQuietFor(base, operands);
     for (let i = 0; i < operands.length; i++) {
       if (skip.has(i)) continue;
       // K18: a loop's name and `in` are not files; its list words are checked unless every use of the
@@ -4423,7 +4670,13 @@ function scanCommand(command, depth, reading) {
       // K39: the operand's quoting record, for the fused-reference reading.
       fusedFrags = w.frags ? w.frags : { of: w.text, list: [] };
       let named;
-      try { named = namesKey(normalizeOperand(w.text), w.globBare === true); } finally { fusedFrags = null; }
+      // K40: no K40-only reading for an operand no program opens (fusedQuietFor).
+      fusedQuiet = fusedQuietHere === true || fusedQuietHere.has(i);
+      try {
+        named = namesKey(normalizeOperand(w.text), w.globBare === true);
+        // K40: a substitution fused into a component, its splice read as `*`.
+        if (!named) named = fusedSubsNamed(w, true);
+      } finally { fusedFrags = null; fusedQuiet = false; }
       if (named) return secretRead(w.text);
       const produced = producedKeyName(w.subs, reading, w.text === '', subsGlobbed(w));
       if (produced) return secretRead(produced);

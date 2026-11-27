@@ -641,6 +641,58 @@ expect('K39: cat $UNK* from repo/other (a bare run there selects nothing protect
 expect('K39: cd "$(git rev-parse --show-toplevel)" && cat $UNK* (an unknown head: a lone bare run names no directory)', sbash('cd "$(git rev-parse --show-toplevel)" && cat $UNK*', other), 'allow');
 expect('K39: cat $PWD* standing in the secret dir ($PWD is an absolute path, never any text)', sbash('cat $PWD*', secDir), 'allow');
 expect('K39: cat ${PWD##*/}penai_api_ke? (an operator on $PWD can give any text)', sbash('cat ${PWD##*/}penai_api_ke?', other), 'block', S);
+// A reference or substitution fused into a name or a directory component (K40, prompt 2026-11-27-key-read-guard-reads-
+// a-substitution-or-reference-fused-into-a-name-or-directory-as-literal). Every BLOCK cell below exits 0 on 38e28508's
+// build (K39); real bash opens the file for the brief's first row of each shape (UNK unset, or set to a prefix).
+expect('K40: cat ${UNK}openai_api_key (a reference fused before a literal name)', sbash('cat ${UNK}openai_api_key', other), 'block', S);
+expect('K40: cat "${UNK}"openai_api_key', sbash('cat "${UNK}"openai_api_key', other), 'block', S);
+expect('K40: cat ${UNK}penai_api_key (the reference may hold a prefix of the name)', sbash('cat ${UNK}penai_api_key', other), 'block', S);
+expect('K40: cat ${UNK}id_rsa (the key class)', sbash('cat ${UNK}id_rsa', other), 'block', K);
+expect('K40: cat ${UNK}_rsa (the key class, a partial name)', sbash('cat ${UNK}_rsa', other), 'block', K);
+expect('K40: cat < ${UNK}openai_api_key (an input-redirect target)', sbash('cat < ${UNK}openai_api_key', other), 'block', S);
+expect('K40: cat $(echo open)ai_api_ke? (a substitution fused before a pattern)', sbash('cat $(echo open)ai_api_ke?', other), 'block', S);
+expect('K40: cat $(cat f)ai_api_ke?', sbash('cat $(cat f)ai_api_ke?', other), 'block', S);
+expect('K40: cat `cat f`ai_api_ke? (a backquoted one)', sbash('cat `cat f`ai_api_ke?', other), 'block', S);
+expect('K40: cat "$(cat f)"ai_api_ke? (a double-quoted one)', sbash('cat "$(cat f)"ai_api_ke?', other), 'block', S);
+expect('K40: cat $(cat f)ai_api_key (a substitution fused before a literal name)', sbash('cat $(cat f)ai_api_key', other), 'block', S);
+expect('K40: cat < $(cat f)ai_api_key (an input-redirect target)', sbash('cat < $(cat f)ai_api_key', other), 'block', S);
+expect('K40: cat docker/${UNK}secrets/* (a reference inside a directory component)', sbash('cat docker/${UNK}secrets/*'), 'block', S);
+expect('K40: cat docker/secr${UNK}/*', sbash('cat docker/secr${UNK}/*'), 'block', S);
+expect('K40: cat docker/$(echo s)ecrets/* (a substitution inside a directory component)', sbash('cat docker/$(echo s)ecrets/*'), 'block', S);
+expect('K40: echo UNK=1; cat ${UNK}openai_api_ke? (an echo operand assigns nothing; K39 review-out)', sbash('echo UNK=1; cat ${UNK}openai_api_ke?', other), 'block', S);
+expect('K40: cat {x,}"$UNK"openai_api_ke? (a double-quoted $ in a brace word is a reference; K39 review-out)', sbash('cat {x,}"$UNK"openai_api_ke?', other), 'block', S);
+// Allowed: what bash opens holds no protected name, or the word is no read.
+expect('K40: cat ${UNK}README', sbash('cat ${UNK}README', other), 'allow');
+expect('K40: cat $(cat f)README?', sbash('cat $(cat f)README?', other), 'allow');
+expect('K40: for p in a b; do cat $p.md; done', sbash('for p in a b; do cat $p.md; done', other), 'allow');
+expect('K40: cat $((1))penai_api_key (a word no pattern: arithmetic expands to a number, 1penai_api_key)', sbash('cat $((1))penai_api_key', other), 'allow');
+expect('K40: cat $((1))penai_api_ke? (in a pattern word arithmetic is read as K39 reads a reference: *)', sbash('cat $((1))penai_api_ke?', other), 'block', S);
+expect('K40: cat $f standing in the secret dir (a lone reference in a word no pattern: one name, not read as *)', sbash('cat $f', secDir), 'allow');
+expect('K40: cat $(cat f) standing in the secret dir (a substitution that is the whole component, K27 / K28)', sbash('cat $(cat f)', secDir), 'allow');
+expect("K40: cat '${UNK}'openai_api_key (single-quoted: the literal text)", sbash("cat '${UNK}'openai_api_key", other), 'allow');
+expect("K40: cat {x,}'$UNK'openai_api_ke? (single-quoted in a brace word)", sbash("cat {x,}'$UNK'openai_api_ke?", other), 'allow');
+expect('K40: bash -c \'p=x; cat $p.md\' (an assignment inside a shell body)', sbash("bash -c 'p=x; cat $p.md'", other), 'allow');
+expect('K40: if true; then echo "age: $(date)y"; fi (an echo after a reserved word opens nothing)', sbash('if true; then echo "age: $(date)y"; fi', other), 'allow');
+expect('K40: for f in a; do echo "=== $f ($(date)y)"; done', sbash('for f in a; do echo "=== $f ($(date)y)"; done', other), 'allow');
+expect('K40: if true; then echo $(date)y; fi', sbash('if true; then echo $(date)y; fi', other), 'allow');
+expect('K40: TMPDIR=/x TAG=o$UNK timeout 5 bash x (a leading assignment opens nothing)', sbash('TMPDIR=/x TAG=o$UNK timeout 5 bash x', other), 'allow');
+expect('K40: TAG=1 cat o$UNK', sbash('TAG=1 cat o$UNK', other), 'block', S);
+expect('K40: python3 -I x.py /tmp/.a$$ ($$ expands to digits, never .aws)', bash('python3 -I x.py /tmp/.a$$'), 'allow');
+expect('K40: a Read tool path holding ${UNK} (no shell word: $ is text)', read(path.join(other, '${UNK}openai_api_key')), 'allow');
+// Review round 1 F1: the assignment reading is linear (a backward walk per `NAME=` took 7 s on this 56 KB call; the
+// hook's timeout is 5 s, so it was refused).
+expect('K40: echo ~/.ssh; helm upgrade rel chart --set k0=v,…,k6999=v -f "$VALS" (56 KB) answers inside the backstop',
+  sbash('echo ~/.ssh; helm upgrade rel chart --set ' + Array.from({ length: 7000 }, (_, i) => 'k' + i + '=v').join(',') + ' -f "$VALS"', other), 'allow');
+// Review round 2 F1: in a pattern word a quoted pattern character, and a number, stay as K39 reads them (rewritten inside
+// a bracket expression they selected nothing K39 refused).
+expect('K40: cat ${UNK}id_rs[a"?"] (a quoted ? inside a bracket, as K39 reads it)', sbash('cat ${UNK}id_rs[a"?"]', other), 'block', K);
+expect('K40: cat ${UNK}openai_api_ke[y"?"]', sbash('cat ${UNK}openai_api_ke[y"?"]', other), 'block', S);
+expect('K40: cat ${UNK}id_rs[$$a] ($$ inside a bracket)', sbash('cat ${UNK}id_rs[$$a]', other), 'block', K);
+expect('K40: cat docker/${UNK}secret[s"?"]/* (a directory component)', sbash('cat docker/${UNK}secret[s"?"]/*'), 'block', S);
+// Review round 3 F3: K39's reading runs first, unchanged, so K40 only adds refusals (K40's alone allowed this one).
+expect('K40: cat ~/.ss${U:-}h/credenti$*al? standing in the secret dir (K39 refuses it; K40 keeps that)', sbash('cat ~/.ss${U:-}h/credenti$*al?', secDir), 'block', S);
+// A carriage return between words held the first forward pass in place (a hang, so the hook's timeout refused the call).
+expect('K40: echo ~/.ssh;<CR> A=1 cat $X (a carriage return between words)', sbash('echo ~/.ssh;\r A=1 cat $X', other), 'allow');
 // An unknown directory before a literal tail, and a variable holding a substitution (K26, prompt 2026-11-25-key-
 // read-guard-takes-no-step-for-an-unknown-directory-before-a-literal-tail; operator rulings: tail match, the guard
 // reads the assignment). Every BLOCK cell exits 0 on c935dc95's build (HEAD's before K26): K24 stepped only to a
@@ -1374,7 +1426,7 @@ expectMutant('negative control: with neither the step nor the name test, env --c
 const NO_BRACE_SCAN = ["  if (reading !== 'dash') braceSegments(bySeg, sepAfter, maxSeg);\n", ''];
 const NO_BRACE_GATE = ['  return gateWords(command) || braceGate(command);\n', '  return gateWords(command);\n'];
 const NO_CASE_ARMS = ['    if (CASE_ARM_ENDS.has(end)) pattern = true;\n', ''];
-const NO_BRACE_MASK = ['    for (const [from, to] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = 49;\n', ''];
+const NO_BRACE_MASK = ["    for (const [from, to, kind] of w.frags.list) for (let i = from; i < to && i < m.length; i++) m[i] = kind === 'D' ? 50 : 49;\n", ''];
 const NO_SPELL_TEST = ['    if (braceCouldSpell(w.text)) throw SCAN_BUDGET_SPENT;\n    return null;\n', '    throw SCAN_BUDGET_SPENT;\n'];
 expectMutant('negative control: without the scan\'s expansion, cat ~/.s{s,}h/i{d,}_ed25519 passes', mutant('no-brace-scan', [NO_BRACE_SCAN]), bash('cat ~/.s{s,}h/i{d,}_ed25519'), 'allow');
 expectMutant('negative control: without the brace gate, cat open{a,}i_api_key from repo/other is never parsed', mutant('no-brace-gate', [NO_BRACE_GATE]), sbash('cat open{a,}i_api_key', path.join(repo, 'other')), 'allow');
@@ -1387,10 +1439,12 @@ const NO_SUBST_GATE = ['  return quoteGate(command) || substitutionGate(command)
 const NO_BACKTICK_ARM = ["    if (c === '`') {\n", '    if (false) {\n'];
 // (no `$` in a replacement: String.replace reads `$'` there as a pattern)
 const NEXT_PAREN_END = [' end = findParenClose(text, i + 2);\n', " end = text.indexOf(')', i + 2);\n"];
-expectMutant('negative control: without the substitution gate, cat ~/.a$()ws/credentials passes', mutant('no-subst-gate', [NO_SUBST_GATE]), bash('cat ~/.a$()ws/credentials'), 'allow');
-expectMutant('negative control: without the backtick arm, cat ~/.a``ws/credentials passes', mutant('no-backtick-arm', [NO_BACKTICK_ARM]), bash('cat ~/.a``ws/credentials'), 'allow');
-expectMutant('negative control: ending a span at the next ), cat ~/.a$(: ")")ws/credentials passes', mutant('next-paren', [NEXT_PAREN_END]), bash('cat ~/.a$(: ")")ws/credentials'), 'allow');
-expectMutant('negative control: ending a span at the next ), the case-pattern cell passes', mutant('next-paren-case', [NEXT_PAREN_END]), bash('cat ~/.a$(case x in a) ;; esac)ws/credentials'), 'allow');
+// K40's gate reading stars a whole substitution, so each K22 cell turns that reading off too (NO_SUB_STAR).
+const NO_SUB_STAR = ["  if (!command.includes('$(') && !command.includes('`')) return false;\n  try { starred = gateRefsStarred(command, true); }", "  if (true) return false;\n  try { starred = gateRefsStarred(command, true); }"];
+expectMutant('negative control: without the substitution gate, cat ~/.a$()ws/credentials passes', mutant('no-subst-gate', [NO_SUBST_GATE, NO_SUB_STAR]), bash('cat ~/.a$()ws/credentials'), 'allow');
+expectMutant('negative control: without the backtick arm, cat ~/.a``ws/credentials passes', mutant('no-backtick-arm', [NO_BACKTICK_ARM, NO_SUB_STAR]), bash('cat ~/.a``ws/credentials'), 'allow');
+expectMutant('negative control: ending a span at the next ), cat ~/.a$(: ")")ws/credentials passes', mutant('next-paren', [NEXT_PAREN_END, NO_SUB_STAR]), bash('cat ~/.a$(: ")")ws/credentials'), 'allow');
+expectMutant('negative control: ending a span at the next ), the case-pattern cell passes', mutant('next-paren-case', [NEXT_PAREN_END, NO_SUB_STAR]), bash('cat ~/.a$(case x in a) ;; esac)ws/credentials'), 'allow');
 // K23 negative controls: each rule decides its cell, and the leading-dot rule the `*/credentials` ALLOW cell.
 const NO_AWS_GLOB = ["    return /(^|[\\\\/])\\.aws[\\\\/][^\\\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));\n", '    return false;\n'];
 const NO_AWS_DIR_PATTERN = ['          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }\n', ''];
@@ -1452,14 +1506,35 @@ const NO_SUB_HEAD = ['    const head = new Map((c.globsHead || []).map((g) => [g
 expectMutant('negative control: without the substitution-carrying globsHead words, p=openai_api_ke?; cat $(pwd)/$p passes', mutant('no-sub-head', [NO_SUB_HEAD]), sbash('p=openai_api_ke?; cat $(pwd)/$p', other), 'allow');
 // K39 negative controls: the scan's second judgement and the gate's each decide a cell. (The quoted form reaches the
 // analyzer through the gate's quote split alone, so the scan half decides it; the unquoted one needs the gate half.)
-const NO_FUSED_SCAN = ['  const any = fusedRefsAsAny(tok);\n  return any !== null && namesKeyAsWritten(any, true);\n', '  return false;\n'];
-const NO_FUSED_GATE = ["  const starred = command.includes('$') ? gateRefsStarred(command) : null;\n", '  const starred = null;\n'];
-expectMutant('negative control: without the fused-reference judgement, cat "${UNK}"openai_api_ke? passes', mutant('no-fused-scan', [NO_FUSED_SCAN]), sbash('cat "${UNK}"openai_api_ke?', other), 'allow');
+const NO_K39_FIRST = ['    const k39 = fusedRefsAsAnyK39(tok);\n', '    const k39 = null;\n'];
+const NO_FUSED_SCAN = ['  const any = fusedRefsAsAny(tok, bare);\n  return any !== null && namesKeyAsWritten(any, true);\n', '  return false;\n'];
+const NO_FUSED_GATE = ["  try { starred = gateRefsStarred(command, false); } catch (e) {\n", '  try { starred = null; } catch (e) {\n'];
+expectMutant('negative control: without the fused-reference judgement, cat "${UNK}"openai_api_ke? passes', mutant('no-fused-scan', [NO_FUSED_SCAN, NO_K39_FIRST]), sbash('cat "${UNK}"openai_api_ke?', other), 'allow');
 expectMutant('negative control: without the fused-reference gate, cat ${UNK}openai_api_ke? passes', mutant('no-fused-gate', [NO_FUSED_GATE]), sbash('cat ${UNK}openai_api_ke?', other), 'allow');
-const NO_FUSED_ASSIGNED = ['    for (const re of [FUSED_ASSIGN_RE, FUSED_LOOP_RE]) for (const m of t.matchAll(re)) _fusedNames.add(m[1]);\n', ''];
+const NO_FUSED_ASSIGNED = ['    fusedAssignScan(t, 0, t.length, 0, _fusedNames);\n    for (const m of t.matchAll(FUSED_LOOP_RE)) _fusedNames.add(m[1]);\n', ''];
 expectMutant('negative control: reading an assigned name as *, for p in a b; do cat tests/$p.*; done is refused', mutant('no-fused-assigned', [NO_FUSED_ASSIGNED]), sbash('for p in a b; do cat tests/$p.*; done', other), 'block', S);
-const NO_FUSED_BARE = ["  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n", "  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n  if (/^[*?]+$/.test(out)) return null;\n"];
-expectMutant('negative control: with the lone-bare-run exception back, cat $UNK* standing in the secret dir passes', mutant('no-fused-bare', [NO_FUSED_BARE]), sbash('cat $UNK*', secDir), 'allow');
+const NO_FUSED_BARE_K39 = ["  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n", "  out = out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*');\n  if (/^[*?]+$/.test(out)) return null;\n"];
+const NO_FUSED_BARE = ["  return any ? out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*') : null;\n", "  if (any && /^[*?]+$/.test(out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*'))) return null;\n  return any ? out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*') : null;\n"];
+expectMutant('negative control: with the lone-bare-run exception back, cat $UNK* standing in the secret dir passes', mutant('no-fused-bare', [NO_FUSED_BARE_K39, NO_FUSED_BARE]), sbash('cat $UNK*', secDir), 'allow');
+// K40 negative controls: each K40 arm decides a cell.
+const NO_K40_WORDS = ["  if (bare !== true && (bashCommandText === '' || fusedQuiet)) return false;\n", '  if (bare !== true) return false;\n'];
+expectMutant('negative control: without the K40 literal-word reading, cat ${UNK}openai_api_key passes', mutant('no-k40-words', [NO_K40_WORDS]), sbash('cat ${UNK}openai_api_key', other), 'allow');
+const NO_K40_SUBS = ['        if (!named) named = fusedSubsNamed(w, true);\n', ''];
+expectMutant('negative control: without the K40 substitution reading, cat $(echo open)ai_api_ke? passes', mutant('no-k40-subs', [NO_K40_SUBS]), sbash('cat $(echo open)ai_api_ke?', other), 'allow');
+expectMutant('negative control: without the K40 gate reading, cat $(echo open)ai_api_ke? passes', mutant('no-k40-gate', [NO_SUB_STAR]), sbash('cat $(echo open)ai_api_ke?', other), 'allow');
+const NO_K40_DIRS = [' : (refs || subsIn) && text && !/^[*?]+$/.test(starred);\n', ' : false;\n'];
+expectMutant('negative control: without the K40 directory-component reading, cat docker/${UNK}secrets/* passes', mutant('no-k40-dirs', [NO_K40_DIRS]), sbash('cat docker/${UNK}secrets/*'), 'allow');
+const NO_K40_ASSIGN_AT = ['    fusedAssignScan(t, 0, t.length, 0, _fusedNames);\n', '    for (const m of t.matchAll(FUSED_ASSIGN_RE)) _fusedNames.add(m[1]);\n'];
+expectMutant('negative control: counting every NAME= text as an assignment, echo UNK=1; cat ${UNK}openai_api_ke? passes', mutant('no-k40-assign-at', [NO_K40_ASSIGN_AT]), sbash('echo UNK=1; cat ${UNK}openai_api_ke?', other), 'allow');
+const NO_K40_BRACE_D = ["m[i] = kind === 'D' ? 50 : 49;", 'm[i] = 49;'];
+expectMutant('negative control: with brace words reading every quoted part as single-quoted, cat {x,}"$UNK"openai_api_ke? passes', mutant('no-k40-brace-d', [NO_K40_BRACE_D]), sbash('cat {x,}"$UNK"openai_api_ke?', other), 'allow');
+const NO_K40_QUOTED = ["      const ch = bare !== true && /[*?[]/.test(c) ? '[' + c + ']' : c;\n", '      const ch = c;\n'];
+expectMutant('negative control: reading a quoted ? as a pattern, cat "${UNK}openai_api_ke?" is refused', mutant('no-k40-quoted', [NO_K40_QUOTED]), sbash('cat "${UNK}openai_api_ke?"', other), 'block', S);
+const NO_K40_QUIET = ['      fusedQuiet = fusedQuietHere === true || fusedQuietHere.has(i);\n', '      fusedQuiet = false;\n'];
+expectMutant('negative control: with no quiet operands, if true; then echo $(date)y; fi is refused', mutant('no-k40-quiet', [NO_K40_QUIET]), sbash('if true; then echo $(date)y; fi', other), 'block', S);
+expectMutant('negative control: without K39 reading first, cat ~/.ss${U:-}h/credenti$*al? in the secret dir passes', mutant('no-k39-first', [NO_K39_FIRST]), sbash('cat ~/.ss${U:-}h/credenti$*al?', secDir), 'allow');
+const NO_K40_DIGITS = ['      if (subs && c === FUSED_ARITH) { starred = bare !== true ? starred + FUSED_DIGITS : star(starred); subsIn = true; continue; }\n', '      if (subs && c === FUSED_ARITH) { starred = star(starred); subsIn = true; continue; }\n'];
+expectMutant('negative control: reading arithmetic as any text, cat $((1))penai_api_key is refused', mutant('no-k40-digits', [NO_K40_DIGITS]), sbash('cat $((1))penai_api_key', other), 'block', S);
 
 // K26 negative controls: each rule decides its cell, and each test that keeps the tail rule off a shown value.
 const NO_TAIL_VARS = ['    if (assigned === null && !filledShows(w)) out.push(...tailDirTargets(w));\n', ''];
