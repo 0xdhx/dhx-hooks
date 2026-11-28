@@ -570,6 +570,32 @@ expect("K42: cat 'draft leaf'* beside a protected leaf2", sbash("cat 'draft leaf
 expect('K42: P=leaf; cat draft\\ $P* beside a protected leaf2', sbash('P=leaf; cat draft\\ $P*', fsDir), 'allow');
 expect('K42: cat leaf* beside a protected leaf2 (control)', sbash('cat leaf*', fsDir), 'block', S);
 expect('K42: cat leaf2 (control)', sbash('cat leaf2', fsDir), 'block', S);
+// K43 (prompt 2026-11-27-key-read-guard-allows-a-trailing-star-on-a-protected-dot-directory): a pattern component written as
+// the full `.ssh` / `.aws` name plus a pattern character selects the directory (bash expands `~/.ssh*` to `~/.ssh`), and a
+// reference leading a component before its `.` may be empty (bash opens `~/.aws/credentials` with U empty). Every block
+// cell exits 0 on 8bc0d8ca1 and on K40's build (79c19bf4); every allow cell and control is unchanged on both.
+expect('K43: cat ~/.ssh*/* (the full name plus a trailing *)', bash('cat ~/.ssh*/*'), 'block', K);
+expect('K43: cat ~/.aws*/credentials', bash('cat ~/.aws*/credentials'), 'block', K);
+expect('K43: cat ~/.aws*/cred* (a pattern leaf too)', bash('cat ~/.aws*/cred*'), 'block', K);
+expect('K43: grep -r x ~/.ssh* (the whole .ssh directory)', bash('grep -r x ~/.ssh*'), 'block', K);
+expect('K43: tar czf o.tgz ~/.aws* (the whole .aws directory)', bash('tar czf o.tgz ~/.aws*'), 'block', K);
+expect('K43: cat ~/.aws${U}/credentials (a trailing reference)', bash('cat ~/.aws${U}/credentials'), 'block', K);
+expect('K43: cat ~/${U}.aws/credentials (a leading reference, U empty)', bash('cat ~/${U}.aws/credentials'), 'block', K);
+expect('K43: cat ~/${U}.ssh/* (a leading reference over a bare *)', bash('cat ~/${U}.ssh/*'), 'block', K);
+expect('K43: tar czf o.tgz ~/${U}.ssh (a leading reference, the whole directory)', bash('tar czf o.tgz ~/${U}.ssh'), 'block', K);
+expect('K43: cat "$HOME/${U}.aws/credentials" (a quoted word)', bash('cat "$HOME/${U}.aws/credentials"'), 'block', K);
+expect('K43: cat ~/"${U}".aws/credentials (only quoting before the reference)', bash('cat ~/"${U}".aws/credentials'), 'block', K);
+expect('K43: cat ~/.ss*h/* (control)', bash('cat ~/.ss*h/*'), 'block', K);
+expect('K43: cat ~/.ssh*/id_* (control)', bash('cat ~/.ssh*/id_*'), 'block', K);
+expect('K43: cat ~/.a*ws/credentials (control)', bash('cat ~/.a*ws/credentials'), 'block', K);
+expect('K43: cat ~/.sshrc* (selects no .ssh)', bash('cat ~/.sshrc*'), 'allow');
+expect('K43: cat ~/.sshrc*/* (selects no .ssh)', bash('cat ~/.sshrc*/*'), 'allow');
+expect('K43: cat ~/.ssh?/* (? needs a character: selects no .ssh)', bash('cat ~/.ssh?/*'), 'allow');
+expect('K43: cat ~/.ssh*/config (selects no key)', bash('cat ~/.ssh*/config'), 'allow');
+expect('K43: cat ~/.ssh*/*.pub (selects no key)', bash('cat ~/.ssh*/*.pub'), 'allow');
+expect('K43: cat ~/.aws*/config (selects no credentials)', bash('cat ~/.aws*/config'), 'allow');
+expect('K43: cat ~/x${U}.aws/credentials (literal text before the reference: never .aws)', bash('cat ~/x${U}.aws/credentials'), 'allow');
+expect('K43: cat ~/.ssh/$f (a lone reference stays as written)', bash('cat ~/.ssh/$f'), 'allow');
 // FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an
 // escaped space inside its field (`X=key.txt; cat api\ $X` reads `api key.txt`), but the extractor split the filled text
 // at every whitespace, so this guard read `api` and `key.txt`, neither present, and let a secret-dir read through. The
@@ -1719,6 +1745,11 @@ const NO_DOT_KEY_ARM = ['      if (/[\\\\/]\\.(?:ssh|aws)$/i.test(abs)) hit = 2;
 expectMutant('negative control: without the key-class arm, grep -r BEGIN . in .ssh passes', mutant('no-dot-key-arm', [NO_DOT_KEY_ARM]), sbash('grep -r BEGIN .', path.join(tmp, 'home', '.ssh')), 'allow');
 const NO_GREP_ROOT = ["        const grepRoot = grepPath === '' ? '.' : grepPath;\n", '        const grepRoot = grepPath;\n'];
 expectMutant('negative control: without the omitted-path root, a Grep tool search with no path in the secret dir passes', mutant('no-grep-root', [NO_GREP_ROOT]), { tool_name: 'Grep', cwd: secDir, tool_input: { pattern: 'x' } }, 'allow');
+// K43 negative controls: the pattern tests for a word holding `.ssh` / `.aws` / `id_`, and the empty reading.
+const NO_K43_PATTERN = ['  return key && bare === true && patternNamesProtected(tok);\n', '  return false;\n'];
+const NO_K43_EMPTY = ['  const none = fusedRefsAsAny(tok, bare, true);\n', '  const none = null;\n'];
+expectMutant('negative control: without the K43 pattern tests, cat ~/.ssh*/* passes', mutant('no-k43-pattern', [NO_K43_PATTERN]), bash('cat ~/.ssh*/*'), 'allow');
+expectMutant('negative control: without the K43 empty reading, cat ~/${U}.aws/credentials passes', mutant('no-k43-empty', [NO_K43_EMPTY]), bash('cat ~/${U}.aws/credentials'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

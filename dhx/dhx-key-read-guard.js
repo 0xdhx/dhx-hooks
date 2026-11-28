@@ -351,6 +351,23 @@
 // (one unknown name); a word holding whitespace (`cat "my ${UNK}openai_api_key"`); an unknown program's output operand
 // fused with an expansion is checked as a read (`curl -o x/$(…)-y`, a false deny the corpus shows).
 //
+// A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (dhx, 2026-11-28 — hooks
+// docs/decisions.md row of that date; vendor transform K43). A word whose text holds `.ssh`, `.aws` or `id_` took the
+// literal fragment tests alone (namesKeyAsWritten), so a pattern component written as the full name plus a pattern
+// character (`cat ~/.ssh*/*`, `cat ~/.aws*/credentials`, `grep -r x ~/.ssh*`: bash expands `~/.ssh*` to `~/.ssh`) read
+// every key with exit 0 while `cat ~/.ss*h/*` was refused. Now a word bash pathname-expands takes the pattern tests too
+// (patternNamesProtected) when the literal ones pass it, as a word holding none of those texts does: the directory
+// tests match each component against the protected name (`~/.sshrc*` selects no `.ssh` and stays allowed; `~/.ssh*/config`
+// selects no key). And K39 / K40 read a reference or substitution beside literal text as `*`, which never selects a
+// leading dot (`${U}.aws` as `*.aws`), so `cat ~/${U}.aws/credentials` and `tar czf o ~/${U}.ssh` read with exit 0,
+// though bash opens `~/.aws/credentials` with U empty. Now a word K39 / K40 read so is judged once more with each
+// reference that leads a component (nothing but quote characters before it) whose text then starts with `.` read as
+// the empty text, every other one as K40 reads it: the only text `*` there misses is the empty one (a substitution
+// that prints nothing, `~/$(:).aws`, K22 already reads so).
+// Not read (stated): a pattern word led by a plain `$HOME` (`cat $HOME/.ssh*/*`) takes no directory test, the `.ss*h`
+// shape included (prompt 2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home; `$PWD`: the
+// 2026-11-26 current-directory prompt).
+//
 // AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that
 // date; vendor transform K41). K39 and K40 keep a reference to a name the call assigns as written, so the FILLED VALUES
 // pass shows its value (K25 / K31 / K36 rebuild the word with it); that pass rebuilds a pattern word only where the
@@ -1101,7 +1118,10 @@ const FUSED_FRAG_SEP_RE = /[\s"'`()=;,<>]/;
 // a pattern character and a number `*` (review round 2 of K40: rewritten inside a bracket expression, `${UNK}id_rs[a"?"]`
 // as `*id_rs[a[?]]`, they selected nothing K39 refused). null when
 // nothing is read so. With no quoting record a backslash escapes the character after it.
-function fusedRefsAsAny(tok, bare) {
+// K43 (`empty` true, a second reading): a parameter reference leading a component (only quote characters before
+// it) whose text then starts with `.` is read as the empty text, every other one as above: `*` never selects a
+// leading dot, the empty text does (`${U}.aws` is `.aws` with U empty). null when no component is read so.
+function fusedRefsAsAny(tok, bare, empty) {
   if (typeof tok !== 'string') return null;
   const subs = fusedSubsMarked && (tok.includes(FUSED_SUB) || tok.includes(FUSED_ARITH));
   if (!subs && !tok.includes('$')) return null;
@@ -1118,10 +1138,14 @@ function fusedRefsAsAny(tok, bare) {
   comps.push([start, tok.length, true]);
   const assigned = fusedKeptNames(q, bare);
   const star = (s) => (!s.endsWith('*') || s.endsWith('\\*') ? s + '*' : s);
+  let dropped = false;
+  let anyEmpty = false;
+  const drop = (s) => { if (empty === true && /^["']*$/.test(s)) { dropped = true; return s; } return star(s); };
   let out = '';
   let any = false;
   for (let ci = 0; ci < comps.length; ci++) {
     const [a, b, last] = comps[ci];
+    dropped = false;
     let starred = '';
     let written = '';
     let text = false;
@@ -1150,7 +1174,7 @@ function fusedRefsAsAny(tok, bare) {
           const ref = tok.slice(i, e);
           written += ref;
           if (bare !== true && FUSED_DIGIT_REF_RE.test(ref)) { starred += FUSED_DIGITS; refs = true; }
-          else if (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name)))) { starred = star(starred); refs = true; }
+          else if (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name)))) { starred = drop(starred); refs = true; }
           else { starred += ref; text = true; }
           i = e - 1;
           continue;
@@ -1162,10 +1186,14 @@ function fusedRefsAsAny(tok, bare) {
       text = true;
     }
     const take = last ? (refs && (bare === true || text)) || (subsIn && (text || refs)) : (refs || subsIn) && text && !/^[*?]+$/.test(starred);
-    if (take) any = true;
-    out += (take ? starred : written) + (b < tok.length ? tok[b] : '');
+    // K43: a component whose leading references were read as the empty text, its text then starting with `.`
+    const takeEmpty = empty === true && dropped && /^["']*\./.test(starred);
+    if (takeEmpty) anyEmpty = true;
+    if (take || takeEmpty) any = true;
+    out += (take || takeEmpty ? starred : written) + (b < tok.length ? tok[b] : '');
   }
   // a run of stars is one star (review round 2 of K39: `globAltToRegex` backtracks on a long run, past the hook timeout)
+  if (empty === true && !anyEmpty) return null;
   return any ? out.replace(/(^|[^\\])\*{2,}/g, '$1*') : null;
 }
 // K40: an operand or input-redirect target word whose substitutions (`subPos`) splice into its text, judged with each
@@ -1271,6 +1299,9 @@ function namesKey(tok, bare) {
   }
   if (bare !== true && (bashCommandText === '' || fusedQuiet)) return false;
   if (bare !== true && /\s/.test(tok)) return false;
+  // K43: the references leading a component before a `.` read as the empty text (`${U}.aws` is `.aws`, U empty)
+  const none = fusedRefsAsAny(tok, bare, true);
+  if (none !== null && namesKeyAsWritten(none, true)) return true;
   const any = fusedRefsAsAny(tok, bare);
   return any !== null && namesKeyAsWritten(any, true);
 }
@@ -1288,7 +1319,8 @@ function namesKeyAsWritten(tok, bare) {
     if (key && (fragmentNamesKey(frag) || (tail !== null && fragmentNamesKey(tail)))) { secretHit = false; return true; }
     if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }
   }
-  return false;
+  // K43: a pattern word holding `.ssh` / `.aws` / `id_` takes the pattern tests too (`~/.ssh*/*` selects `.ssh`).
+  return key && bare === true && patternNamesProtected(tok);
 }
 
 // GSD #5883 reads a `\` in a regex-shaped Bash word (one holding `|`, `*` or `?`) as an escape, not a

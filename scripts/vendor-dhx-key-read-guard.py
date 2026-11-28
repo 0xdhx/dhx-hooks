@@ -97,6 +97,8 @@ K41 also reads as `*`, in the gate, K39's and K40's readings, a bracket a refere
 (one holding it, or one its value may open before a written `]`), through the component's last unquoted `]`.
 K42 cuts a pattern word into fragments at every wordFragments separator but whitespace (patternFragments): its one caller
 hands it one shell word whose whitespace bash kept, so `cat draft\\ leaf*` is the one pattern `draft leaf*`.
+K43 gives a pattern word holding `.ssh` / `.aws` / `id_` the pattern tests too (`cat ~/.ssh*/*`), and judges each word K40
+reads again with a reference leading a component before a `.` read as the empty text (`cat ~/${U}.aws/credentials`).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6659,6 +6661,73 @@ out = once(out, "function patternNamesProtected(tok) {\n  for (const whole of wo
            "  return frags;\n"
            "}\n"
            "function patternNamesProtected(tok) {\n  for (const whole of patternFragments(tok)) {\n", 'K42-pattern-fragments')
+
+# K43: A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (2026-11-28; hooks docs/decisions.md
+# row of that date; prompt docs/prompts/2026-11-27-key-read-guard-allows-a-trailing-star-on-a-protected-dot-directory-
+# prompt.md). A word holding `.ssh` / `.aws` / `id_` took the literal fragment tests only, so `cat ~/.ssh*/*` and `cat
+# ~/.aws*/credentials` (bash expands `~/.ssh*` to `~/.ssh`) read every key with exit 0 while `cat ~/.ss*h/*` was refused:
+# such a pattern word now takes the pattern tests too. And K39 / K40 read a reference beside literal text as `*`, which
+# never selects a leading dot, so `cat ~/${U}.aws/credentials` was allowed though bash opens `~/.aws/credentials` with U
+# empty: a component led by references before a `.` is judged once more with them read as the empty text.
+K43_HEADER = r"""// A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (dhx, 2026-11-28 — hooks
+// docs/decisions.md row of that date; vendor transform K43). A word whose text holds `.ssh`, `.aws` or `id_` took the
+// literal fragment tests alone (namesKeyAsWritten), so a pattern component written as the full name plus a pattern
+// character (`cat ~/.ssh*/*`, `cat ~/.aws*/credentials`, `grep -r x ~/.ssh*`: bash expands `~/.ssh*` to `~/.ssh`) read
+// every key with exit 0 while `cat ~/.ss*h/*` was refused. Now a word bash pathname-expands takes the pattern tests too
+// (patternNamesProtected) when the literal ones pass it, as a word holding none of those texts does: the directory
+// tests match each component against the protected name (`~/.sshrc*` selects no `.ssh` and stays allowed; `~/.ssh*/config`
+// selects no key). And K39 / K40 read a reference or substitution beside literal text as `*`, which never selects a
+// leading dot (`${U}.aws` as `*.aws`), so `cat ~/${U}.aws/credentials` and `tar czf o ~/${U}.ssh` read with exit 0,
+// though bash opens `~/.aws/credentials` with U empty. Now a word K39 / K40 read so is judged once more with each
+// reference that leads a component (nothing but quote characters before it) whose text then starts with `.` read as
+// the empty text, every other one as K40 reads it: the only text `*` there misses is the empty one (a substitution
+// that prints nothing, `~/$(:).aws`, K22 already reads so).
+// Not read (stated): a pattern word led by a plain `$HOME` (`cat $HOME/.ssh*/*`) takes no directory test, the `.ss*h`
+// shape included (prompt 2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home; `$PWD`: the
+// 2026-11-26 current-directory prompt).
+//
+"""
+out = once(out, "// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that\n",
+           K43_HEADER + "// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that\n",
+           'K43-header')
+out = once(out,
+           "    if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }\n"
+           "  }\n  return false;\n}\n",
+           "    if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }\n"
+           "  }\n"
+           "  // K43: a pattern word holding `.ssh` / `.aws` / `id_` takes the pattern tests too (`~/.ssh*/*` selects `.ssh`).\n"
+           "  return key && bare === true && patternNamesProtected(tok);\n}\n", 'K43-pattern-tests')
+out = once(out, "function fusedRefsAsAny(tok, bare) {\n",
+           "// K43 (`empty` true, a second reading): a parameter reference leading a component (only quote characters before\n"
+           "// it) whose text then starts with `.` is read as the empty text, every other one as above: `*` never selects a\n"
+           "// leading dot, the empty text does (`${U}.aws` is `.aws` with U empty). null when no component is read so.\n"
+           "function fusedRefsAsAny(tok, bare, empty) {\n", 'K43-signature')
+out = once(out, "  const star = (s) => (!s.endsWith('*') || s.endsWith('\\\\*') ? s + '*' : s);\n",
+           "  const star = (s) => (!s.endsWith('*') || s.endsWith('\\\\*') ? s + '*' : s);\n"
+           "  let dropped = false;\n"
+           "  let anyEmpty = false;\n"
+           "  const drop = (s) => { if (empty === true && /^[\"']*$/.test(s)) { dropped = true; return s; } return star(s); };\n", 'K43-drop')
+out = once(out, "    const [a, b, last] = comps[ci];\n", "    const [a, b, last] = comps[ci];\n    dropped = false;\n", 'K43-drop-reset')
+out = once(out, "else if (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name)))) { starred = star(starred); refs = true; }\n",
+           "else if (name === null || (!assigned.has(name) && !(plain && FUSED_SHOWN.has(name)))) { starred = drop(starred); refs = true; }\n",
+           'K43-drop-ref')
+out = once(out, "    if (take) any = true;\n    out += (take ? starred : written) + (b < tok.length ? tok[b] : '');\n",
+           "    // K43: a component whose leading references were read as the empty text, its text then starting with `.`\n"
+           "    const takeEmpty = empty === true && dropped && /^[\"']*\\./.test(starred);\n"
+           "    if (takeEmpty) anyEmpty = true;\n"
+           "    if (take || takeEmpty) any = true;\n"
+           "    out += (take || takeEmpty ? starred : written) + (b < tok.length ? tok[b] : '');\n", 'K43-take')
+out = once(out, "  return any ? out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*') : null;\n",
+           "  if (empty === true && !anyEmpty) return null;\n"
+           "  return any ? out.replace(/(^|[^\\\\])\\*{2,}/g, '$1*') : null;\n", 'K43-empty-null')
+out = once(out,
+           "  const any = fusedRefsAsAny(tok, bare);\n"
+           "  return any !== null && namesKeyAsWritten(any, true);\n}\n",
+           "  // K43: the references leading a component before a `.` read as the empty text (`${U}.aws` is `.aws`, U empty)\n"
+           "  const none = fusedRefsAsAny(tok, bare, true);\n"
+           "  if (none !== null && namesKeyAsWritten(none, true)) return true;\n"
+           "  const any = fusedRefsAsAny(tok, bare);\n"
+           "  return any !== null && namesKeyAsWritten(any, true);\n}\n", 'K43-names-key-empty')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
