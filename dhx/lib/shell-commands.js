@@ -2706,6 +2706,17 @@ class Extractor {
     let m;
     let homeRef = '';
     let bareAt;
+    // ESCAPED WHITESPACE BESIDE A FILL (close review round 7, 2026-11-27): in a word bash reads unquoted, whitespace in
+    // the word's own text was protected (`draft\ $P*`: an escape; bare whitespace ends a word), so bash keeps it in one
+    // field, while the split below breaks every whitespace of the filled text. Which breaks a fill brought in is not
+    // tracked, so such a word is unknown with no `glob` reading, as the quoted form `"draft "$P*` already is (a word
+    // with no `$` never reaches the split; a leading `$HOME` kept as written does, `$HOME/My\ Docs`), and a
+    // pattern among its fields keeps it in `globsMixed` (`gm`) for the key-read guard's rescan. `refCtx` names the real
+    // quoting of a bare word a caller re-quoted to split itself (fieldForms, a chdir wrapper's directory). A word holding
+    // a substitution is left out: its text keeps the substitution's own whitespace (`<(git show $R)`), never escaped,
+    // and it is unknown with no `glob` reading already (`rest`).
+    const bareWord = (x.quoted === 'none' || x.refCtx === 'none') && !sub && x.procsub === undefined;
+    let escWs = false;
     // SUBSTITUTION HEAD (`globsHead`, K38): each substitution's splice place in the text (its K6 `subPos`), so a
     // pattern word holding one keeps it, as written, where it sits; `sp` is null (the word is never listed) when one
     // has no place (inside a `${…}` or `$((…))`), the places are out of order or the word holds a process substitution.
@@ -2762,6 +2773,7 @@ class Extractor {
         homeRef = ref;
       }
       const lit = x.text.slice(last, m.index);
+      if (bareWord && /[ \t\n]/.test(lit)) escWs = true;
       placeSubs(m.index);
       const next = [];
       const rn = m[1] || m[4];
@@ -2802,6 +2814,7 @@ class Extractor {
       last = re.lastIndex;
     }
     const tail = x.text.slice(last);
+    if (bareWord && /[ \t\n]/.test(tail)) escWs = true;
     placeSubs(x.text.length);
     const subsPlaced = !sub || (sp !== null && !spBad && si === sp.length);
     return alts.map((a) => {
@@ -2817,18 +2830,18 @@ class Extractor {
       // (`fb`). A word that also holds quoting beside an unquoted fill is already unknown (`mixed`); an escaped pattern
       // character reaches `mix` through K16's `globQuoted`, so it reads unknown, never as a wrong pattern.
       const pat = !!x.globUnknown || !!a.globbed || (x.quoted === 'none' && !!a.fb && parts.some((p) => GLOB_PATTERN_RE.test(p)));
-      const mix = !!a.qg || (pat && !!x.globQuoted);
+      const mix = !!a.qg || escWs || (pat && !!x.globQuoted);
       const glob = !other && pat && !mix;
       // `globMixed`: not `glob`, unknown only by its quoting, and bash globs it (an unquoted reference filled a pattern):
       // `parts` is the filled text, with no mark of which of its pattern characters were quoted (MIXED-QUOTING PATTERN).
-      const globMixed = !rest && !glob && !!a.gm;
+      const globMixed = !rest && !glob && (!!a.gm || (escWs && pat));
       const o = a.read ? { parts, unknown: other || pat || mix, changed: true, glob, read: true } : { parts, unknown: other || pat || mix, changed, glob };
       if (globMixed) o.globMixed = true;
       // `globHead`: unknown only by references left as written (`$PWD`, `$UNK`) and substitutions each at a known
       // place (`$(pwd)`, K38; no cap, no other expansion outside them), one word, and bash globs it (a pattern written
       // bare or filled by an unquoted reference): `parts[0]` is the filled text and `globHead` where each such
       // reference sits in it and where each substitution is spliced in (UNFILLED HEAD PATTERN).
-      if (a.uk && subsPlaced && !capped && !glob && !globMixed && parts.length === 1 && parts[0] === text && ((pat && !mix) || !!a.gm)) {
+      if (a.uk && subsPlaced && !capped && !escWs && !glob && !globMixed && parts.length === 1 && parts[0] === text && ((pat && !mix) || !!a.gm)) {
         const uk = [];
         for (let l = a.uk; l; l = l.prev) uk.push(l.at);
         uk.reverse();
@@ -5490,7 +5503,10 @@ function heredocText(h) {
 // QUOTED FILL INTO A PATTERN WORD and ASSEMBLED PATTERN (close review round 6, 2026-11-27; `expandWord`): a quoted
 // reference filled into a word holding an unquoted pattern character is unknown with no `glob` reading, listed in
 // `globsMixed`; a pattern no single unquoted value completes is a pattern. The scope (assembled patterns included,
-// the escaped-bracket reading kept unknown) and the tests were decided by a released pre-steer pass, recorded at:
+// the escaped-bracket reading kept unknown) and the tests were decided by a released pre-steer pass, recorded at the
+// pointer below. ESCAPED WHITESPACE BESIDE A FILL (close review round 7, 2026-11-27; `expandWord`): a bare word holding
+// a `$` and protected whitespace in its own text (`draft\ $P*`) is unknown with no `glob` reading, never split there.
+// Pre-steer pointer for the round-6 rules:
 /*
 presteer-evidence: reports/2026-11-27-presteer-filled-pattern-repair-evidence/presteer-release-1.json
 */

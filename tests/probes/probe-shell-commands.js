@@ -2648,6 +2648,22 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
   ok('PG29 FIX a quoted fill into a pattern word is unknown without ,g; a bracket assembled from unquoted fills is a pattern (marks and globs/globsMixed: a quoted fill stays in globsMixed for the key-read guard)',
     pg29.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
     JSON.stringify(pg29.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
+  // ESCAPED WHITESPACE BESIDE A FILL (close-review round 7, 2026-11-27): bash keeps an escaped space or tab in one field
+  // (`P=leaf; rm draft\ $P*` is the one pattern `draft leaf*`), while the split broke it into `draft` and `leaf*` (beside
+  // only `draft leaf1` outside the worktree goodnight let it through while bash removed it). Such a word is unknown
+  // without ,g, as the quoted form is; a pattern among its fields stays in globsMixed. Ground truth: reports/2026-11-24-
+  // close-review-2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled-evidence/r7-split-probe.txt.
+  // Control: cases 1-5 fail on 97c2c77e's lib; cases 6-10 read the same there (measured 2026-11-27).
+  const pg30 = [
+    ['P=leaf; rm draft\\ $P*', '0@1,2', '[[],[1,2]]'], ['P=leaf; rm draft\\ $P', '0@1,2', '[[],[]]'],
+    ['P=leaf; rm draft\\\t$P*', '0@1,2', '[[],[1,2]]'], ['P=leaf; rm $P\\ x*', '0@1,2', '[[],[1,2]]'],
+    ['rm $HOME/My\\ Docs/x', '0@1,2', '[[],[]]'], ['P=leaf; rm "draft "$P*', '0@1', '[[],[]]'],
+    ['P=leaf; rm $P*', '0@1,g1', '[[1],[]]'], ['rm draft\\ leaf*', '0@1,g1', '[[1],[]]'],
+    ['P=leaf; rm draft\\ "$P"*', '0@1', '[[],[1]]'], ["P=leaf; rm 'draft '$P*", '0@1', '[[],[]]'],
+  ];
+  ok('PG30 FIX a word holding an escaped space or tab beside a reference is unknown without ,g (its pattern fields stay in globsMixed); a quoted space, a plain fill and an escape with no reference read as before',
+    pg30.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
+    JSON.stringify(pg30.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
   // UNFILLED HEAD PATTERN (2026-11-27, the key-read guard's K36): a pattern word unknown only by references left as
   // written is listed in `globsHead` with each reference's place and whether its `$` is unquoted; a wholly quoted word,
   // a non-pattern value and a value holding whitespace are not; `--scoped` is unchanged. (A substitution beside it:
