@@ -546,6 +546,8 @@ expect("K41: X=k; cat openai_api_[j$X'l']ey in the secret dir", sbash("X=k; cat 
 expect('K41: X=k; cat "openai_api_"[j$X]ey in the secret dir', sbash('X=k; cat "openai_api_"[j$X]ey', secDir), 'block', S);
 expect('K41: X=ke; cat "openai_api_"$X? in the secret dir (no bracket)', sbash('X=ke; cat "openai_api_"$X?', secDir), 'block', S);
 expect('K41: cat .karakee[o$ZZ]-api-key (a secret file, an unassigned reference in a bracket)', sbash('cat .karakee[o$ZZ]-api-key', path.join(repo, 'docker')), 'block', S);
+expect("K41: X='openai_api_[jkl'; cat $X]\"e\"y (the value opens the bracket a written ] closes)", sbash("X='openai_api_[jkl'; cat $X]\"e\"y", secDir), 'block', S);
+expect("K41: X='openai_api_[jk'; cat $X'l]ey' (the ] quoted: literal, control)", sbash("X='openai_api_[jk'; cat $X'l]ey'", secDir), 'allow');
 expect('K41: X=k; cat "openai_api_[j$X"l"]ey" (the bracket quoted: literal, control)', sbash('X=k; cat "openai_api_[j$X"l"]ey"', secDir), 'allow');
 expect("K41: X=k; cat 'openai_api_[j'$X'l]ey' (the bracket quoted: literal, control)", sbash("X=k; cat 'openai_api_[j'$X'l]ey'", secDir), 'allow');
 // FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an

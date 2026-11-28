@@ -93,7 +93,8 @@ substitution fused into a component (`$(echo open)ai_api_ke?`) and to a director
 quiets operands no program opens, counts an assignment only where bash reads one, and keeps a brace word's double quotes.
 K41 reads every reference as `*`, a reference to a name the call assigns too, in a pattern word holding a quoted or escaped
 part (`X=k; cat openai_api_[j$X"l"]ey`), where the FILLED VALUES pass may never rebuild the word as a pattern.
-K41 also reads a bracket expression holding a reference or substitution whole as `*` in the gate, K39's and K40's readings.
+K41 also reads as `*`, in the gate, K39's and K40's readings, a bracket a reference or substitution may make or fill
+(one holding it, or one its value may open before a written `]`), through the component's last unquoted `]`.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6487,11 +6488,15 @@ K41_HEADER = r"""// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx
 // as `*` (assigned or not), so the component selects what any value there selects. And a reference (or substitution)
 // inside a bracket expression was read as `*`, which the bracket holds as one more member (`vau[k$X]t.txt` as
 // `vau[k*]t.txt`): no reading selected the protected name and the gate admitted nothing, so a configured secret file
-// was read with exit 0, the reference assigned or not, quoted or not. Now the gate, K39's and K40's readings read such
-// a bracket whole as `*` (an unquoted `[` to the next unquoted `]` past its first member; one left open, to its
-// component's end). Price: a false deny where the value cannot complete a protected name (`X=z; cat
-// openai_api_[j$X"l"]ey` beside openai_api_key). Not read (stated, as K40): a value holding `/` is read within the
-// component.
+// was read with exit 0, the reference assigned or not, quoted or not; and a value that opens a bracket a written `]`
+// closes (`X='openai_api_[jkl'; cat $X]"e"y`) was read as text beside a literal `]`. Now the gate, K39's and K40's
+// readings read as `*` a written bracket holding a reference or substitution, and a reference standing before an
+// unquoted `]` with no unquoted `[` between, each through the component's last unquoted `]` (a superset of the bracket
+// bash makes, wherever the value closes it); a written bracket holding one with no `]` after it, to the component's
+// end. Price: a false deny where the value cannot complete a protected name (`X=z; cat openai_api_[j$X"l"]ey` beside
+// openai_api_key). Not read (stated): a value holding `/` is read within the component (as K40); a value holding a
+// `[` before a written bracket (`X='openai_api_[j'; cat $X[k]"e"y`): the written `[` owns the `]`, since read from the
+// reference the component is a bare `*` run, which the name test never reads (K28 / K35).
 //
 """
 out = once(out, "// AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform\n",
@@ -6521,34 +6526,50 @@ out = once(out, "    if (kind !== 'D') for (let k = Math.max(a, 0); k < b; k++) 
            "    for (let k = Math.max(a, 0); k < b; k++) { quo[k] = 1; if (kind !== 'D') lit[k] = 1; }\n", 'K41-quo-mark')
 out = once(out, "  return { lit, stop };\n", "  return { lit, stop, quo };\n", 'K41-quo-return')
 out = once(out, "function fusedRefName(t, i, e) {\n",
-           "// K41: the bracket expressions in tok[from, to) holding a parameter reference or a substitution mark, each an\n"
-           "// [open, end) span read as `*`: bash may expand what sits in one to any text, `]` included, so the bracket selects\n"
-           "// what `*` selects within its component. A bracket opens at an unquoted `[` and closes at the next unquoted `]` past\n"
-           "// its first member; one left open runs to `to`. `quo` marks each quoted or escaped character (null: a backslash\n"
+           "// K41: the spans of tok[from, to) read as `*` because a parameter reference or a substitution mark may make or fill a\n"
+           "// bracket expression there: bash may expand it to any text, `[` and `]` included, so the bracket selects what `*`\n"
+           "// selects within its component. A written bracket (an unquoted `[`) holding one, and one standing where no bracket\n"
+           "// is open before an unquoted `]` with no unquoted `[` between (its value may open the bracket that `]` closes), each\n"
+           "// run to the component's last\n"
+           "// unquoted `]` (a superset of the bracket bash makes, wherever the value closes it); a written bracket holding one\n"
+           "// with no unquoted `]` after it runs to `to`. `quo` marks each quoted or escaped character (null: a backslash\n"
            "// escapes the character after it).\n"
            "function fusedBracketSpans(tok, from, to, quo, isRef, stop) {\n"
+           "  const live = (i) => !(quo !== null && quo[i]);\n"
+           "  let lastClose = -1;\n"
+           "  // opens[k]: the unquoted `[` in tok[from, from + k) (a reference before a written `[` opens no span: that `[` owns the\n"
+           "  // `]`, and read as `*` with it the component would be a bare run the name test never reads)\n"
+           "  const opens = new Uint32Array(to - from + 1);\n"
+           "  for (let i = from; i < to; i++) {\n"
+           "    opens[i - from + 1] = opens[i - from];\n"
+           "    if (quo === null && tok[i] === '\\\\') { if (i + 1 < to) opens[i - from + 2] = opens[i - from]; i++; continue; }\n"
+           "    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { for (let k = i + 1; k < e && k < to; k++) opens[k - from + 1] = opens[i - from]; i = e - 1; continue; } }\n"
+           "    if (tok[i] === ']' && live(i)) lastClose = i;\n"
+           "    if (tok[i] === '[' && live(i)) opens[i - from + 1]++;\n"
+           "  }\n"
            "  const spans = [];\n"
            "  let open = -1;\n"
-           "  let hit = false;\n"
            "  for (let i = from; i < to; i++) {\n"
            "    const c = tok[i];\n"
            "    if (quo === null && c === '\\\\') { i++; continue; }\n"
-           "    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { if (open !== -1) hit = true; i = e - 1; continue; } }\n"
-           "    if (c === FUSED_SUB || c === FUSED_ARITH) { if (open !== -1) hit = true; continue; }\n"
-           "    if (quo !== null && quo[i]) continue;\n"
-           "    if (c === '[' && open === -1) open = i;\n"
-           "    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) {\n"
-           "      if (hit) spans.push([open, i + 1]);\n"
-           "      open = -1;\n"
-           "      hit = false;\n"
+           "    const e = isRef(i) ? fusedRefEnd(tok, i, stop) : -1;\n"
+           "    if (e !== -1 || c === FUSED_SUB || c === FUSED_ARITH) {\n"
+           "      const st = open !== -1 ? open : i;\n"
+           "      const end = e !== -1 ? e : i + 1;\n"
+           "      if (lastClose > i && (open !== -1 || opens[lastClose - from] === opens[Math.min(end, to) - from])) { spans.push([st, lastClose + 1]); i = lastClose; open = -1; continue; }\n"
+           "      if (open !== -1) { spans.push([open, to]); return spans; }\n"
+           "      if (e !== -1) i = e - 1;\n"
+           "      continue;\n"
            "    }\n"
+           "    if (!live(i)) continue;\n"
+           "    if (c === '[' && open === -1) open = i;\n"
+           "    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) open = -1;\n"
            "  }\n"
-           "  if (open !== -1 && hit) spans.push([open, to]);\n"
            "  return spans;\n"
            "}\n"
            "function fusedRefName(t, i, e) {\n", 'K41-bracket-spans')
 out = once(out, "  for (let i = start; i < tok.length; i++) {\n    const c = tok[i];\n",
-           "  // K41: a bracket holding a reference is read as `*`.\n"
+           "  // K41: a bracket a reference may make or fill is read as `*`.\n"
            "  const brk = fusedBracketSpans(tok, start, tok.length, q === null ? null : q.quo, isRef, stop);\n"
            "  let bi = 0;\n"
            "  for (let i = start; i < tok.length; i++) {\n"
@@ -6560,8 +6581,8 @@ out = once(out, "  for (let i = start; i < tok.length; i++) {\n    const c = tok
            "    }\n"
            "    const c = tok[i];\n", 'K41-k39-brackets')
 out = once(out, "    for (let i = a; i < b; i++) {\n",
-           "    // K41: in a pattern word, a bracket holding a reference or a substitution is read as `*`.\n"
-           "    const brk = bare === true ? fusedBracketSpans(tok, a, b, q === null ? null : q.quo, isRef, stop) : [];\n"
+           "    // K41: a bracket a reference or a substitution may make or fill is read as `*`.\n"
+           "    const brk = fusedBracketSpans(tok, a, b, q === null ? null : q.quo, isRef, stop);\n"
            "    let bi = 0;\n"
            "    for (let i = a; i < b; i++) {\n"
            "      if (bi < brk.length && brk[bi][0] === i) {\n"
@@ -6574,24 +6595,30 @@ out = once(out, "    for (let i = a; i < b; i++) {\n",
 # The gate: a bracket holding a reference or substitution, outside quotes in one word component, is read as `*`.
 out = once(out, "function gateRefsStarred(text, subs) {\n  let out = '';\n  let any = false;\n  let sq = false;\n  let dq = false;\n",
            "function gateRefsStarred(text, subs) {\n  let out = '';\n  let any = false;\n  let sq = false;\n  let dq = false;\n"
-           "  // K41: the bracket open in this word component (`open`, where its `[` sits in `out`) and whether a reference or a\n"
-           "  // substitution sits in it (`hit`): such a bracket is read as `*`, one left open to the component's end.\n"
+           "  // K41: the bracket open in this word component (`open`, where its `[` sits in `out`), whether a reference or a\n"
+           "  // substitution sits in it (`hit`), and the first reference starred where no bracket was open (`ref`: its value may\n"
+           "  // open a bracket a later `]` closes). An unquoted `]` that closes either reads all of it, from there, as `*` (a later\n"
+           "  // `]` extends it: a superset of the bracket bash makes); a bracket holding one left open runs to the component's end.\n"
            "  let open = -1;\n"
            "  let hit = false;\n"
-           "  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; };\n",
+           "  let ref = -1;\n"
+           "  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; ref = -1; };\n"
+           "  const starAt = () => { if (open !== -1) hit = true; else if (ref === -1) ref = out.length; };\n",
            'K41-gate-state')
 out = once(out, "      if (e > 0) { out += '*'; any = true; i = e - 1; continue; }\n",
-           "      if (e > 0) { out += '*'; any = true; if (open !== -1) hit = true; i = e - 1; continue; }\n", 'K41-gate-ref')
+           "      if (e > 0) { starAt(); out += '*'; any = true; i = e - 1; continue; }\n", 'K41-gate-ref')
 out = once(out, "      out += '*';\n      any = true;\n      i = e;\n      continue;\n    }\n    out += c;\n  }\n"
            "  // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)\n",
-           "      out += '*';\n      any = true;\n      if (open !== -1) hit = true;\n      i = e;\n      continue;\n"
+           "      starAt();\n      out += '*';\n      any = true;\n      i = e;\n      continue;\n"
            "    } else if (!sq && !dq) {\n"
            "      // K41: unquoted whitespace, an operator or `/` ends the component; `]` past the first member shuts the bracket.\n"
            "      if (/[\\s;&|()<>\\/]/.test(c)) shut();\n"
-           "      else if (c === '[' && open === -1) open = out.length;\n"
-           "      else if (c === ']' && open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))) {\n"
-           "        if (hit) { out = out.slice(0, open) + '*'; open = -1; hit = false; continue; }\n"
+           "      else if (c === '[' && open === -1) { open = out.length; ref = -1; }\n"
+           "      else if (c === ']' && (ref !== -1 || (open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))))) {\n"
+           "        const from = ref !== -1 ? ref : hit ? open : -1;\n"
            "        open = -1;\n"
+           "        hit = false;\n"
+           "        if (from !== -1) { out = out.slice(0, from) + '*'; ref = from; continue; }\n"
            "      }\n"
            "    }\n"
            "    out += c;\n  }\n  shut();\n"
