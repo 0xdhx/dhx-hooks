@@ -91,6 +91,9 @@ known).
 K40 widens K39's reading to every Bash word (a reference beside literal text, `${UNK}openai_api_key`), to a read operand's
 substitution fused into a component (`$(echo open)ai_api_ke?`) and to a directory component (`docker/${UNK}secrets/*`),
 quiets operands no program opens, counts an assignment only where bash reads one, and keeps a brace word's double quotes.
+K41 reads every reference as `*`, a reference to a name the call assigns too, in a pattern word holding a quoted or escaped
+part (`X=k; cat openai_api_[j$X"l"]ey`), where the FILLED VALUES pass may never rebuild the word as a pattern.
+K41 also reads a bracket expression holding a reference or substitution whole as `*` in the gate, K39's and K40's readings.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6467,6 +6470,132 @@ for old, new, label in [
      "      if (m[i] === '0') continue;\n      let j = i;\n      while (j < m.length && m[j] === m[i]) j++;\n      list.push([i, j, m[i] === '2' ? 'D' : 'S']);\n      i = j - 1;\n", 'K40-brace-frags'),
 ]:
     out = once(out, old, new, label)
+
+# K41: AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (2026-11-28; hooks docs/decisions.md row of that date;
+# brief .planning/backlog/2026-11-27-key-read-guard-reads-an-assigned-reference-beside-quoting-in-a-bracket-pattern-as-
+# literal.md). K39 / K40 leave a reference to a name the call assigns as written, for the FILLED VALUES pass to rebuild
+# with its value; that pass rebuilds a pattern word only where the shared extractor lists it, and the extractor lists
+# no word holding quoting beside an unquoted fill of plain text and fills no word mixing single quotes with a reference.
+# So in a pattern word holding a quoted or escaped part every reference is read as `*`.
+K41_HEADER = r"""// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that
+// date; vendor transform K41). K39 and K40 keep a reference to a name the call assigns as written, so the FILLED VALUES
+// pass shows its value (K25 / K31 / K36 rebuild the word with it); that pass rebuilds a pattern word only where the
+// shared extractor lists it (`globs`, `globsMixed`, `globsHead`), and it lists none holding quoting beside an unquoted
+// fill of plain text (`X=k; cat openai_api_[j$X"l"]ey`, `X=ke; cat "openai_api_"$X?`) and fills none mixing single
+// quotes with a reference (`X=k; cat openai_api_[j$X'l']ey`): read as written they selected nothing and bash read the
+// secret with exit 0. Now, in a word bash pathname-expands that holds a quoted or escaped part, every reference is read
+// as `*` (assigned or not), so the component selects what any value there selects. And a reference (or substitution)
+// inside a bracket expression was read as `*`, which the bracket holds as one more member (`vau[k$X]t.txt` as
+// `vau[k*]t.txt`): no reading selected the protected name and the gate admitted nothing, so a configured secret file
+// was read with exit 0, the reference assigned or not, quoted or not. Now the gate, K39's and K40's readings read such
+// a bracket whole as `*` (an unquoted `[` to the next unquoted `]` past its first member; one left open, to its
+// component's end). Price: a false deny where the value cannot complete a protected name (`X=z; cat
+// openai_api_[j$X"l"]ey` beside openai_api_key). Not read (stated, as K40): a value holding `/` is read within the
+// component.
+//
+"""
+out = once(out, "// AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform\n",
+           K41_HEADER + "// AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform\n",
+           'K41-header')
+out = once(out, "function fusedRefName(t, i, e) {\n",
+           "// K41: the assigned names a reading keeps as written (see header): none in a pattern word (`bare`) whose quoting\n"
+           "// record shows a quoted or escaped part, where the FILLED VALUES pass may never rebuild the word as a pattern.\n"
+           "const FUSED_NO_NAMES = new Set();\n"
+           "function fusedKeptNames(q, bare) {\n"
+           "  if (bare === true && q !== null && q.stop.includes(1)) return FUSED_NO_NAMES;\n"
+           "  return fusedAssignedNames(bashCommandText);\n"
+           "}\n"
+           "function fusedRefName(t, i, e) {\n", 'K41-kept-names')
+out = once(out, "  const assigned = fusedAssignedNames(bashCommandText);\n  let out = '';\n  let any = false;\n  for (let i = start;",
+           "  // K41: called only for a pattern word.\n"
+           "  const assigned = fusedKeptNames(q, true);\n  let out = '';\n  let any = false;\n  for (let i = start;", 'K41-k39')
+out = once(out, "  const assigned = fusedAssignedNames(bashCommandText);\n  const star = (s) =>",
+           "  const assigned = fusedKeptNames(q, bare);\n  const star = (s) =>", 'K41-k40')
+# K41, the bracket half: a reference inside a bracket expression was read as `*`, which a bracket holds as one more
+# member (`vau[k$X]t.txt` as `vau[k*]t.txt`), so no reading selected the protected name and the gate admitted nothing
+# (a configured secret FILE read with exit 0, the reference assigned or not). Each reading now reads such a bracket whole
+# as `*`. The quoting record also marks every quoted character (`quo`: a double-quoted `[` opens no bracket).
+out = once(out, "  const lit = new Uint8Array(tok.length);\n",
+           "  const lit = new Uint8Array(tok.length);\n  const quo = new Uint8Array(tok.length);\n", 'K41-quo-alloc')
+out = once(out, "    if (kind !== 'D') for (let k = Math.max(a, 0); k < b; k++) lit[k] = 1;\n",
+           "    for (let k = Math.max(a, 0); k < b; k++) { quo[k] = 1; if (kind !== 'D') lit[k] = 1; }\n", 'K41-quo-mark')
+out = once(out, "  return { lit, stop };\n", "  return { lit, stop, quo };\n", 'K41-quo-return')
+out = once(out, "function fusedRefName(t, i, e) {\n",
+           "// K41: the bracket expressions in tok[from, to) holding a parameter reference or a substitution mark, each an\n"
+           "// [open, end) span read as `*`: bash may expand what sits in one to any text, `]` included, so the bracket selects\n"
+           "// what `*` selects within its component. A bracket opens at an unquoted `[` and closes at the next unquoted `]` past\n"
+           "// its first member; one left open runs to `to`. `quo` marks each quoted or escaped character (null: a backslash\n"
+           "// escapes the character after it).\n"
+           "function fusedBracketSpans(tok, from, to, quo, isRef, stop) {\n"
+           "  const spans = [];\n"
+           "  let open = -1;\n"
+           "  let hit = false;\n"
+           "  for (let i = from; i < to; i++) {\n"
+           "    const c = tok[i];\n"
+           "    if (quo === null && c === '\\\\') { i++; continue; }\n"
+           "    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { if (open !== -1) hit = true; i = e - 1; continue; } }\n"
+           "    if (c === FUSED_SUB || c === FUSED_ARITH) { if (open !== -1) hit = true; continue; }\n"
+           "    if (quo !== null && quo[i]) continue;\n"
+           "    if (c === '[' && open === -1) open = i;\n"
+           "    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) {\n"
+           "      if (hit) spans.push([open, i + 1]);\n"
+           "      open = -1;\n"
+           "      hit = false;\n"
+           "    }\n"
+           "  }\n"
+           "  if (open !== -1 && hit) spans.push([open, to]);\n"
+           "  return spans;\n"
+           "}\n"
+           "function fusedRefName(t, i, e) {\n", 'K41-bracket-spans')
+out = once(out, "  for (let i = start; i < tok.length; i++) {\n    const c = tok[i];\n",
+           "  // K41: a bracket holding a reference is read as `*`.\n"
+           "  const brk = fusedBracketSpans(tok, start, tok.length, q === null ? null : q.quo, isRef, stop);\n"
+           "  let bi = 0;\n"
+           "  for (let i = start; i < tok.length; i++) {\n"
+           "    if (bi < brk.length && brk[bi][0] === i) {\n"
+           "      if (!out.endsWith('*') || out.endsWith('\\\\*')) out += '*';\n"
+           "      any = true;\n"
+           "      i = brk[bi++][1] - 1;\n"
+           "      continue;\n"
+           "    }\n"
+           "    const c = tok[i];\n", 'K41-k39-brackets')
+out = once(out, "    for (let i = a; i < b; i++) {\n",
+           "    // K41: in a pattern word, a bracket holding a reference or a substitution is read as `*`.\n"
+           "    const brk = bare === true ? fusedBracketSpans(tok, a, b, q === null ? null : q.quo, isRef, stop) : [];\n"
+           "    let bi = 0;\n"
+           "    for (let i = a; i < b; i++) {\n"
+           "      if (bi < brk.length && brk[bi][0] === i) {\n"
+           "        starred = star(starred);\n"
+           "        written += tok.slice(i, brk[bi][1]);\n"
+           "        refs = true;\n"
+           "        i = brk[bi++][1] - 1;\n"
+           "        continue;\n"
+           "      }\n", 'K41-k40-brackets')
+# The gate: a bracket holding a reference or substitution, outside quotes in one word component, is read as `*`.
+out = once(out, "function gateRefsStarred(text, subs) {\n  let out = '';\n  let any = false;\n  let sq = false;\n  let dq = false;\n",
+           "function gateRefsStarred(text, subs) {\n  let out = '';\n  let any = false;\n  let sq = false;\n  let dq = false;\n"
+           "  // K41: the bracket open in this word component (`open`, where its `[` sits in `out`) and whether a reference or a\n"
+           "  // substitution sits in it (`hit`): such a bracket is read as `*`, one left open to the component's end.\n"
+           "  let open = -1;\n"
+           "  let hit = false;\n"
+           "  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; };\n",
+           'K41-gate-state')
+out = once(out, "      if (e > 0) { out += '*'; any = true; i = e - 1; continue; }\n",
+           "      if (e > 0) { out += '*'; any = true; if (open !== -1) hit = true; i = e - 1; continue; }\n", 'K41-gate-ref')
+out = once(out, "      out += '*';\n      any = true;\n      i = e;\n      continue;\n    }\n    out += c;\n  }\n"
+           "  // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)\n",
+           "      out += '*';\n      any = true;\n      if (open !== -1) hit = true;\n      i = e;\n      continue;\n"
+           "    } else if (!sq && !dq) {\n"
+           "      // K41: unquoted whitespace, an operator or `/` ends the component; `]` past the first member shuts the bracket.\n"
+           "      if (/[\\s;&|()<>\\/]/.test(c)) shut();\n"
+           "      else if (c === '[' && open === -1) open = out.length;\n"
+           "      else if (c === ']' && open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))) {\n"
+           "        if (hit) { out = out.slice(0, open) + '*'; open = -1; hit = false; continue; }\n"
+           "        open = -1;\n"
+           "      }\n"
+           "    }\n"
+           "    out += c;\n  }\n  shut();\n"
+           "  // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)\n", 'K41-gate-brackets')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

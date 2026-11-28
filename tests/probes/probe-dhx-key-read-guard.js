@@ -537,6 +537,17 @@ expect('K25: p=openai_api_ke?; cat $p', sbash('p=openai_api_ke?; cat $p', other)
 expect('FB: X=o; cat "$X"penai_api_[j-l]ey (a quoted fill beside a bracket keeps the rescan)', sbash('X=o; cat "$X"penai_api_[j-l]ey', other), 'block', S);
 expect("FB: X='openai_api_[j'; Z='l]ey'; cat $X-$Z (an assembled bracket)", sbash("X='openai_api_[j'; Z='l]ey'; cat $X-$Z", other), 'block', S);
 expect("FB: cat 'openai_api_[j-l]ey' (fully quoted: the literal name, control)", sbash("cat 'openai_api_[j-l]ey'", other), 'allow');
+// K41 (brief 2026-11-27-key-read-guard-reads-an-assigned-reference-beside-quoting-in-a-bracket-pattern-as-literal): a
+// pattern word holding quoting and a reference to a name the call assigns, which the extractor lists for no rescan, and a
+// bracket holding a reference, read as one more member. Bash expands each BLOCK spelling to the protected name (shell
+// oracle, reports/2026-11-28-key-read-guard-bracket-reference-evidence/oracle.out); every BLOCK cell exits 0 on e43157b2e.
+expect('K41: X=k; cat openai_api_[j$X"l"]ey in the secret dir', sbash('X=k; cat openai_api_[j$X"l"]ey', secDir), 'block', S);
+expect("K41: X=k; cat openai_api_[j$X'l']ey in the secret dir", sbash("X=k; cat openai_api_[j$X'l']ey", secDir), 'block', S);
+expect('K41: X=k; cat "openai_api_"[j$X]ey in the secret dir', sbash('X=k; cat "openai_api_"[j$X]ey', secDir), 'block', S);
+expect('K41: X=ke; cat "openai_api_"$X? in the secret dir (no bracket)', sbash('X=ke; cat "openai_api_"$X?', secDir), 'block', S);
+expect('K41: cat .karakee[o$ZZ]-api-key (a secret file, an unassigned reference in a bracket)', sbash('cat .karakee[o$ZZ]-api-key', path.join(repo, 'docker')), 'block', S);
+expect('K41: X=k; cat "openai_api_[j$X"l"]ey" (the bracket quoted: literal, control)', sbash('X=k; cat "openai_api_[j$X"l"]ey"', secDir), 'allow');
+expect("K41: X=k; cat 'openai_api_[j'$X'l]ey' (the bracket quoted: literal, control)", sbash("X=k; cat 'openai_api_[j'$X'l]ey'", secDir), 'allow');
 // FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an
 // escaped space inside its field (`X=key.txt; cat api\ $X` reads `api key.txt`), but the extractor split the filled text
 // at every whitespace, so this guard read `api` and `key.txt`, neither present, and let a secret-dir read through. The

@@ -351,6 +351,22 @@
 // (one unknown name); a word holding whitespace (`cat "my ${UNK}openai_api_key"`); an unknown program's output operand
 // fused with an expansion is checked as a read (`curl -o x/$(…)-y`, a false deny the corpus shows).
 //
+// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that
+// date; vendor transform K41). K39 and K40 keep a reference to a name the call assigns as written, so the FILLED VALUES
+// pass shows its value (K25 / K31 / K36 rebuild the word with it); that pass rebuilds a pattern word only where the
+// shared extractor lists it (`globs`, `globsMixed`, `globsHead`), and it lists none holding quoting beside an unquoted
+// fill of plain text (`X=k; cat openai_api_[j$X"l"]ey`, `X=ke; cat "openai_api_"$X?`) and fills none mixing single
+// quotes with a reference (`X=k; cat openai_api_[j$X'l']ey`): read as written they selected nothing and bash read the
+// secret with exit 0. Now, in a word bash pathname-expands that holds a quoted or escaped part, every reference is read
+// as `*` (assigned or not), so the component selects what any value there selects. And a reference (or substitution)
+// inside a bracket expression was read as `*`, which the bracket holds as one more member (`vau[k$X]t.txt` as
+// `vau[k*]t.txt`): no reading selected the protected name and the gate admitted nothing, so a configured secret file
+// was read with exit 0, the reference assigned or not, quoted or not. Now the gate, K39's and K40's readings read such
+// a bracket whole as `*` (an unquoted `[` to the next unquoted `]` past its first member; one left open, to its
+// component's end). Price: a false deny where the value cannot complete a protected name (`X=z; cat
+// openai_api_[j$X"l"]ey` beside openai_api_key). Not read (stated, as K40): a value holding `/` is read within the
+// component.
+//
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
 // naming a parent of a secret dir, a later relative word was judged from the payload cwd only: `cd "$(git rev-parse
@@ -886,6 +902,38 @@ function fusedAssignScan(t, from, to, depth, names) {
 // as `cat *` is, while bash opens the paths beside the directory itself. One under an operator (`${PWD##*/}`) can be
 // any text and is read as `*`, as is an inherited `$OLDPWD` (unknown, K24).
 const FUSED_SHOWN = new Set(['PWD', 'HOME']);
+// K41: the assigned names a reading keeps as written (see header): none in a pattern word (`bare`) whose quoting
+// record shows a quoted or escaped part, where the FILLED VALUES pass may never rebuild the word as a pattern.
+const FUSED_NO_NAMES = new Set();
+function fusedKeptNames(q, bare) {
+  if (bare === true && q !== null && q.stop.includes(1)) return FUSED_NO_NAMES;
+  return fusedAssignedNames(bashCommandText);
+}
+// K41: the bracket expressions in tok[from, to) holding a parameter reference or a substitution mark, each an
+// [open, end) span read as `*`: bash may expand what sits in one to any text, `]` included, so the bracket selects
+// what `*` selects within its component. A bracket opens at an unquoted `[` and closes at the next unquoted `]` past
+// its first member; one left open runs to `to`. `quo` marks each quoted or escaped character (null: a backslash
+// escapes the character after it).
+function fusedBracketSpans(tok, from, to, quo, isRef, stop) {
+  const spans = [];
+  let open = -1;
+  let hit = false;
+  for (let i = from; i < to; i++) {
+    const c = tok[i];
+    if (quo === null && c === '\\') { i++; continue; }
+    if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { if (open !== -1) hit = true; i = e - 1; continue; } }
+    if (c === FUSED_SUB || c === FUSED_ARITH) { if (open !== -1) hit = true; continue; }
+    if (quo !== null && quo[i]) continue;
+    if (c === '[' && open === -1) open = i;
+    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) {
+      if (hit) spans.push([open, i + 1]);
+      open = -1;
+      hit = false;
+    }
+  }
+  if (open !== -1 && hit) spans.push([open, to]);
+  return spans;
+}
 function fusedRefName(t, i, e) {
   const m = /^\$\{?([A-Za-z_]\w*)/.exec(t.slice(i, e));
   return m === null ? null : m[1];
@@ -901,16 +949,17 @@ function fusedQuoting(tok) {
   if (f === null || typeof f.of !== 'string' || !f.of.endsWith(tok)) return null;
   const off = f.of.length - tok.length;
   const lit = new Uint8Array(tok.length);
+  const quo = new Uint8Array(tok.length);
   const stop = new Uint8Array(tok.length + 1);
   for (const [from, to, kind] of f.list) {
     const a = from - off;
     const b = Math.min(to - off, tok.length);
     if (b <= 0) continue;
-    if (kind !== 'D') for (let k = Math.max(a, 0); k < b; k++) lit[k] = 1;
+    for (let k = Math.max(a, 0); k < b; k++) { quo[k] = 1; if (kind !== 'D') lit[k] = 1; }
     if (a >= 0) stop[a] = 1;
     stop[b] = 1;
   }
-  return { lit, stop };
+  return { lit, stop, quo };
 }
 // `tok` with each parameter reference in its last component read as `*`, the text before that component unchanged:
 // bash may expand the reference to any text, so the component selects what the pattern with `*` there selects. A
@@ -930,10 +979,20 @@ function fusedRefsAsAnyK39(tok) {
     if (isRef(i)) { const e = fusedRefEnd(tok, i, stop); if (e !== -1) { i = e - 1; continue; } }
     if (tok[i] === '/') start = i + 1;
   }
-  const assigned = fusedAssignedNames(bashCommandText);
+  // K41: called only for a pattern word.
+  const assigned = fusedKeptNames(q, true);
   let out = '';
   let any = false;
+  // K41: a bracket holding a reference is read as `*`.
+  const brk = fusedBracketSpans(tok, start, tok.length, q === null ? null : q.quo, isRef, stop);
+  let bi = 0;
   for (let i = start; i < tok.length; i++) {
+    if (bi < brk.length && brk[bi][0] === i) {
+      if (!out.endsWith('*') || out.endsWith('\\*')) out += '*';
+      any = true;
+      i = brk[bi++][1] - 1;
+      continue;
+    }
     const c = tok[i];
     if (q === null && c === '\\' && i + 1 < tok.length) { out += c + tok[i + 1]; i++; continue; }
     if (isRef(i)) {
@@ -1027,7 +1086,7 @@ function fusedRefsAsAny(tok, bare) {
     if (tok[i] === '/') { comps.push([start, i, false]); start = i + 1; } else if (FUSED_FRAG_SEP_RE.test(tok[i])) { comps.push([start, i, true]); start = i + 1; }
   }
   comps.push([start, tok.length, true]);
-  const assigned = fusedAssignedNames(bashCommandText);
+  const assigned = fusedKeptNames(q, bare);
   const star = (s) => (!s.endsWith('*') || s.endsWith('\\*') ? s + '*' : s);
   let out = '';
   let any = false;
@@ -1038,7 +1097,17 @@ function fusedRefsAsAny(tok, bare) {
     let text = false;
     let refs = false;
     let subsIn = false;
+    // K41: in a pattern word, a bracket holding a reference or a substitution is read as `*`.
+    const brk = bare === true ? fusedBracketSpans(tok, a, b, q === null ? null : q.quo, isRef, stop) : [];
+    let bi = 0;
     for (let i = a; i < b; i++) {
+      if (bi < brk.length && brk[bi][0] === i) {
+        starred = star(starred);
+        written += tok.slice(i, brk[bi][1]);
+        refs = true;
+        i = brk[bi++][1] - 1;
+        continue;
+      }
       const c = tok[i];
       if (q === null && c === '\\' && i + 1 < b) { starred += c + tok[i + 1]; written += c + tok[i + 1]; text = true; i++; continue; }
       if (subs && c === FUSED_SUB) { starred = star(starred); subsIn = true; continue; }
@@ -1110,6 +1179,11 @@ function gateRefsStarred(text, subs) {
   let any = false;
   let sq = false;
   let dq = false;
+  // K41: the bracket open in this word component (`open`, where its `[` sits in `out`) and whether a reference or a
+  // substitution sits in it (`hit`): such a bracket is read as `*`, one left open to the component's end.
+  let open = -1;
+  let hit = false;
+  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (!sq && c === '\\') { out += text.slice(i, i + 2); i++; continue; }
@@ -1118,17 +1192,27 @@ function gateRefsStarred(text, subs) {
     else if (!sq && c === '$') {
       // K40 (`subs`): a substitution (`$( … )`, `$(( … ))`) read as `*` too: bash splices its output there.
       const e = subs && text[i + 1] === '(' ? findParenClose(text, i + 2) + 1 : fusedRefEnd(text, i, null);
-      if (e > 0) { out += '*'; any = true; i = e - 1; continue; }
+      if (e > 0) { out += '*'; any = true; if (open !== -1) hit = true; i = e - 1; continue; }
     } else if (subs && !sq && c === '`') {
       let e = i + 1;
       while (e < text.length && text[e] !== '`') e += text[e] === '\\' ? 2 : 1;
       out += '*';
       any = true;
+      if (open !== -1) hit = true;
       i = e;
       continue;
+    } else if (!sq && !dq) {
+      // K41: unquoted whitespace, an operator or `/` ends the component; `]` past the first member shuts the bracket.
+      if (/[\s;&|()<>\/]/.test(c)) shut();
+      else if (c === '[' && open === -1) open = out.length;
+      else if (c === ']' && open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))) {
+        if (hit) { out = out.slice(0, open) + '*'; open = -1; hit = false; continue; }
+        open = -1;
+      }
     }
     out += c;
   }
+  shut();
   // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)
   return any ? out.replace(GATE_QUOTING_RE, '').replace(/\*{2,}/g, '*') : null;
 }
