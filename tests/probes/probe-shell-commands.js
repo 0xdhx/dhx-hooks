@@ -2664,6 +2664,20 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
   ok('PG30 FIX a word holding an escaped space or tab beside a reference is unknown without ,g (its pattern fields stay in globsMixed); a quoted space, a plain fill and an escape with no reference read as before',
     pg30.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
     JSON.stringify(pg30.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
+  // FIELD SPLITTING ON BASH'S DEFAULT IFS (close-review round 7, 2026-11-27, the closer's sibling finding): bash splits
+  // an unquoted fill on space, tab and newline only; the split used JavaScript's `\s`, which also broke a no-break
+  // space, a vertical tab, a form feed or a carriage return, so `P=$'draft\vleaf'; rm $P*` (bash: one pattern) read as
+  // `draft` and `leaf*` and goodnight let the removal through. Ground truth: reports/2026-11-24-extractor-pathname-
+  // expansion-evidence/gt-escws.out. Control: cases 1-5 fail on 0307fedb's lib; cases 6-8 read the same there.
+  const nwr = (s) => { const c = sc.extractCommands(s, FO).commands.find((x) => x.words[0] === 'rm'); return c ? c.words.length : -1; };
+  const pg31 = [
+    ['P=leaf; rm draft $P*', '0@1,g1', 2], ["P='draft leaf'; rm $P*", '0@1,g1', 2], ["P=$'draft\\vleaf'; rm $P*", '0@1,g1', 2],
+    ["P=$'a\\rb'; rm $P", '0', 2], ["P=$'a\\fb'; rm $P", '0', 2],
+    ['P="a b"; rm $P*', '0@1,2,g1,g2', 3], ["P=$'a\\tb'; rm $P", '0', 3], ["P=$'a\\nb'; rm $P", '0', 3],
+  ];
+  ok('PG31 FIX an unquoted fill splits on space, tab and newline only (bash\'s default IFS): a no-break space, vertical tab, form feed or carriage return stays inside the field',
+    pg31.every(([c, m, n]) => mq(c) === m && nwr(c) === n),
+    JSON.stringify(pg31.filter(([c, m, n]) => mq(c) !== m || nwr(c) !== n).map(([c]) => [c, mq(c), nwr(c)])));
   // UNFILLED HEAD PATTERN (2026-11-27, the key-read guard's K36): a pattern word unknown only by references left as
   // written is listed in `globsHead` with each reference's place and whether its `$` is unquoted; a wholly quoted word,
   // a non-pattern value and a value holding whitespace are not; `--scoped` is unchanged. (A substitution beside it:

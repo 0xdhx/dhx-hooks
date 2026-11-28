@@ -580,6 +580,20 @@ hook "$TP" "$WT" "$LED" "P=leaf; rm -f $GT/draft\\	\$P*"
 expect_deny "GW48 the same with an escaped tab: unknown, refused" "filled in at run time"
 hook "$TP" "$WT" "$LED" "rm -f $GT/draft\\ leaf*"
 expect_deny "GW49 control: the same word with no fill is a pattern matched outside the worktree" "$GT/draft leaf1"
+# GW50-GW52: a fill split on whitespace bash does not split on (close-review round 7, 2026-11-27, the closer's sibling
+# finding). Bash's default IFS is space, tab and newline; a no-break space or a vertical tab stays inside the field, so
+# `P=$'<dir>/draft\vleaf'; rm -f $P*` removes draft<VT>leaf1. The extractor split on JavaScript's \s, read two words
+# matching nothing, and goodnight allowed it. Control: GW50-GW52 are allowed on 0307fedb's extractor (the silent
+# allow); GW53, the no-break-space word with no fill, is denied on both.
+GN="$R/gw-ifs"; mkdir -p "$GN" && : > "$GN/draft"$' '"leaf1" && : > "$GN/draft"$'\v'"leaf1" || perr "mkdir gw-ifs"
+hook "$TP" "$WT" "$LED" "P=leaf; rm -f $GN/draft"$' '"\$P*"
+expect_deny "GW50 a no-break space beside a fill: one pattern, matched outside the worktree" "$GN/draft"$' '"leaf1"
+hook "$TP" "$WT" "$LED" "P='$GN/draft"$' '"leaf'; rm -f \$P*"
+expect_deny "GW51 a value holding a no-break space: one field, matched outside the worktree" "$GN/draft"$' '"leaf1"
+hook "$TP" "$WT" "$LED" "P=\$'$GN/draft\\vleaf'; rm -f \$P*"
+expect_deny "GW52 a value holding a vertical tab: one field, matched outside the worktree" "$GN/draft"
+hook "$TP" "$WT" "$LED" "rm -f $GN/draft"$' '"leaf*"
+expect_deny "GW53 control: the no-break-space word with no fill" "$GN/draft"$' '"leaf1"
 
 # ================================================================ the directory a relative deletion is resolved in
 # A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link

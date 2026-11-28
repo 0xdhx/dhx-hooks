@@ -2820,7 +2820,11 @@ class Extractor {
     return alts.map((a) => {
       const text = a.t + tail;
       let parts = text.split(ARG_SEP);
-      if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
+      // Bash's default IFS: space, tab and newline only. `\s` also broke a no-break space, a vertical tab, a form feed or
+      // a carriage return, which bash keeps inside the field (`P=$'draft\vleaf'; rm $P*` is one pattern), so a removal
+      // bash performs was read as two words matching nothing (close review round 7, 2026-11-27; the closer's sibling
+      // finding beside the escaped-whitespace one). A literal IFS is read unknown above.
+      if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/[ \t\n]+/)).filter((p) => p !== '');
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
       const rest = a.unknown || sub || capped || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       const other = rest || mixed;
@@ -5505,7 +5509,9 @@ function heredocText(h) {
 // `globsMixed`; a pattern no single unquoted value completes is a pattern. The scope (assembled patterns included,
 // the escaped-bracket reading kept unknown) and the tests were decided by a released pre-steer pass, recorded at the
 // pointer below. ESCAPED WHITESPACE BESIDE A FILL (close review round 7, 2026-11-27; `expandWord`): a bare word holding
-// a `$` and protected whitespace in its own text (`draft\ $P*`) is unknown with no `glob` reading, never split there.
+// a `$` and protected whitespace in its own text (`draft\ $P*`) is unknown with no `glob` reading, never split there;
+// an unquoted fill splits on bash's default IFS only (space, tab, newline), so a no-break space or a vertical tab stays
+// inside the field.
 // Pre-steer pointer for the round-6 rules:
 /*
 presteer-evidence: reports/2026-11-27-presteer-filled-pattern-repair-evidence/presteer-release-1.json
