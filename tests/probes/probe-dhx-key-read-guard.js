@@ -547,6 +547,10 @@ expect('K41: X=k; cat "openai_api_"[j$X]ey in the secret dir', sbash('X=k; cat "
 expect('K41: X=ke; cat "openai_api_"$X? in the secret dir (no bracket)', sbash('X=ke; cat "openai_api_"$X?', secDir), 'block', S);
 expect('K41: cat .karakee[o$ZZ]-api-key (a secret file, an unassigned reference in a bracket)', sbash('cat .karakee[o$ZZ]-api-key', path.join(repo, 'docker')), 'block', S);
 expect("K41: X='openai_api_[jkl'; cat $X]\"e\"y (the value opens the bracket a written ] closes)", sbash("X='openai_api_[jkl'; cat $X]\"e\"y", secDir), 'block', S);
+// Close review round 1 (operator tranche 2026-11-28): a value holding the `[` a written bracket's `]` closes. In the secret
+// dir the reviewer's case was refused from 2be0ae962 on (pinned here); beside the secret file it read the file on 2be0ae962.
+expect("K41: X='openai_api_[j'; cat $X[k]\"e\"y (the value's [ before a written bracket, in the secret dir)", sbash("X='openai_api_[j'; cat $X[k]\"e\"y", secDir), 'block', S);
+expect("K41: X='.karakeep-api-k[e'; cat $X[z]\"y\" (the value's [ before a written bracket, beside a secret file)", sbash("X='.karakeep-api-k[e'; cat $X[z]\"y\"", path.join(repo, 'docker')), 'block', S);
 expect("K41: X='openai_api_[jk'; cat $X'l]ey' (the ] quoted: literal, control)", sbash("X='openai_api_[jk'; cat $X'l]ey'", secDir), 'allow');
 expect('K41: X=k; cat "openai_api_[j$X"l"]ey" (the bracket quoted: literal, control)', sbash('X=k; cat "openai_api_[j$X"l"]ey"', secDir), 'allow');
 expect("K41: X=k; cat 'openai_api_[j'$X'l]ey' (the bracket quoted: literal, control)", sbash("X=k; cat 'openai_api_[j'$X'l]ey'", secDir), 'allow');

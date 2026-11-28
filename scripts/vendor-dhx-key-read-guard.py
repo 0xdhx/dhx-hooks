@@ -6493,10 +6493,11 @@ K41_HEADER = r"""// AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx
 // readings read as `*` a written bracket holding a reference or substitution, and a reference standing before an
 // unquoted `]` with no unquoted `[` between, each through the component's last unquoted `]` (a superset of the bracket
 // bash makes, wherever the value closes it); a written bracket holding one with no `]` after it, to the component's
-// end. Price: a false deny where the value cannot complete a protected name (`X=z; cat openai_api_[j$X"l"]ey` beside
-// openai_api_key). Not read (stated): a value holding `/` is read within the component (as K40); a value holding a
-// `[` before a written bracket (`X='openai_api_[j'; cat $X[k]"e"y`): the written `[` owns the `]`, since read from the
-// reference the component is a bare `*` run, which the name test never reads (K28 / K35).
+// end; and a written bracket holding none, after a reference that stood where no bracket was open, as `?` (the value
+// may hold the `[` its `]` closes: `X='vau[l'; cat $X[m]"t".txt` reads `vault.txt`; close review round 1, operator
+// tranche 2026-11-28). Price: a false deny where the value cannot complete a protected name (`X=z; cat
+// openai_api_[j$X"l"]ey` beside openai_api_key). Not read (stated): a value holding `/` is read within the component
+// (as K40).
 //
 """
 out = once(out, "// AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform\n",
@@ -6549,6 +6550,9 @@ out = once(out, "function fusedRefName(t, i, e) {\n",
            "  }\n"
            "  const spans = [];\n"
            "  let open = -1;\n"
+           "  // a reference stood where no bracket was open: its value may hold the `[` the next written bracket's `]` closes, so\n"
+           "  // that bracket (no reference in it) reads as `?`, one character of any kind\n"
+           "  let before = false;\n"
            "  for (let i = from; i < to; i++) {\n"
            "    const c = tok[i];\n"
            "    if (quo === null && c === '\\\\') { i++; continue; }\n"
@@ -6558,12 +6562,17 @@ out = once(out, "function fusedRefName(t, i, e) {\n",
            "      const end = e !== -1 ? e : i + 1;\n"
            "      if (lastClose > i && (open !== -1 || opens[lastClose - from] === opens[Math.min(end, to) - from])) { spans.push([st, lastClose + 1]); i = lastClose; open = -1; continue; }\n"
            "      if (open !== -1) { spans.push([open, to]); return spans; }\n"
+           "      before = true;\n"
            "      if (e !== -1) i = e - 1;\n"
            "      continue;\n"
            "    }\n"
            "    if (!live(i)) continue;\n"
            "    if (c === '[' && open === -1) open = i;\n"
-           "    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) open = -1;\n"
+           "    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) {\n"
+           "      if (before) spans.push([open, i + 1, '?']);\n"
+           "      open = -1;\n"
+           "      before = false;\n"
+           "    }\n"
            "  }\n"
            "  return spans;\n"
            "}\n"
@@ -6574,7 +6583,8 @@ out = once(out, "  for (let i = start; i < tok.length; i++) {\n    const c = tok
            "  let bi = 0;\n"
            "  for (let i = start; i < tok.length; i++) {\n"
            "    if (bi < brk.length && brk[bi][0] === i) {\n"
-           "      if (!out.endsWith('*') || out.endsWith('\\\\*')) out += '*';\n"
+           "      if (brk[bi][2] === '?') out += '?';\n"
+           "      else if (!out.endsWith('*') || out.endsWith('\\\\*')) out += '*';\n"
            "      any = true;\n"
            "      i = brk[bi++][1] - 1;\n"
            "      continue;\n"
@@ -6586,7 +6596,7 @@ out = once(out, "    for (let i = a; i < b; i++) {\n",
            "    let bi = 0;\n"
            "    for (let i = a; i < b; i++) {\n"
            "      if (bi < brk.length && brk[bi][0] === i) {\n"
-           "        starred = star(starred);\n"
+           "        starred = brk[bi][2] === '?' ? starred + '?' : star(starred);\n"
            "        written += tok.slice(i, brk[bi][1]);\n"
            "        refs = true;\n"
            "        i = brk[bi++][1] - 1;\n"
@@ -6602,7 +6612,9 @@ out = once(out, "function gateRefsStarred(text, subs) {\n  let out = '';\n  let 
            "  let open = -1;\n"
            "  let hit = false;\n"
            "  let ref = -1;\n"
-           "  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; ref = -1; };\n"
+           "  // `qb`: the open bracket was written after such a reference, which may hold the `[` its `]` closes: read as `?`\n"
+           "  let qb = false;\n"
+           "  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; ref = -1; qb = false; };\n"
            "  const starAt = () => { if (open !== -1) hit = true; else if (ref === -1) ref = out.length; };\n",
            'K41-gate-state')
 out = once(out, "      if (e > 0) { out += '*'; any = true; i = e - 1; continue; }\n",
@@ -6613,12 +6625,16 @@ out = once(out, "      out += '*';\n      any = true;\n      i = e;\n      conti
            "    } else if (!sq && !dq) {\n"
            "      // K41: unquoted whitespace, an operator or `/` ends the component; `]` past the first member shuts the bracket.\n"
            "      if (/[\\s;&|()<>\\/]/.test(c)) shut();\n"
-           "      else if (c === '[' && open === -1) { open = out.length; ref = -1; }\n"
+           "      else if (c === '[' && open === -1) { open = out.length; qb = ref !== -1; ref = -1; }\n"
            "      else if (c === ']' && (ref !== -1 || (open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))))) {\n"
            "        const from = ref !== -1 ? ref : hit ? open : -1;\n"
+           "        const at = open;\n"
+           "        const q = qb && !hit;\n"
            "        open = -1;\n"
            "        hit = false;\n"
+           "        qb = false;\n"
            "        if (from !== -1) { out = out.slice(0, from) + '*'; ref = from; continue; }\n"
+           "        if (q && at !== -1) { out = out.slice(0, at) + '?'; continue; }\n"
            "      }\n"
            "    }\n"
            "    out += c;\n  }\n  shut();\n"

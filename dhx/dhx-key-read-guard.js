@@ -366,10 +366,11 @@
 // readings read as `*` a written bracket holding a reference or substitution, and a reference standing before an
 // unquoted `]` with no unquoted `[` between, each through the component's last unquoted `]` (a superset of the bracket
 // bash makes, wherever the value closes it); a written bracket holding one with no `]` after it, to the component's
-// end. Price: a false deny where the value cannot complete a protected name (`X=z; cat openai_api_[j$X"l"]ey` beside
-// openai_api_key). Not read (stated): a value holding `/` is read within the component (as K40); a value holding a
-// `[` before a written bracket (`X='openai_api_[j'; cat $X[k]"e"y`): the written `[` owns the `]`, since read from the
-// reference the component is a bare `*` run, which the name test never reads (K28 / K35).
+// end; and a written bracket holding none, after a reference that stood where no bracket was open, as `?` (the value
+// may hold the `[` its `]` closes: `X='vau[l'; cat $X[m]"t".txt` reads `vault.txt`; close review round 1, operator
+// tranche 2026-11-28). Price: a false deny where the value cannot complete a protected name (`X=z; cat
+// openai_api_[j$X"l"]ey` beside openai_api_key). Not read (stated): a value holding `/` is read within the component
+// (as K40).
 //
 // AN UNKNOWN HEAD IN THE DIRECTORY SET (dhx, 2026-11-25 — hooks docs/decisions.md row of that date; vendor transform
 // K28). K26 stepped an unknown cd target only to the secret dirs its literal tail ENDS, so with no tail, or a tail
@@ -936,6 +937,9 @@ function fusedBracketSpans(tok, from, to, quo, isRef, stop) {
   }
   const spans = [];
   let open = -1;
+  // a reference stood where no bracket was open: its value may hold the `[` the next written bracket's `]` closes, so
+  // that bracket (no reference in it) reads as `?`, one character of any kind
+  let before = false;
   for (let i = from; i < to; i++) {
     const c = tok[i];
     if (quo === null && c === '\\') { i++; continue; }
@@ -945,12 +949,17 @@ function fusedBracketSpans(tok, from, to, quo, isRef, stop) {
       const end = e !== -1 ? e : i + 1;
       if (lastClose > i && (open !== -1 || opens[lastClose - from] === opens[Math.min(end, to) - from])) { spans.push([st, lastClose + 1]); i = lastClose; open = -1; continue; }
       if (open !== -1) { spans.push([open, to]); return spans; }
+      before = true;
       if (e !== -1) i = e - 1;
       continue;
     }
     if (!live(i)) continue;
     if (c === '[' && open === -1) open = i;
-    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) open = -1;
+    else if (c === ']' && open !== -1 && i > open + 1 && !(i === open + 2 && /[!^]/.test(tok[open + 1]))) {
+      if (before) spans.push([open, i + 1, '?']);
+      open = -1;
+      before = false;
+    }
   }
   return spans;
 }
@@ -1008,7 +1017,8 @@ function fusedRefsAsAnyK39(tok) {
   let bi = 0;
   for (let i = start; i < tok.length; i++) {
     if (bi < brk.length && brk[bi][0] === i) {
-      if (!out.endsWith('*') || out.endsWith('\\*')) out += '*';
+      if (brk[bi][2] === '?') out += '?';
+      else if (!out.endsWith('*') || out.endsWith('\\*')) out += '*';
       any = true;
       i = brk[bi++][1] - 1;
       continue;
@@ -1122,7 +1132,7 @@ function fusedRefsAsAny(tok, bare) {
     let bi = 0;
     for (let i = a; i < b; i++) {
       if (bi < brk.length && brk[bi][0] === i) {
-        starred = star(starred);
+        starred = brk[bi][2] === '?' ? starred + '?' : star(starred);
         written += tok.slice(i, brk[bi][1]);
         refs = true;
         i = brk[bi++][1] - 1;
@@ -1206,7 +1216,9 @@ function gateRefsStarred(text, subs) {
   let open = -1;
   let hit = false;
   let ref = -1;
-  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; ref = -1; };
+  // `qb`: the open bracket was written after such a reference, which may hold the `[` its `]` closes: read as `?`
+  let qb = false;
+  const shut = () => { if (open !== -1 && hit) out = out.slice(0, open) + '*'; open = -1; hit = false; ref = -1; qb = false; };
   const starAt = () => { if (open !== -1) hit = true; else if (ref === -1) ref = out.length; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -1228,12 +1240,16 @@ function gateRefsStarred(text, subs) {
     } else if (!sq && !dq) {
       // K41: unquoted whitespace, an operator or `/` ends the component; `]` past the first member shuts the bracket.
       if (/[\s;&|()<>\/]/.test(c)) shut();
-      else if (c === '[' && open === -1) { open = out.length; ref = -1; }
+      else if (c === '[' && open === -1) { open = out.length; qb = ref !== -1; ref = -1; }
       else if (c === ']' && (ref !== -1 || (open !== -1 && out.length > open + 1 && !(out.length === open + 2 && /[!^]/.test(out[open + 1]))))) {
         const from = ref !== -1 ? ref : hit ? open : -1;
+        const at = open;
+        const q = qb && !hit;
         open = -1;
         hit = false;
+        qb = false;
         if (from !== -1) { out = out.slice(0, from) + '*'; ref = from; continue; }
+        if (q && at !== -1) { out = out.slice(0, at) + '?'; continue; }
       }
     }
     out += c;
