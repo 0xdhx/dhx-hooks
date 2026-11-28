@@ -99,7 +99,7 @@ K42 cuts a pattern word into fragments at every wordFragments separator but whit
 hands it one shell word whose whitespace bash kept, so `cat draft\\ leaf*` is the one pattern `draft leaf*`.
 K43 gives a pattern word holding `.ssh` / `.aws` / `id_` the pattern tests too (`cat ~/.ssh*/*`), and judges each word K40
 reads again with a reference leading a component before a `.` read as the empty text (`cat ~/${U}.aws/credentials`).
-K44 judges a pattern word once more with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`,
+K44 judges a word once more with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`,
 through every reading `~` takes (`cat $HOME/.a?s/credentials`), the word's quoting record carried over.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
@@ -6735,17 +6735,18 @@ out = once(out,
 # docs/prompts/2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home-prompt.md). The guard
 # resolved `~` in a word (expandHome) but ran its directory tests only on a fragment holding no `$`, and K39 / K40 keep
 # a plain `$HOME` as written (FUSED_SHOWN), so `cat $HOME/.a?s/credentials`, `cat $HOME/.s?h/*`, `cat $HOME/.ssh*/*` and
-# `cat ${HOME}/<secret dir>/*` read with exit 0 while the same words led by `~` were refused. Now namesKey also judges
-# a pattern word with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`, through
+# `cat ${HOME}/<secret dir>/*` read with exit 0 while the same words led by `~` were refused (a literal
+# `cat $HOME/<secret dir>/<name>` too, by the 2026-11-28 extension commit). Now namesKey also judges a word with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`, through
 # every reading `~` takes. A HOME the call assigns does not stop it: as K34's `cd ~` steps to each HOME value AND keeps
 # the home directory, the assigned values' readings stand beside this one (a false deny only, never a miss).
 K44_HEADER = r"""// A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform
 // K44). The guard resolved a leading `~` (expandHome) but ran its directory tests only on a fragment holding no `$`, and
 // K39 / K40 keep a plain `$HOME` as written (FUSED_SHOWN), so no reading turned it into the home directory: `cat
 // $HOME/.a?s/credentials`, `cat "$HOME"/.s?h/*`, `cat $HOME/.ssh*/*` and `cat ${HOME}/<secret dir>/*` read with exit 0
-// while the same words led by `~` were refused. Now namesKey also judges a pattern word (one bash pathname-expands)
-// once more with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`),
-// before a `/`, read as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
+// while the same words led by `~` were refused, and a literal word (`cat $HOME/<secret dir>/<any name>`) took no
+// directory test either. Now namesKey also judges a word once more with each plain `$HOME` / `${HOME}` that leads
+// it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`), before a `/`, read
+// as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
 // takes then applies (namesKey on the new text, its quoting record carried over, the `~` unquoted). A `$` the record
 // marks single-quoted or escaped is text and stays. Not in a Read / Grep tool path, where `$` is text. A HOME the call
 // assigns does not stop it: as K34's `cd ~` steps to each HOME value and keeps the home directory, the assigned values'
@@ -6767,7 +6768,7 @@ out = once(out,
 out = once(out, "function namesKey(tok, bare) {\n  if (namesKeyAsWritten(tok, bare)) return true;\n",
            "function namesKey(tok, bare) {\n  if (namesKeyAsWritten(tok, bare)) return true;\n"
            "  // K44: a plain `$HOME` leading the word (or a `=` / `:` part) before a `/` read as `~`, through every reading\n"
-           "  if (bare === true && namesKeyHomeLed(tok, bare)) return true;\n", 'K44-names-key')
+           "  if (namesKeyHomeLed(tok, bare)) return true;\n", 'K44-names-key')
 K44_FN = r"""// K44: `tok` with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:`, before a `/` read as `~` (a
 // `$` the quoting record marks single-quoted or escaped is text and stays), as { text, frags }: the record (fusedFrags'
 // shape) carried over to the new text, the `~` itself unquoted; frags null when no record covers `tok`. null when

@@ -355,9 +355,10 @@
 // K44). The guard resolved a leading `~` (expandHome) but ran its directory tests only on a fragment holding no `$`, and
 // K39 / K40 keep a plain `$HOME` as written (FUSED_SHOWN), so no reading turned it into the home directory: `cat
 // $HOME/.a?s/credentials`, `cat "$HOME"/.s?h/*`, `cat $HOME/.ssh*/*` and `cat ${HOME}/<secret dir>/*` read with exit 0
-// while the same words led by `~` were refused. Now namesKey also judges a pattern word (one bash pathname-expands)
-// once more with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`),
-// before a `/`, read as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
+// while the same words led by `~` were refused, and a literal word (`cat $HOME/<secret dir>/<any name>`) took no
+// directory test either. Now namesKey also judges a word once more with each plain `$HOME` / `${HOME}` that leads
+// it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`), before a `/`, read
+// as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
 // takes then applies (namesKey on the new text, its quoting record carried over, the `~` unquoted). A `$` the record
 // marks single-quoted or escaped is text and stays. Not in a Read / Grep tool path, where `$` is text. A HOME the call
 // assigns does not stop it: as K34's `cd ~` steps to each HOME value and keeps the home directory, the assigned values'
@@ -1307,7 +1308,7 @@ function gateRefsStarred(text, subs) {
 function namesKey(tok, bare) {
   if (namesKeyAsWritten(tok, bare)) return true;
   // K44: a plain `$HOME` leading the word (or a `=` / `:` part) before a `/` read as `~`, through every reading
-  if (bare === true && namesKeyHomeLed(tok, bare)) return true;
+  if (namesKeyHomeLed(tok, bare)) return true;
   if (bare === true) {
     const k39 = fusedRefsAsAnyK39(tok);
     if (k39 !== null && namesKeyAsWritten(k39, true)) return true;

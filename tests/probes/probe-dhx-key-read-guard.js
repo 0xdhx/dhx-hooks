@@ -624,6 +624,10 @@ expect('K44: cat $HOME/.ssh*/config (selects no key)', bash('cat $HOME/.ssh*/con
 expect('K44: cat $HOME/.sshrc* (selects no .ssh)', bash('cat $HOME/.sshrc*'), 'allow');
 expect('K44: cat $HOME/.aws/config', bash('cat $HOME/.aws/config'), 'allow');
 expect('K44: cat $HOME/*/README.md (selects nothing protected)', bash('cat $HOME/*/README.md'), 'allow');
+// K44 extension (2026-11-28): a literal word led by `$HOME` takes the directory tests a `~` takes. Exits 0 on 312142bca.
+expect('K44: cat ${HOME}/../repo/docker/secrets/newname (a literal path into a configured secret dir under HOME)', bash('cat ${HOME}/../repo/docker/secrets/newname'), 'block', S, homeEnv);
+expect('K44: cat ~/../repo/docker/secrets/newname (control)', bash('cat ~/../repo/docker/secrets/newname'), 'block', S, homeEnv);
+expect('K44: cat $HOME/../repo/docker/README.md (outside the secret dir)', bash('cat $HOME/../repo/docker/README.md'), 'allow', undefined, homeEnv);
 expect('K44: cat "$HOME/.a?s/credentials" (a quoted pattern is literal)', bash('cat "$HOME/.a?s/credentials"'), 'allow');
 expect("K44: cat '$HOME'/.s?h/* (a single-quoted $ is text)", bash("cat '$HOME'/.s?h/*"), 'allow');
 expect('K44: cat \\$HOME/.s?h/* (an escaped $ is text)', bash('cat \\$HOME/.s?h/*'), 'allow');
@@ -1784,7 +1788,7 @@ const NO_K43_EMPTY = ['  const none = fusedRefsAsAny(tok, bare, true);\n', '  co
 expectMutant('negative control: without the K43 pattern tests, cat ~/.ssh*/* passes', mutant('no-k43-pattern', [NO_K43_PATTERN]), bash('cat ~/.ssh*/*'), 'allow');
 expectMutant('negative control: without the K43 empty reading, cat ~/${U}.aws/credentials passes', mutant('no-k43-empty', [NO_K43_EMPTY]), bash('cat ~/${U}.aws/credentials'), 'allow');
 // K44 negative control: the reading of a word led by a plain `$HOME` as `~`.
-const NO_K44_HOME = ['  if (bare === true && namesKeyHomeLed(tok, bare)) return true;\n', ''];
+const NO_K44_HOME = ['  if (namesKeyHomeLed(tok, bare)) return true;\n', ''];
 expectMutant('negative control: without the K44 home reading, cat $HOME/.a?s/credentials passes', mutant('no-k44-home', [NO_K44_HOME]), bash('cat $HOME/.a?s/credentials'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
