@@ -537,6 +537,15 @@ expect('K25: p=openai_api_ke?; cat $p', sbash('p=openai_api_ke?; cat $p', other)
 expect('FB: X=o; cat "$X"penai_api_[j-l]ey (a quoted fill beside a bracket keeps the rescan)', sbash('X=o; cat "$X"penai_api_[j-l]ey', other), 'block', S);
 expect("FB: X='openai_api_[j'; Z='l]ey'; cat $X-$Z (an assembled bracket)", sbash("X='openai_api_[j'; Z='l]ey'; cat $X-$Z", other), 'block', S);
 expect("FB: cat 'openai_api_[j-l]ey' (fully quoted: the literal name, control)", sbash("cat 'openai_api_[j-l]ey'", other), 'allow');
+// FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an
+// escaped space inside its field (`X=key.txt; cat api\ $X` reads `api key.txt`), but the extractor split the filled text
+// at every whitespace, so this guard read `api` and `key.txt`, neither present, and let a secret-dir read through. The
+// extractor now splits only at IFS whitespace a fill brought in. Control: a value holding a space splits as bash splits it
+// (`X='api key.txt'; cat $X` reads `api` and `key.txt`). The first two allowed on 0307fedb's lib (measured 2026-11-28).
+fs.writeFileSync(path.join(secDir, 'api key.txt'), 'THROWAWAY\n');
+expect('FS: X=key.txt; cat api\\ $X standing in the secret dir (an escaped space beside a fill: one field)', sbash('X=key.txt; cat api\\ $X', secDir), 'block', S);
+expect('FS: X=i; cat ap$X\\ key.txt standing in the secret dir (the fill before the escaped space)', sbash('X=i; cat ap$X\\ key.txt', secDir), 'block', S);
+expect("FS: X='api key.txt'; cat $X standing in the secret dir (a value's space splits: neither field exists, control)", sbash("X='api key.txt'; cat $X", secDir), 'allow');
 expect('K25: d=~/.s?h; cat $d/*', bash('d=~/.s?h; cat $d/*'), 'block', K);
 expect('K25: d=~/.a?s/cred*; cat $d', bash('d=~/.a?s/cred*; cat $d'), 'block', K);
 expect('K25: p=openai_api_ke?; cat < $p (an input redirect)', sbash('p=openai_api_ke?; cat < $p', other), 'block', S);

@@ -2648,22 +2648,24 @@ console.log('--- a default bash uses is unknown AND read (brief 2026-11-24-git-g
   ok('PG29 FIX a quoted fill into a pattern word is unknown without ,g; a bracket assembled from unquoted fills is a pattern (marks and globs/globsMixed: a quoted fill stays in globsMixed for the key-read guard)',
     pg29.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
     JSON.stringify(pg29.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
-  // ESCAPED WHITESPACE BESIDE A FILL (close-review round 7, 2026-11-27): bash keeps an escaped space or tab in one field
-  // (`P=leaf; rm draft\ $P*` is the one pattern `draft leaf*`), while the split broke it into `draft` and `leaf*` (beside
-  // only `draft leaf1` outside the worktree goodnight let it through while bash removed it). Such a word is unknown
-  // without ,g, as the quoted form is; a pattern among its fields stays in globsMixed. Ground truth: reports/2026-11-24-
-  // close-review-2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled-evidence/r7-split-probe.txt.
-  // Control: cases 1-5 fail on 97c2c77e's lib; cases 6-10 read the same there (measured 2026-11-27).
+  // FIELD SPLITTING AT FILL BREAKS (close-review rounds 7 and 8, 2026-11-27/28; operator ruling: branch (b)): bash splits an
+  // unquoted word only at IFS whitespace a fill brought in, so an escaped space or tab stays inside its field
+  // (`P=leaf; rm draft\ $P*` is the one pattern `draft leaf*`; beside only `draft leaf1` outside the worktree goodnight
+  // had let it through while bash removed it), and a value's space still splits (`P='a b'; rm x\ $P` is `x a`, `b`).
+  // Ground truth: reports/2026-11-24-extractor-pathname-expansion-evidence/gt-escws.out. Control: cases 1-5 and 11-12
+  // fail on 0307fedb's lib; cases 6-10 read the same there (measured 2026-11-28).
+  const wds = (s) => { const c = sc.extractCommands(s, FO).commands.find((x) => x.words[0] === 'rm'); return c ? JSON.stringify(c.words.slice(1)) : 'none'; };
   const pg30 = [
-    ['P=leaf; rm draft\\ $P*', '0@1,2', '[[],[1,2]]'], ['P=leaf; rm draft\\ $P', '0@1,2', '[[],[]]'],
-    ['P=leaf; rm draft\\\t$P*', '0@1,2', '[[],[1,2]]'], ['P=leaf; rm $P\\ x*', '0@1,2', '[[],[1,2]]'],
-    ['rm $HOME/My\\ Docs/x', '0@1,2', '[[],[]]'], ['P=leaf; rm "draft "$P*', '0@1', '[[],[]]'],
-    ['P=leaf; rm $P*', '0@1,g1', '[[1],[]]'], ['rm draft\\ leaf*', '0@1,g1', '[[1],[]]'],
-    ['P=leaf; rm draft\\ "$P"*', '0@1', '[[],[1]]'], ["P=leaf; rm 'draft '$P*", '0@1', '[[],[]]'],
+    ['P=leaf; rm draft\\ $P*', '0@1,g1', '[[1],[]]', '["draft leaf*"]'], ['P=leaf; rm draft\\ $P', '0', '[[],[]]', '["draft leaf"]'],
+    ['P=leaf; rm draft\\\t$P*', '0@1,g1', '[[1],[]]', '["draft\\tleaf*"]'], ['P=leaf; rm $P\\ x*', '0@1,g1', '[[1],[]]', '["leaf x*"]'],
+    ['rm $HOME/My\\ Docs/x', '0', '[[],[]]', '["$HOME/My Docs/x"]'], ['P=leaf; rm "draft "$P*', '0@1', '[[],[]]', '["draft leaf*"]'],
+    ['P=leaf; rm $P*', '0@1,g1', '[[1],[]]', '["leaf*"]'], ['rm draft\\ leaf*', '0@1,g1', '[[1],[]]', '["draft leaf*"]'],
+    ['P=leaf; rm draft\\ "$P"*', '0@1', '[[],[1]]', '["draft leaf*"]'], ["P=leaf; rm 'draft '$P*", '0@1', '[[],[]]', '["draft $P*"]'],
+    ["P='a b'; rm x\\ $P", '0', '[[],[]]', '["x a","b"]'], ["P=' a'; rm x\\ $P", '0', '[[],[]]', '["x ","a"]'],
   ];
-  ok('PG30 FIX a word holding an escaped space or tab beside a reference is unknown without ,g (its pattern fields stay in globsMixed); a quoted space, a plain fill and an escape with no reference read as before',
-    pg30.every(([c, m, g]) => mq(c) === m && gmx(c) === g),
-    JSON.stringify(pg30.filter(([c, m, g]) => mq(c) !== m || gmx(c) !== g).map(([c]) => [c, mq(c), gmx(c)])));
+  ok('PG30 FIX a bare word splits only at IFS whitespace a fill brought in: an escaped space or tab stays in its field (exact pattern, ,g), a value\'s space still splits; quoted and fill-free words read as before',
+    pg30.every(([c, m, g, w]) => mq(c) === m && gmx(c) === g && wds(c) === w),
+    JSON.stringify(pg30.filter(([c, m, g, w]) => mq(c) !== m || gmx(c) !== g || wds(c) !== w).map(([c]) => [c, mq(c), gmx(c), wds(c)])));
   // FIELD SPLITTING ON BASH'S DEFAULT IFS (close-review round 7, 2026-11-27, the closer's sibling finding): bash splits
   // an unquoted fill on space, tab and newline only; the split used JavaScript's `\s`, which also broke a no-break
   // space, a vertical tab, a form feed or a carriage return, so `P=$'draft\vleaf'; rm $P*` (bash: one pattern) read as

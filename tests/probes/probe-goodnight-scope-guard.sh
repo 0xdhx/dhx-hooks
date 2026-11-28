@@ -563,22 +563,22 @@ hook "$TP" "$WT" "$LED" "X='$GA/item[a'; Y=-; Z='z]'; rm -f \$X\$Y\$Z"
 expect_deny "GW44 a bracket assembled from unquoted fills is a pattern matched outside the worktree" "$GA/itemb"
 hook "$TP" "$WT" "$LED" "X=x; rm -f $GA/item\\[\$X]"
 expect_deny "GW45 an escaped bracket beside a fill: unknown, never a pattern" "filled in at run time" -- "$GA/itemb"
-# GW46-GW49: an escaped space or tab beside a fill (close-review round 7, 2026-11-27). Bash keeps escaped whitespace in
-# one field: `P=leaf; rm -f draft\ $P*` is the one pattern `draft leaf*`; the extractor split it into `draft` and
-# `leaf*`, so beside only `draft leaf1` outside the worktree goodnight allowed it while bash removed draft leaf1, and
-# beside only `leaf1` it refused naming leaf1, a field bash never forms. Such a word is unknown now. Ground truth:
-# reports/2026-11-24-close-review-2026-11-04-extractor-pathname-expansion-of-a-command-name-not-modelled-evidence/
-# r7-split-probe.txt. Each escaped spelling has its own matching file (GW47 the space, GW48 the tab: round 8 found GW48's
-# fixture held only the space-named file, so its pattern matched nothing). Control: GW46-GW48 fail on 0307fedb's
-# extractor (GW46 named leaf1, GW47-GW48 were allowed); GW49, the same word with no fill, is denied on both.
+# GW46-GW49: an escaped space or tab beside a fill (close-review rounds 7 and 8, 2026-11-27/28; operator ruling: branch
+# (b)). Bash keeps escaped whitespace inside its field: `P=leaf; rm -f draft\ $P*` is the one pattern `draft leaf*`. The
+# extractor split it into `draft` and `leaf*`, so beside only `draft leaf1` outside the worktree goodnight allowed it
+# while bash removed draft leaf1, and beside only `leaf1` it refused naming leaf1, a field bash never forms. The word is
+# now that one pattern, matched like any other. Each escaped spelling has its own matching file (GW47 the space, GW48 the
+# tab). Ground truth: reports/2026-11-24-extractor-pathname-expansion-evidence/gt-escws.out. Control: GW46-GW48 fail on
+# 0307fedb's extractor (GW46 refused naming leaf1, GW47-GW48 were allowed); GW49, the same word with no fill, is denied
+# on both.
 GS="$R/gw-r7a"; mkdir -p "$GS" && : > "$GS/leaf1" || perr "mkdir gw-r7a"
 hook "$TP" "$WT" "$LED" "cd $GS && P=leaf; rmdir draft\\ \$P*"
-expect_deny "GW46 round 7's case beside only leaf1: unknown, never naming leaf1" "filled in at run time" -- "$GS/leaf1"
+expect_allow "GW46 round 7's case beside only leaf1: the one pattern draft leaf* matches nothing there, so nothing is removed"
 GT="$R/gw-r7b"; mkdir -p "$GT" && : > "$GT/draft leaf1" && : > "$GT/draft"$'\t'"leaf1" || perr "mkdir gw-r7b"
 hook "$TP" "$WT" "$LED" "P=leaf; rm -f $GT/draft\\ \$P*"
-expect_deny "GW47 beside only 'draft leaf1' outside the worktree (bash removes it): unknown, refused" "filled in at run time"
+expect_deny "GW47 beside 'draft leaf1' outside the worktree (bash removes it): one pattern, matched, named" "$GT/draft leaf1"
 hook "$TP" "$WT" "$LED" "P=leaf; rm -f $GT/draft\\	\$P*"
-expect_deny "GW48 the same with an escaped tab, beside 'draft<TAB>leaf1' (bash removes it): unknown, refused" "filled in at run time"
+expect_deny "GW48 the same with an escaped tab, beside 'draft<TAB>leaf1' (bash removes it): one pattern, matched, named" "$GT/draft"$'\t'"leaf1"
 hook "$TP" "$WT" "$LED" "rm -f $GT/draft\\ leaf*"
 expect_deny "GW49 control: the same word with no fill is a pattern matched outside the worktree" "$GT/draft leaf1"
 # GW50-GW52: a fill split on whitespace bash does not split on (close-review round 7, 2026-11-27, the closer's sibling

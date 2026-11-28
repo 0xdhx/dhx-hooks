@@ -2706,16 +2706,17 @@ class Extractor {
     let m;
     let homeRef = '';
     let bareAt;
-    // ESCAPED WHITESPACE BESIDE A FILL (close review round 7, 2026-11-27): in a word bash reads unquoted, whitespace in
-    // the word's own text was protected (`draft\ $P*`: an escape; bare whitespace ends a word), so bash keeps it in one
-    // field, while the split below breaks every whitespace of the filled text. Which breaks a fill brought in is not
-    // tracked, so such a word is unknown with no `glob` reading, as the quoted form `"draft "$P*` already is (a word
-    // with no `$` never reaches the split; a leading `$HOME` kept as written does, `$HOME/My\ Docs`), and a
-    // pattern among its fields keeps it in `globsMixed` (`gm`) for the key-read guard's rescan. `refCtx` names the real
-    // quoting of a bare word a caller re-quoted to split itself (fieldForms, a chdir wrapper's directory). A word holding
-    // a substitution is left out: its text keeps the substitution's own whitespace (`<(git show $R)`), never escaped,
-    // and it is unknown with no `glob` reading already (`rest`).
-    const bareWord = (x.quoted === 'none' || x.refCtx === 'none') && !sub && x.procsub === undefined;
+    // FIELD SPLITTING (close review rounds 7 and 8, 2026-11-27/28; operator ruling: branch (b)). Bash splits an unquoted
+    // word only at IFS whitespace (space, tab, newline) an expansion brought in; whitespace in the word's own text was
+    // protected (`draft\ $P*`: bare whitespace ends a word) and stays inside its field. Each alternative records where a
+    // filled value's IFS whitespace sits in its text (`br`, fillBreaks), and a bare word splits only there, so its fields
+    // are bash's (`P=leaf; rm draft\ $P*` is the one pattern `draft leaf*`; `P='a b'; rm x\ $P` is `x a` and `b`). A word
+    // holding a substitution keeps the whole-text split: its text holds the substitution's own whitespace
+    // (`<(git show $R)`), and it is unknown already (`rest`). A bare word a caller re-quoted to split itself (fieldForms, a
+    // chdir wrapper's directory, named by `refCtx`) is split by that caller at every whitespace, so there protected
+    // whitespace makes the word unknown with no `glob` reading (`escWs`), which drops it from the caller's known forms.
+    const exactSplit = x.quoted === 'none' && !sub && x.procsub === undefined;
+    const reQuoted = x.quoted !== 'none' && x.refCtx === 'none' && !sub && x.procsub === undefined;
     let escWs = false;
     // SUBSTITUTION HEAD (`globsHead`, K38): each substitution's splice place in the text (its K6 `subPos`), so a
     // pattern word holding one keeps it, as written, where it sits; `sp` is null (the word is never listed) when one
@@ -2773,7 +2774,7 @@ class Extractor {
         homeRef = ref;
       }
       const lit = x.text.slice(last, m.index);
-      if (bareWord && /[ \t\n]/.test(lit)) escWs = true;
+      if (reQuoted && /[ \t\n]/.test(lit)) escWs = true;
       placeSubs(m.index);
       const next = [];
       const rn = m[1] || m[4];
@@ -2793,7 +2794,7 @@ class Extractor {
         // UNFILLED HEAD PATTERN (`globsHead`): where each reference left as written sits in the alternative's text
         // (`uk`: a chain of { prev, at: [start, end, 1 when its `$` is unquoted] }, shared by the alternatives it came from,
         // so a word of n such references costs n, not n^2), so a consumer can keep it a reference beside the filled rest.
-        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, globbed: a.globbed, qg: a.qg, gm: a.gm, read: a.read, fb: a.fb,
+        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true, globbed: a.globbed, qg: a.qg, gm: a.gm, read: a.read, fb: a.fb, br: a.br,
           uk: { prev: a.uk || null, at: [a.t.length + lit.length, a.t.length + lit.length + ref.length, bareAt(m.index) ? 1 : 0] } });
         // PATHNAME EXPANSION: bash globs what an unquoted reference fills in (`X=--har?; git reset $X`): `globbed`.
         // A value with pattern characters in a word that also holds quoting (`"item"$X`, `"$d"/*`): which of them bash
@@ -2802,11 +2803,11 @@ class Extractor {
         else for (const v of vals) {
           const pv = GLOB_PATTERN_RE.test(v);
           next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed || gv || (x.quoted === 'none' && pv),
-            qg: a.qg || qf || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || qf || (bare && (pv || gv)), read: a.read, uk: a.uk, fb: true });
+            qg: a.qg || qf || (pv && x.quoted !== 'none' && (!!x.expBare || !!x.globUnknown)), gm: a.gm || qf || (bare && (pv || gv)), read: a.read, uk: a.uk, fb: true, br: fillBreaks(a.br, a.t.length + lit.length, v) });
         }
       }
       // (A′): the readings follow every alternative the (b′) reading gives, so a cap cuts a reading first.
-      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg || qf, gm: a.gm || qf, read: true, uk: a.uk, fb: true });
+      if (reading) for (const a of alts) for (const v of reading) next.push({ t: a.t + lit + v, unknown: a.unknown, globbed: a.globbed, qg: a.qg || qf, gm: a.gm || qf, read: true, uk: a.uk, fb: true, br: fillBreaks(a.br, a.t.length + lit.length, v) });
       // A reading (A′) never counts toward the cap: past it a reading is dropped, and the word is capped (unknown) only
       // when the alternatives it had without its readings pass it (close review round 1, 2026-11-25).
       if (next.reduce((k, n) => k + (n.read ? 0 : 1), 0) > MAX_VARIANTS) capped = true;
@@ -2814,17 +2815,28 @@ class Extractor {
       last = re.lastIndex;
     }
     const tail = x.text.slice(last);
-    if (bareWord && /[ \t\n]/.test(tail)) escWs = true;
+    if (reQuoted && /[ \t\n]/.test(tail)) escWs = true;
     placeSubs(x.text.length);
     const subsPlaced = !sub || (sp !== null && !spBad && si === sp.length);
     return alts.map((a) => {
       const text = a.t + tail;
-      let parts = text.split(ARG_SEP);
-      // Bash's default IFS: space, tab and newline only. `\s` also broke a no-break space, a vertical tab, a form feed or
-      // a carriage return, which bash keeps inside the field (`P=$'draft\vleaf'; rm $P*` is one pattern), so a removal
-      // bash performs was read as two words matching nothing (close review round 7, 2026-11-27; the closer's sibling
-      // finding beside the escaped-whitespace one). A literal IFS is read unknown above.
-      if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/[ \t\n]+/)).filter((p) => p !== '');
+      // Bash's default IFS is space, tab and newline only (`\s` also broke a no-break space, a vertical tab, a form feed
+      // or a carriage return, which bash keeps inside the field; close review round 7). A literal IFS is unknown above.
+      let parts;
+      if (exactSplit) {
+        if (!a.br && !text.includes(ARG_SEP)) parts = [text];
+        else {
+          const bs = new Set(a.br || []);
+          parts = [];
+          let cur = '';
+          for (let i = 0; i < text.length; i++) { const ch = text[i]; if (ch === ARG_SEP || bs.has(i)) { parts.push(cur); cur = ''; } else cur += ch; }
+          parts.push(cur);
+        }
+        parts = parts.filter((p) => p !== '');
+      } else {
+        parts = text.split(ARG_SEP);
+        if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/[ \t\n]+/)).filter((p) => p !== '');
+      }
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
       const rest = a.unknown || sub || capped || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       const other = rest || mixed;
@@ -2838,7 +2850,7 @@ class Extractor {
       const glob = !other && pat && !mix;
       // `globMixed`: not `glob`, unknown only by its quoting, and bash globs it (an unquoted reference filled a pattern):
       // `parts` is the filled text, with no mark of which of its pattern characters were quoted (MIXED-QUOTING PATTERN).
-      const globMixed = !rest && !glob && (!!a.gm || (escWs && pat));
+      const globMixed = !rest && !glob && !!a.gm;
       const o = a.read ? { parts, unknown: other || pat || mix, changed: true, glob, read: true } : { parts, unknown: other || pat || mix, changed, glob };
       if (globMixed) o.globMixed = true;
       // `globHead`: unknown only by references left as written (`$PWD`, `$UNK`) and substitutions each at a known
@@ -5508,15 +5520,17 @@ function heredocText(h) {
 // reference filled into a word holding an unquoted pattern character is unknown with no `glob` reading, listed in
 // `globsMixed`; a pattern no single unquoted value completes is a pattern. The scope (assembled patterns included,
 // the escaped-bracket reading kept unknown) and the tests were decided by a released pre-steer pass, recorded at the
-// pointer below. ESCAPED WHITESPACE BESIDE A FILL (close review round 7, 2026-11-27; `expandWord`): a bare word holding
-// a `$` and protected whitespace in its own text (`draft\ $P*`) is unknown with no `glob` reading, never split there;
-// an unquoted fill splits on bash's default IFS only (space, tab, newline), so a no-break space or a vertical tab stays
-// inside the field.
+// pointer below. FIELD SPLITTING (close review rounds 7 and 8, 2026-11-27/28; `expandWord`): a bare word splits only at
+// IFS whitespace (space, tab, newline) a fill brought in, never at whitespace its own text protects (`draft\ $P*` is one
+// pattern), so a no-break space or a vertical tab stays inside the field too.
 // Pre-steer pointer for the round-6 rules:
 /*
 presteer-evidence: reports/2026-11-27-presteer-filled-pattern-repair-evidence/presteer-release-1.json
 */
 const GLOB_PATTERN_RE = /[*?]|\[[^]*\]/;
+// FIELD SPLITTING (`expandWord`): where a filled value's IFS whitespace sits in an alternative's text, appended to the
+// alternative's own list (copied on first write, so alternatives that share a prefix never share a list).
+const fillBreaks = (prev, off, v) => { let b = prev || null; let own = false; for (let i = 0; i < v.length; i++) { const c = v[i]; if (c === ' ' || c === '\t' || c === '\n') { if (!own) { b = b ? b.slice() : []; own = true; } b.push(off + i); } } return b; };
 const globActive = (x) => !!x && !!x.globBare && GLOB_PATTERN_RE.test(x.text);
 // A word whose value an expansion step makes unknown here: a brace word bash may expand (BRACE EXPANSION) or a
 // pattern bash may match (PATHNAME EXPANSION).
