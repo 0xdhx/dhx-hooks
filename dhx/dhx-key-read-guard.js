@@ -351,6 +351,20 @@
 // (one unknown name); a word holding whitespace (`cat "my ${UNK}openai_api_key"`); an unknown program's output operand
 // fused with an expansion is checked as a read (`curl -o x/$(…)-y`, a false deny the corpus shows).
 //
+// A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform
+// K44). The guard resolved a leading `~` (expandHome) but ran its directory tests only on a fragment holding no `$`, and
+// K39 / K40 keep a plain `$HOME` as written (FUSED_SHOWN), so no reading turned it into the home directory: `cat
+// $HOME/.a?s/credentials`, `cat "$HOME"/.s?h/*`, `cat $HOME/.ssh*/*` and `cat ${HOME}/<secret dir>/*` read with exit 0
+// while the same words led by `~` were refused. Now namesKey also judges a pattern word (one bash pathname-expands)
+// once more with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`),
+// before a `/`, read as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
+// takes then applies (namesKey on the new text, its quoting record carried over, the `~` unquoted). A `$` the record
+// marks single-quoted or escaped is text and stays. Not in a Read / Grep tool path, where `$` is text. A HOME the call
+// assigns does not stop it: as K34's `cd ~` steps to each HOME value and keeps the home directory, the assigned values'
+// readings stand beside this one (a false deny only).
+// Not read (stated): `$PWD` / `$(pwd)` / `~+` (the 2026-11-26 current-directory prompt); a `$HOME` under an operator
+// (`${HOME%/}`) or after other text in its component, which K39 / K40 read as `*`.
+//
 // A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (dhx, 2026-11-28 — hooks
 // docs/decisions.md row of that date; vendor transform K43). A word whose text holds `.ssh`, `.aws` or `id_` took the
 // literal fragment tests alone (namesKeyAsWritten), so a pattern component written as the full name plus a pattern
@@ -364,9 +378,8 @@
 // reference that leads a component (nothing but quote characters before it) whose text then starts with `.` read as
 // the empty text, every other one as K40 reads it: the only text `*` there misses is the empty one (a substitution
 // that prints nothing, `~/$(:).aws`, K22 already reads so).
-// Not read (stated): a pattern word led by a plain `$HOME` (`cat $HOME/.ssh*/*`) takes no directory test, the `.ss*h`
-// shape included (prompt 2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home; `$PWD`: the
-// 2026-11-26 current-directory prompt).
+// Not read (stated): a pattern word led by a plain `$PWD` (the 2026-11-26 current-directory prompt; a plain `$HOME`:
+// K44).
 //
 // AN ASSIGNED REFERENCE IN A PATTERN WORD HOLDING QUOTING (dhx, 2026-11-28 — hooks docs/decisions.md row of that
 // date; vendor transform K41). K39 and K40 keep a reference to a name the call assigns as written, so the FILLED VALUES
@@ -1293,6 +1306,8 @@ function gateRefsStarred(text, subs) {
 // is no pattern and holds whitespace takes no second judgement (fusedSubsNamed says why).
 function namesKey(tok, bare) {
   if (namesKeyAsWritten(tok, bare)) return true;
+  // K44: a plain `$HOME` leading the word (or a `=` / `:` part) before a `/` read as `~`, through every reading
+  if (bare === true && namesKeyHomeLed(tok, bare)) return true;
   if (bare === true) {
     const k39 = fusedRefsAsAnyK39(tok);
     if (k39 !== null && namesKeyAsWritten(k39, true)) return true;
@@ -1304,6 +1319,59 @@ function namesKey(tok, bare) {
   if (none !== null && namesKeyAsWritten(none, true)) return true;
   const any = fusedRefsAsAny(tok, bare);
   return any !== null && namesKeyAsWritten(any, true);
+}
+// K44: `tok` with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:`, before a `/` read as `~` (a
+// `$` the quoting record marks single-quoted or escaped is text and stays), as { text, frags }: the record (fusedFrags'
+// shape) carried over to the new text, the `~` itself unquoted; frags null when no record covers `tok`. null when
+// nothing is read so, in a Read / Grep tool path (no Bash call: `$` there is text) and inside this reading.
+const HOME_LEAD_RE = /(^|[=:])(?:\$HOME(?![A-Za-z0-9_])|\$\{HOME\})(?=\/)/g;
+let homeLedReading = false;
+function homeLedAsTilde(tok) {
+  if (homeLedReading || bashCommandText === '' || typeof tok !== 'string' || !tok.includes('HOME')) return null;
+  const q = fusedQuoting(tok);
+  // map[k]: the index in the new text of tok's index k (every index inside a replaced reference maps to its `~`)
+  const map = new Int32Array(tok.length + 1);
+  const tildes = [];
+  let text = '';
+  let from = 0;
+  HOME_LEAD_RE.lastIndex = 0;
+  for (let m = HOME_LEAD_RE.exec(tok); m !== null; m = HOME_LEAD_RE.exec(tok)) {
+    const at = m.index + m[1].length;
+    if (q !== null && q.lit[at]) continue;
+    const end = m.index + m[0].length;
+    for (let k = from; k < at; k++) map[k] = text.length + k - from;
+    text += tok.slice(from, at);
+    for (let k = at; k < end; k++) map[k] = text.length;
+    tildes.push(text.length);
+    text += '~';
+    from = end;
+  }
+  if (!tildes.length) return null;
+  for (let k = from; k <= tok.length; k++) map[k] = text.length + k - from;
+  text += tok.slice(from);
+  const f = fusedFrags;
+  if (q === null || f === null) return { text, frags: null };
+  const off = f.of.length - tok.length;
+  const list = [];
+  for (const [a0, b0, kind] of f.list) {
+    const a = Math.max(a0 - off, 0);
+    const b = Math.min(b0 - off, tok.length);
+    if (b <= a) continue;
+    let s = map[a];
+    const e = map[b];
+    for (const t of tildes) if (t >= s && t < e) { if (t > s) list.push([s, t, kind]); s = t + 1; }
+    if (e > s) list.push([s, e, kind]);
+  }
+  return { text, frags: { of: text, list } };
+}
+// K44: namesKey on that text, under its record.
+function namesKeyHomeLed(tok, bare) {
+  const h = homeLedAsTilde(tok);
+  if (h === null) return false;
+  const saved = fusedFrags;
+  fusedFrags = h.frags;
+  homeLedReading = true;
+  try { return namesKey(h.text, bare); } finally { homeLedReading = false; fusedFrags = saved; }
 }
 function namesKeyAsWritten(tok, bare) {
   if (typeof tok !== 'string' || tok === '') return false;

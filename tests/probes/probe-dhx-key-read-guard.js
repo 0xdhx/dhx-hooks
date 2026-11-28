@@ -78,18 +78,19 @@ const hermeticEnv = { ...process.env, DHX_KEY_GUARD_CONFIG: guardCfg,
   DHX_DENY_MANAGED_DIR: path.join(tmp, 'no-managed'), DHX_NODE_COMPILE_CACHE: path.join(tmp, 'compile-cache') };
 delete hermeticEnv.CLAUDE_PROJECT_DIR;
 
-function run(payload) {
+// `env`, when given, replaces the hermetic environment (K44's cells set HOME to the fixture's `home` dir).
+function run(payload, env) {
   const r = spawnSync(process.execPath, [HOOK], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
-    env: hermeticEnv,
+    env: env || hermeticEnv,
     encoding: 'utf8',
     timeout: _T10000,
   });
   return r;
 }
 // `re`, when given, must match the deny reason — pins WHICH reason fired, not just that one did.
-function expect(label, payload, want, re) {
-  const r = run(payload);
+function expect(label, payload, want, re, env) {
+  const r = run(payload, env);
   const got = r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
   const okMsg = got === want && (want !== 'block' || /Key read guard:/.test(r.stderr)) && (!re || re.test(r.stderr));
   if (okMsg) { pass++; console.log(`OK   ${label} → ${got}`); }
@@ -596,6 +597,38 @@ expect('K43: cat ~/.ssh*/*.pub (selects no key)', bash('cat ~/.ssh*/*.pub'), 'al
 expect('K43: cat ~/.aws*/config (selects no credentials)', bash('cat ~/.aws*/config'), 'allow');
 expect('K43: cat ~/x${U}.aws/credentials (literal text before the reference: never .aws)', bash('cat ~/x${U}.aws/credentials'), 'allow');
 expect('K43: cat ~/.ssh/$f (a lone reference stays as written)', bash('cat ~/.ssh/$f'), 'allow');
+// K44 (prompt 2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home): bash expands a plain
+// `$HOME` / `${HOME}` leading a word to the home directory, as it expands `~`, so the word takes the directory tests a `~`
+// takes. Every block cell exits 0 on 8bc0d8ca1 and on K43's build (312142bca); every allow cell and control is unchanged
+// on both. The secret-dir cells run with HOME at the fixture's `home` dir: `${HOME}/..` is the fixture root.
+const homeEnv = { ...hermeticEnv, HOME: path.join(tmp, 'home') };
+expect('K44: cat $HOME/.a?s/credentials', bash('cat $HOME/.a?s/credentials'), 'block', K);
+expect('K44: cat "$HOME"/.a?s/credentials (a quoted reference)', bash('cat "$HOME"/.a?s/credentials'), 'block', K);
+expect('K44: cat $HOME/.s?h/*', bash('cat $HOME/.s?h/*'), 'block', K);
+expect('K44: cat $HOME/.ss*h/*', bash('cat $HOME/.ss*h/*'), 'block', K);
+expect('K44: cat $HOME/.ssh*/* (K43\'s shape under $HOME)', bash('cat $HOME/.ssh*/*'), 'block', K);
+expect('K44: cat ${HOME}/.aws*/credentials (braced)', bash('cat ${HOME}/.aws*/credentials'), 'block', K);
+expect('K44: cat "${HOME}"/.s?h/* (braced and quoted)', bash('cat "${HOME}"/.s?h/*'), 'block', K);
+expect('K44: cat "$HOME/.a"?s/credentials (the pattern character outside the quotes)', bash('cat "$HOME/.a"?s/credentials'), 'block', K);
+expect('K44: grep -r x $HOME/.ss*h (the whole .ssh directory)', bash('grep -r x $HOME/.ss*h'), 'block', K);
+expect('K44: tar czf o.tgz $HOME/.s?h (the whole .ssh directory)', bash('tar czf o.tgz $HOME/.s?h'), 'block', K);
+expect("K44: bash -c 'cat $HOME/.s?h/*' (a shell body)", bash("bash -c 'cat $HOME/.s?h/*'"), 'block', K);
+expect('K44: HOME=/tmp/h true; cat $HOME/.a?s/credentials (a prefix assignment never reaches the cat)', bash('HOME=/tmp/h true; cat $HOME/.a?s/credentials'), 'block', K);
+expect('K44: cat ${HOME}/../repo/docker/secrets/* (a configured secret dir under HOME)', bash('cat ${HOME}/../repo/docker/secrets/*'), 'block', S, homeEnv);
+expect('K44: cat ~/../repo/docker/secrets/* (control)', bash('cat ~/../repo/docker/secrets/*'), 'block', S, homeEnv);
+expect('K44: cat ~/.s?h/* (control)', bash('cat ~/.s?h/*'), 'block', K);
+expect('K44: cat $HOME/.ssh/id_* (control: the literal .ssh arm)', bash('cat $HOME/.ssh/id_*'), 'block', K);
+expect('K44: cat $HOME/.ssh/* (control: the literal .ssh arm)', bash('cat $HOME/.ssh/*'), 'block', K);
+expect('K44: cat $HOME/.ssh/config', bash('cat $HOME/.ssh/config'), 'allow');
+expect('K44: cat $HOME/.ssh*/config (selects no key)', bash('cat $HOME/.ssh*/config'), 'allow');
+expect('K44: cat $HOME/.sshrc* (selects no .ssh)', bash('cat $HOME/.sshrc*'), 'allow');
+expect('K44: cat $HOME/.aws/config', bash('cat $HOME/.aws/config'), 'allow');
+expect('K44: cat $HOME/*/README.md (selects nothing protected)', bash('cat $HOME/*/README.md'), 'allow');
+expect('K44: cat "$HOME/.a?s/credentials" (a quoted pattern is literal)', bash('cat "$HOME/.a?s/credentials"'), 'allow');
+expect("K44: cat '$HOME'/.s?h/* (a single-quoted $ is text)", bash("cat '$HOME'/.s?h/*"), 'allow');
+expect('K44: cat \\$HOME/.s?h/* (an escaped $ is text)', bash('cat \\$HOME/.s?h/*'), 'allow');
+expect('K44: cat x$HOME/.s?h/* (text before the reference)', bash('cat x$HOME/.s?h/*'), 'allow');
+expect('K44: Read $HOME/.a?s/credentials (a tool path: $ is text)', read('$HOME/.a?s/credentials'), 'allow');
 // FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an
 // escaped space inside its field (`X=key.txt; cat api\ $X` reads `api key.txt`), but the extractor split the filled text
 // at every whitespace, so this guard read `api` and `key.txt`, neither present, and let a secret-dir read through. The
@@ -1750,6 +1783,9 @@ const NO_K43_PATTERN = ['  return key && bare === true && patternNamesProtected(
 const NO_K43_EMPTY = ['  const none = fusedRefsAsAny(tok, bare, true);\n', '  const none = null;\n'];
 expectMutant('negative control: without the K43 pattern tests, cat ~/.ssh*/* passes', mutant('no-k43-pattern', [NO_K43_PATTERN]), bash('cat ~/.ssh*/*'), 'allow');
 expectMutant('negative control: without the K43 empty reading, cat ~/${U}.aws/credentials passes', mutant('no-k43-empty', [NO_K43_EMPTY]), bash('cat ~/${U}.aws/credentials'), 'allow');
+// K44 negative control: the reading of a word led by a plain `$HOME` as `~`.
+const NO_K44_HOME = ['  if (bare === true && namesKeyHomeLed(tok, bare)) return true;\n', ''];
+expectMutant('negative control: without the K44 home reading, cat $HOME/.a?s/credentials passes', mutant('no-k44-home', [NO_K44_HOME]), bash('cat $HOME/.a?s/credentials'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

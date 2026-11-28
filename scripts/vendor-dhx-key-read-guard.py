@@ -99,6 +99,8 @@ K42 cuts a pattern word into fragments at every wordFragments separator but whit
 hands it one shell word whose whitespace bash kept, so `cat draft\\ leaf*` is the one pattern `draft leaf*`.
 K43 gives a pattern word holding `.ssh` / `.aws` / `id_` the pattern tests too (`cat ~/.ssh*/*`), and judges each word K40
 reads again with a reference leading a component before a `.` read as the empty text (`cat ~/${U}.aws/credentials`).
+K44 judges a pattern word once more with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`,
+through every reading `~` takes (`cat $HOME/.a?s/credentials`), the word's quoting record carried over.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6728,6 +6730,99 @@ out = once(out,
            "  if (none !== null && namesKeyAsWritten(none, true)) return true;\n"
            "  const any = fusedRefsAsAny(tok, bare);\n"
            "  return any !== null && namesKeyAsWritten(any, true);\n}\n", 'K43-names-key-empty')
+
+# K44: A WORD LED BY A PLAIN $HOME READ AS ~ (2026-11-28; hooks docs/decisions.md row of that date; prompt
+# docs/prompts/2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home-prompt.md). The guard
+# resolved `~` in a word (expandHome) but ran its directory tests only on a fragment holding no `$`, and K39 / K40 keep
+# a plain `$HOME` as written (FUSED_SHOWN), so `cat $HOME/.a?s/credentials`, `cat $HOME/.s?h/*`, `cat $HOME/.ssh*/*` and
+# `cat ${HOME}/<secret dir>/*` read with exit 0 while the same words led by `~` were refused. Now namesKey also judges
+# a pattern word with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`, through
+# every reading `~` takes. A HOME the call assigns does not stop it: as K34's `cd ~` steps to each HOME value AND keeps
+# the home directory, the assigned values' readings stand beside this one (a false deny only, never a miss).
+K44_HEADER = r"""// A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform
+// K44). The guard resolved a leading `~` (expandHome) but ran its directory tests only on a fragment holding no `$`, and
+// K39 / K40 keep a plain `$HOME` as written (FUSED_SHOWN), so no reading turned it into the home directory: `cat
+// $HOME/.a?s/credentials`, `cat "$HOME"/.s?h/*`, `cat $HOME/.ssh*/*` and `cat ${HOME}/<secret dir>/*` read with exit 0
+// while the same words led by `~` were refused. Now namesKey also judges a pattern word (one bash pathname-expands)
+// once more with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:` (where the fragment tests start a path, as they start one for `~`),
+// before a `/`, read as `~`: bash expands it to the home directory exactly as it expands `~` there. Every reading `~`
+// takes then applies (namesKey on the new text, its quoting record carried over, the `~` unquoted). A `$` the record
+// marks single-quoted or escaped is text and stays. Not in a Read / Grep tool path, where `$` is text. A HOME the call
+// assigns does not stop it: as K34's `cd ~` steps to each HOME value and keeps the home directory, the assigned values'
+// readings stand beside this one (a false deny only).
+// Not read (stated): `$PWD` / `$(pwd)` / `~+` (the 2026-11-26 current-directory prompt); a `$HOME` under an operator
+// (`${HOME%/}`) or after other text in its component, which K39 / K40 read as `*`.
+//
+"""
+out = once(out, "// A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (dhx, 2026-11-28 — hooks\n",
+           K44_HEADER + "// A PROTECTED DOT-DIRECTORY SELECTED BY A PATTERN OR A REFERENCE BEFORE ITS NAME (dhx, 2026-11-28 — hooks\n",
+           'K44-header')
+# K43's stated residual is closed for `$HOME`; the `$PWD` half stands.
+out = once(out,
+           "// Not read (stated): a pattern word led by a plain `$HOME` (`cat $HOME/.ssh*/*`) takes no directory test, the `.ss*h`\n"
+           "// shape included (prompt 2026-11-28-key-read-guard-takes-no-directory-test-on-a-pattern-word-led-by-home; `$PWD`: the\n"
+           "// 2026-11-26 current-directory prompt).\n",
+           "// Not read (stated): a pattern word led by a plain `$PWD` (the 2026-11-26 current-directory prompt; a plain `$HOME`:\n"
+           "// K44).\n", 'K44-k43-residual')
+out = once(out, "function namesKey(tok, bare) {\n  if (namesKeyAsWritten(tok, bare)) return true;\n",
+           "function namesKey(tok, bare) {\n  if (namesKeyAsWritten(tok, bare)) return true;\n"
+           "  // K44: a plain `$HOME` leading the word (or a `=` / `:` part) before a `/` read as `~`, through every reading\n"
+           "  if (bare === true && namesKeyHomeLed(tok, bare)) return true;\n", 'K44-names-key')
+K44_FN = r"""// K44: `tok` with each plain `$HOME` / `${HOME}` that leads it, or follows a `=` or `:`, before a `/` read as `~` (a
+// `$` the quoting record marks single-quoted or escaped is text and stays), as { text, frags }: the record (fusedFrags'
+// shape) carried over to the new text, the `~` itself unquoted; frags null when no record covers `tok`. null when
+// nothing is read so, in a Read / Grep tool path (no Bash call: `$` there is text) and inside this reading.
+const HOME_LEAD_RE = /(^|[=:])(?:\$HOME(?![A-Za-z0-9_])|\$\{HOME\})(?=\/)/g;
+let homeLedReading = false;
+function homeLedAsTilde(tok) {
+  if (homeLedReading || bashCommandText === '' || typeof tok !== 'string' || !tok.includes('HOME')) return null;
+  const q = fusedQuoting(tok);
+  // map[k]: the index in the new text of tok's index k (every index inside a replaced reference maps to its `~`)
+  const map = new Int32Array(tok.length + 1);
+  const tildes = [];
+  let text = '';
+  let from = 0;
+  HOME_LEAD_RE.lastIndex = 0;
+  for (let m = HOME_LEAD_RE.exec(tok); m !== null; m = HOME_LEAD_RE.exec(tok)) {
+    const at = m.index + m[1].length;
+    if (q !== null && q.lit[at]) continue;
+    const end = m.index + m[0].length;
+    for (let k = from; k < at; k++) map[k] = text.length + k - from;
+    text += tok.slice(from, at);
+    for (let k = at; k < end; k++) map[k] = text.length;
+    tildes.push(text.length);
+    text += '~';
+    from = end;
+  }
+  if (!tildes.length) return null;
+  for (let k = from; k <= tok.length; k++) map[k] = text.length + k - from;
+  text += tok.slice(from);
+  const f = fusedFrags;
+  if (q === null || f === null) return { text, frags: null };
+  const off = f.of.length - tok.length;
+  const list = [];
+  for (const [a0, b0, kind] of f.list) {
+    const a = Math.max(a0 - off, 0);
+    const b = Math.min(b0 - off, tok.length);
+    if (b <= a) continue;
+    let s = map[a];
+    const e = map[b];
+    for (const t of tildes) if (t >= s && t < e) { if (t > s) list.push([s, t, kind]); s = t + 1; }
+    if (e > s) list.push([s, e, kind]);
+  }
+  return { text, frags: { of: text, list } };
+}
+// K44: namesKey on that text, under its record.
+function namesKeyHomeLed(tok, bare) {
+  const h = homeLedAsTilde(tok);
+  if (h === null) return false;
+  const saved = fusedFrags;
+  fusedFrags = h.frags;
+  homeLedReading = true;
+  try { return namesKey(h.text, bare); } finally { homeLedReading = false; fusedFrags = saved; }
+}
+"""
+out = once(out, "function namesKeyAsWritten(tok, bare) {\n", K44_FN + "function namesKeyAsWritten(tok, bare) {\n", 'K44-fn')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 
