@@ -95,6 +95,8 @@ K41 reads every reference as `*`, a reference to a name the call assigns too, in
 part (`X=k; cat openai_api_[j$X"l"]ey`), where the FILLED VALUES pass may never rebuild the word as a pattern.
 K41 also reads as `*`, in the gate, K39's and K40's readings, a bracket a reference or substitution may make or fill
 (one holding it, or one its value may open before a written `]`), through the component's last unquoted `]`.
+K42 cuts a pattern word into fragments at every wordFragments separator but whitespace (patternFragments): its one caller
+hands it one shell word whose whitespace bash kept, so `cat draft\\ leaf*` is the one pattern `draft leaf*`.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6639,6 +6641,24 @@ out = once(out, "      out += '*';\n      any = true;\n      i = e;\n      conti
            "    }\n"
            "    out += c;\n  }\n  shut();\n"
            "  // a run of stars is one star (review round 2: a long run backtracks past the hook timeout)\n", 'K41-gate-brackets')
+
+# K42: A PATTERN WORD CUT AT WHITESPACE BASH KEPT (2026-11-28; brief .planning/backlog/2026-11-28-key-read-guard-re-splits-
+# one-shell-word-at-protected-whitesp.md). patternNamesProtected judged each wordFragments fragment, and wordFragments cuts at
+# whitespace, so `cat draft\ leaf*` beside a protected `leaf2` was refused naming `leaf*`, a field bash never forms. Its one
+# caller hands it a word bash pathname-expands, one shell word whose whitespace was protected (escaped or quoted; an
+# extractor field since f9c7d408), so it now cuts at every wordFragments separator but whitespace.
+out = once(out, "function patternNamesProtected(tok) {\n  for (const whole of wordFragments(tok)) {\n",
+           "// K42: the fragments patternNamesProtected tests: wordFragments' cuts less whitespace. Its word is one shell word\n"
+           "// bash pathname-expands, whose whitespace bash kept inside it (escaped or quoted), so `draft\\ leaf*` is the one\n"
+           "// pattern `draft leaf*`, never `draft` and `leaf*`; the cuts at `=`, quotes, parentheses, `;`, `,`, `<` and `>`\n"
+           "// stay (`--env-file=secret*`).\n"
+           "const PATTERN_FRAG_SEP_RE = /[\"'`()=;,<>]/;\n"
+           "function patternFragments(tok) {\n"
+           "  const frags = tok.split(/[\"'`()=;,<>]+/);\n"
+           "  if (tok.includes('[') && tok.includes(']')) frags.push(...splitOutsideBrackets(tok, PATTERN_FRAG_SEP_RE));\n"
+           "  return frags;\n"
+           "}\n"
+           "function patternNamesProtected(tok) {\n  for (const whole of patternFragments(tok)) {\n", 'K42-pattern-fragments')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

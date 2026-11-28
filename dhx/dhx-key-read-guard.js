@@ -1743,8 +1743,18 @@ function credentialsLeafGate(command) {
 
 // A word bash expands that holds no protected word: the directory tests first (a pattern inside a secret
 // dir reports as a secret; a key glob under .ssh / .aws as a key), then the name test anywhere. Fragments split as namesKey splits them, the part after a `:` too.
+// K42: the fragments patternNamesProtected tests: wordFragments' cuts less whitespace. Its word is one shell word
+// bash pathname-expands, whose whitespace bash kept inside it (escaped or quoted), so `draft\ leaf*` is the one
+// pattern `draft leaf*`, never `draft` and `leaf*`; the cuts at `=`, quotes, parentheses, `;`, `,`, `<` and `>`
+// stay (`--env-file=secret*`).
+const PATTERN_FRAG_SEP_RE = /["'`()=;,<>]/;
+function patternFragments(tok) {
+  const frags = tok.split(/["'`()=;,<>]+/);
+  if (tok.includes('[') && tok.includes(']')) frags.push(...splitOutsideBrackets(tok, PATTERN_FRAG_SEP_RE));
+  return frags;
+}
 function patternNamesProtected(tok) {
-  for (const whole of wordFragments(tok)) {
+  for (const whole of patternFragments(tok)) {
     if (whole === '') continue;
     const colon = whole.lastIndexOf(':');
     for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {

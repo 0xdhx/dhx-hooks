@@ -61,8 +61,14 @@ fs.mkdirSync(secDir, { recursive: true });
 for (const n of ['openai_api_key', 'meili_config.toml', '.gitkeep']) fs.writeFileSync(path.join(secDir, n), 'THROWAWAY\n');
 const secFile = path.join(tmp, 'repo', 'docker', '.karakeep-api-key');
 fs.writeFileSync(secFile, 'THROWAWAY\n');
+// K42: a protected secret file beside one whose name holds a space (brief 2026-11-28-key-read-guard-re-splits-one-shell-word-at-protected-whitesp).
+const fsDir = path.join(tmp, 'repo', 'fs');
+fs.mkdirSync(fsDir, { recursive: true });
+const leafFile = path.join(fsDir, 'leaf2');
+fs.writeFileSync(leafFile, 'THROWAWAY\n');
+fs.writeFileSync(path.join(fsDir, 'draft leaf1'), 'x\n');
 fs.writeFileSync(guardCfg, JSON.stringify({ ssh_configs: [sshCfg], extra_key_basenames: [],
-  secret_dirs: [secDir, path.join(tmp, 'absent', 'secrets')], secret_files: [secFile] }));
+  secret_dirs: [secDir, path.join(tmp, 'absent', 'secrets')], secret_files: [secFile, leafFile] }));
 
 let pass = 0;
 let fail = 0;
@@ -554,6 +560,16 @@ expect("K41: X='.karakeep-api-k[e'; cat $X[z]\"y\" (the value's [ before a writt
 expect("K41: X='openai_api_[jk'; cat $X'l]ey' (the ] quoted: literal, control)", sbash("X='openai_api_[jk'; cat $X'l]ey'", secDir), 'allow');
 expect('K41: X=k; cat "openai_api_[j$X"l"]ey" (the bracket quoted: literal, control)', sbash('X=k; cat "openai_api_[j$X"l"]ey"', secDir), 'allow');
 expect("K41: X=k; cat 'openai_api_[j'$X'l]ey' (the bracket quoted: literal, control)", sbash("X=k; cat 'openai_api_[j'$X'l]ey'", secDir), 'allow');
+// K42 (brief 2026-11-28-key-read-guard-re-splits-one-shell-word-at-protected-whitesp): one shell word holding a space bash kept
+// is one pattern, never cut into fragments judged by name; bash reads `draft leaf1` alone. The first two allow cells exit 2 on
+// 8fa4f69a0; the third exits 0 there only because the pattern gate never admits `$P*` (the gate gap below), and holds K42 once it does.
+// The brief's control `P=leaf; cat $P*` is not here: it reads leaf2 with exit 0 on every build (the gate gap,
+// .planning/backlog/2026-11-28-key-read-guard-pattern-gate-drops-an-assigned-prefix-before-a-glob-beside-a-secret-file.md).
+expect('K42: cat draft\\ leaf* beside a protected leaf2 (one pattern, draft leaf*)', sbash('cat draft\\ leaf*', fsDir), 'allow');
+expect("K42: cat 'draft leaf'* beside a protected leaf2", sbash("cat 'draft leaf'*", fsDir), 'allow');
+expect('K42: P=leaf; cat draft\\ $P* beside a protected leaf2', sbash('P=leaf; cat draft\\ $P*', fsDir), 'allow');
+expect('K42: cat leaf* beside a protected leaf2 (control)', sbash('cat leaf*', fsDir), 'block', S);
+expect('K42: cat leaf2 (control)', sbash('cat leaf2', fsDir), 'block', S);
 // FIELD SPLITTING (close-review round 8 of the pathname-expansion brief, 2026-11-28, the closer's finding): bash keeps an
 // escaped space inside its field (`X=key.txt; cat api\ $X` reads `api key.txt`), but the extractor split the filled text
 // at every whitespace, so this guard read `api` and `key.txt`, neither present, and let a secret-dir read through. The
