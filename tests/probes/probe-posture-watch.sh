@@ -22,6 +22,15 @@
 #             diff as the body; an EMPTY extraction fires; no installed build and a missing baseline
 #             are could-not-decide (the open alert stays, heartbeat degraded), not a pass and not a
 #             DRIFT; restored, the alert closes
+#   [15]-[21] local-backup and local-backup-weekly (2026-11-29), the REAL scripts/local-backup-check.py
+#             on a fixture enrollment, a systemctl stub and the shared sample status document
+#             tests/probes/fixtures/local-backup-status-v1.json (the writer side tests against the same
+#             file): not enrolled is silent ([1]); the sample reads healthy; 36 h without a success
+#             fires one normal / either alert whose key holds as time passes; a failed data check
+#             fires its own alert, and a fresh snapshot closes the freshness alert without closing the
+#             weekly one; a future or empty stamp is could-not-decide; an inactive timer fires and a
+#             failed systemctl query is could-not-decide; no weekly result for 8 days fires; a missing
+#             status file fires "never succeeded"; a retired enrollment silences and closes both
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -35,9 +44,11 @@
 # SAFE_FOR_LIVE: yes   (HOME, the outbox, settings, the guard, its baseline, the key-guard config and
 #                       the secret-audit root are all under one mktemp dir; the emitter is a PATH stub;
 #                       [10] runs the real cross-repo CLI with --outbox-dir in that dir, reading its
-#                       committed routes file only. No live hub, no network, no writes outside $T.)
+#                       committed routes file only. The local-backup cells read a fixture enrollment
+#                       dir, a systemctl stub and a fixed clock, never the live user manager or backup
+#                       state. No live hub, no network, no writes outside $T.)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (about 20 driver runs, each five checks on tiny fixtures; the circuit-breaker
+# HERMETIC_TIER: yes  (about 35 driver runs, each seven checks on tiny fixtures; the circuit-breaker
 #                      check extracts each synthetic build once, then reads its cached snapshot)
 # SUITE_TIMEOUT: 180
 
@@ -57,6 +68,8 @@ fail() { echo "FAIL $1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; FAILED=$((F
 chk()  { if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1" "expected [$2], got [$3]"; fi; }
 
 H="$T/home"; OB="$T/outbox"; WORK="$T/work"; NOREPOS="$T/norepos"
+PCFG="$T/posture-config"; LBS="$T/lb-state"; PNOW=""   # local-backup fixtures: no enrollment until [15]
+SAMPLE="$REPO/tests/probes/fixtures/local-backup-status-v1.json"
 mkdir -p "$H/.claude" "$H/.ssh" "$H/repos/dotfiles/claude" "$H/repos/dotfiles/agents" "$OB" "$WORK" "$NOREPOS" "$T/bin" \
   || { echo "FAIL fixture setup: fixture dirs under $T"; exit 1; }
 
@@ -97,6 +110,17 @@ case "$verb" in
 esac
 STUB
 chmod +x "$T/bin/dhx-hub-emit" || { echo "FAIL fixture setup: chmod stub"; exit 1; }
+# The systemctl stub for the local-backup checks: `--user show -p … <unit>` prints the unit's state
+# from $T/timer-<unit> ("<load> <enabled> <active>", default loaded enabled active); exits 1 while
+# $T/systemctl-fail exists.
+cat > "$T/bin/systemctl-stub" <<STUB
+#!/usr/bin/env bash
+[ -e "$T/systemctl-fail" ] && { echo "stub: bus unavailable" >&2; exit 1; }
+unit="\${@: -1}"; L=loaded U=enabled A=active
+[ -f "$T/timer-\$unit" ] && read -r L U A < "$T/timer-\$unit"
+printf 'LoadState=%s\nUnitFileState=%s\nActiveState=%s\n' "\$L" "\$U" "\$A"
+STUB
+chmod +x "$T/bin/systemctl-stub" || { echo "FAIL fixture setup: chmod systemctl stub"; exit 1; }
 
 # ── Fixture machine: every check healthy ──────────────────────────────────────
 GUARD="$T/gsd-secret-read-guard.js"; echo 'console.log("fixture guard");' > "$GUARD"
@@ -136,6 +160,7 @@ drive() {
      DHX_POSTURE_OUTBOX_DIR="$OB" DHX_GSD_GUARD_PATH="$GUARD" DHX_GSD_GUARD_BASELINE="$BASE" \
      DHX_KEY_GUARD_CONFIG="$T/keyguard.json" DHX_SECRET_AUDIT_ROOT="$NOREPOS" \
      CC_VERSIONS_DIR="$CB_DIR" CC_CB_BASELINE="$CBB" CC_CB_CACHE_DIR="$CBC" \
+     DHX_POSTURE_CONFIG_DIR="$PCFG" DHX_POSTURE_SYSTEMCTL="$T/bin/systemctl-stub" DHX_POSTURE_NOW="$PNOW" \
      setsid -w bash "$DRIVER" "$1" > "$T/last.out" 2>&1) 2>/dev/null  # [7]'s kill: no job notice
   echo $?
 }
@@ -150,9 +175,9 @@ open_of() { # <check prefix> → the open keys the stub's file shows, space-join
 }
 
 # ── [1] baseline: every check healthy → no alert, heartbeat ok ────────────────
-chk "[1] check: all five fixture checks decide healthy (the baseline the arms move from; the census
-#     sees no cache under the fixture HOME, healthy at zero)" \
-  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)|cc-circuit-breakers: ok (rc 0)" \
+chk "[1] check: all seven fixture checks decide healthy (the baseline the arms move from; the census
+#     sees no cache under the fixture HOME, healthy at zero; no local-backup enrollment, so both silent)" \
+  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)|cc-circuit-breakers: ok (rc 0)|local-backup: ok (rc 0)|local-backup-weekly: ok (rc 0)" \
   "$(drive check >/dev/null; tr '\n' '|' < "$T/last.out" | sed 's/|$//')"
 rc=$(drive run)
 chk "[1] run on a healthy machine: rc 0, no alert, one heartbeat ok" "0|0|ok" "$rc|$(nrec '.kind == "alert"')|$(last_hb)"
@@ -287,6 +312,58 @@ chk "[14] a newer build none of whose anchors match (monitor exit 2): it fires, 
   "$rc|$(open_of cc-circuit-breakers | wc -w | tr -d ' ')|$([[ "$(jq -r .body <<<"$EREC")" == *'9.9.9'* ]] && echo yes || echo no)"
 rm -f "$CBV/9.9.9"; drive run >/dev/null
 chk "[14] ...that build removed: nothing open, heartbeat ok" "|ok" "$(open_of cc-circuit-breakers)|$(last_hb)"
+
+# ── [15]-[21] local-backup / local-backup-weekly: the real checker on fixtures ──
+lbstatus() { jq "$1" "$SAMPLE" > "$LBS/status-v1.json"; }   # <jq filter over the shared sample>
+lbt() { printf '%s %s %s\n' "$2" "$3" "$4" > "$T/timer-$1"; }  # <unit> <load> <enabled> <active>
+lbrec() { jq -c --arg p "posture:$1." 'select(.transition == "fired" and (.dedupe_key | startswith($p)))' "$F" | tail -n 1; }
+mkdir -p "$PCFG" "$LBS" && printf '#!/bin/sh\n' > "$T/lb-program" && chmod +x "$T/lb-program" \
+  && jq -n --arg p "$T/lb-program" --arg s "$LBS" '{version: 1, status: "active", program: $p, state_dir: $s,
+       timer: "local-backup.timer", weekly_timer: "local-prune.timer", enrolled_at: "2026-11-29T00:30:00-06:00"}' \
+     > "$PCFG/local-backup.json" && cp "$SAMPLE" "$LBS/status-v1.json" || { echo "FAIL fixture setup: local-backup enrollment"; exit 1; }
+PNOW="2026-11-29T05:00:00-06:00"; drive run >/dev/null
+chk "[15] enrolled, the shared sample status document, timers active: both checks healthy, nothing open, heartbeat ok" \
+  "local-backup: ok (rc 0)|local-backup-weekly: ok (rc 0)||ok" \
+  "$(drive check >/dev/null; grep '^local-backup' "$T/last.out" | tr '\n' '|')$(open_of local-backup)|$(last_hb)"
+PNOW="2026-11-30T13:00:00-06:00"; rc=$(drive run); LREC=$(lbrec local-backup); LKEY=$(open_of 'local-backup\.')
+chk "[16] 36 h without a success: one local-backup alert, normal / either, titled with the last success; weekly quiet" \
+  "0|1|normal|either|yes|" \
+  "$rc|$(wc -w <<<"$LKEY" | tr -d ' ')|$(jq -r .severity <<<"$LREC")|$(jq -r .actor <<<"$LREC")|$([[ "$(jq -r .title <<<"$LREC")" == *'local backup stale: no snapshot since 2026-11-29T00:44:12-06:00'* ]] && echo yes || echo no)|$(open_of 'local-backup-weekly\.')"
+PNOW="2026-11-30T19:00:00-06:00"; N0=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[16] ...six hours later, still stale: the same key, nothing new fired (the text carries no running age)" \
+  "$N0|$LKEY" "$(nrec '.kind == "alert"')|$(open_of 'local-backup\.')"
+lbstatus '.weekly.last_attempt.rc = 1 | .weekly.last_check.rc = 1'; drive run >/dev/null; WKEY=$(open_of 'local-backup-weekly\.')
+chk "[17] a failed data check while stale: its own weekly alert fires; the freshness alert stays open" \
+  "1|$LKEY|yes" "$(wc -w <<<"$WKEY" | tr -d ' ')|$(open_of 'local-backup\.')|$([[ "$(jq -r .title <<<"$(lbrec local-backup-weekly)")" == *'data check failed at 2026-11-29T04:41:03-06:00'* ]] && echo yes || echo no)"
+lbstatus '.weekly.last_attempt.rc = 1 | .weekly.last_check.rc = 1 | .last_success = "2026-11-30T18:30:00-06:00"'; drive run >/dev/null
+chk "[17] ...a fresh snapshot: the freshness alert closes, the weekly alert stays open, heartbeat ok" \
+  "|$WKEY|ok" "$(open_of 'local-backup\.')|$(open_of 'local-backup-weekly\.')|$(last_hb)"
+lbstatus '.last_success = "2026-12-09T00:00:00-06:00"'; N0=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[18] a future success stamp: could not decide — nothing fired or closed, heartbeat degraded" \
+  "$N0|$WKEY|degraded" "$(nrec '.kind == "alert"')|$(open_of local-backup)|$(last_hb)"
+lbstatus '.last_success = ""'; drive check >/dev/null
+chk "[18] ...an empty success stamp: could not decide (rc 3), never healthy" "local-backup: undecided (rc 3)" \
+  "$(grep '^local-backup:' "$T/last.out")"
+lbstatus '.last_success = "2026-11-30T18:30:00-06:00"'; drive run >/dev/null    # data check passes again below
+lbt local-backup.timer loaded enabled inactive; rc=$(drive run)
+chk "[19] the daily timer inactive: local-backup fires, naming it" "0|yes" \
+  "$rc|$([[ "$(jq -r .title <<<"$(lbrec local-backup)")" == *'timer local-backup.timer is not running (load=loaded, enabled=enabled, active=inactive)'* ]] && echo yes || echo no)"
+: > "$T/systemctl-fail"; N0=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[19] ...a failed systemctl query: could not decide — nothing fired or closed, heartbeat degraded" "$N0|degraded" \
+  "$(nrec '.kind == "alert"')|$(last_hb)"
+rm -f "$T/systemctl-fail" "$T/timer-local-backup.timer"
+lbstatus '.last_success = "2026-11-30T18:30:00-06:00" | .weekly.last_attempt.ended = "2026-11-22T04:30:00-06:00" | .weekly.last_check.ended = "2026-11-22T04:30:00-06:00" | .installed_at = "2026-11-20T00:00:00-06:00"'
+drive run >/dev/null
+chk "[20] no weekly result for 8 days (data check passing): the failed-check alert closes and an overdue alert opens" "1|yes" \
+  "$(open_of 'local-backup-weekly\.' | wc -w | tr -d ' ')|$([[ "$(jq -r .title <<<"$(lbrec local-backup-weekly)")" == *'weekly maintenance has not run since 2026-11-22T04:30:00-06:00'* ]] && echo yes || echo no)"
+rm -f "$LBS/status-v1.json"; drive check >/dev/null
+chk "[21] enrolled with no status file: local-backup says never succeeded; weekly leaves it to fresh" "yes|local-backup-weekly: ok (rc 0)" \
+  "$(grep -q 'local backup has never succeeded: no status file' "$T/last.out" && echo yes || echo no)|$(grep '^local-backup-weekly:' "$T/last.out")"
+drive run >/dev/null
+jq '.status = "retired"' "$PCFG/local-backup.json" > "$T/enr.tmp" && mv "$T/enr.tmp" "$PCFG/local-backup.json"; drive run >/dev/null
+chk "[21] ...enrollment retired: both checks silent, every local-backup alert closed, heartbeat ok" "|ok" \
+  "$(open_of local-backup)|$(last_hb)"
+PNOW=""
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

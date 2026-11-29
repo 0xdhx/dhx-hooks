@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dhx-posture-watch.sh — the hourly machine-posture timer: runs four security-posture checks and the
-# cache census, and fires or closes ONE hub alert per condition under the hub producer `posture`.
+# dhx-posture-watch.sh — the hourly machine-posture timer: runs four security-posture checks, the
+# cache census and the two local-backup checks, and fires or closes ONE hub alert per condition under the hub producer `posture`.
 # Patterns: HP-073, HP-080 (why these alarms are not SessionStart text: a background session reads
 #           ATTENDED=0 and its start text reaches no person, and past ~10 KB the model sees a 2 KB
 #           preview — so session start could reach neither the operator nor, reliably, the model)
@@ -19,6 +19,13 @@
 #   global-canon-coverage  dhx/dhx-global-claude-md-write-ask.py --audit severity normal, actor either
 #   cache-census           scripts/cache-census.py check                 severity normal, actor either
 #   cc-circuit-breakers    scripts/verify-cc-circuit-breakers.sh         severity normal, actor human
+#   local-backup           scripts/local-backup-check.py fresh           severity normal, actor either
+#   local-backup-weekly    scripts/local-backup-check.py weekly          severity normal, actor either
+#     (2026-11-29: the personal repo's daily restic backup of home state to the E: USB drive. Judged
+#      from its enrollment file and versioned status file only, never the drive and never the backup's
+#      own code; silent where it is not enrolled or retired. fresh: program, daily timer, a success
+#      under 36 h old. weekly: weekly timer, last data check, last attempt, a result within 8 days.
+#      Two checks so neither alert can close the other. Measured under 10 ms per run.)
 #     (2026-11-26: the installed Claude Code builds' bypass-immune registry, permission reducer and bypass
 #      decision against config/cc-circuit-breakers.txt. Its other channel is a SessionStart dispatcher
 #      child whose notice reaches one session per distinct failure, so a drift could go unread once its
@@ -51,7 +58,7 @@
 #
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
-#   dhx-posture-watch.sh check      the five verdicts only, printed; no hub writes (the census still prunes)
+#   dhx-posture-watch.sh check      the seven verdicts only, printed; no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
 #   dhx-posture-watch.sh cb-verdict the cc-circuit-breakers check alone, under the verdict contract (what
@@ -131,6 +138,8 @@ verdict() {
     global-canon-coverage) V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit </dev/null) ;;
     cache-census)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cache-census.py" check </dev/null) ;;
     cc-circuit-breakers)   V_OUT=$(timeout -k 10 "$t" bash "$SELF" cb-verdict </dev/null) ;;
+    local-backup)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" fresh </dev/null) ;;
+    local-backup-weekly)   V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" weekly </dev/null) ;;
   esac
   V_RC=$?
   if [ "$V_RC" -ne 0 ]; then V_STATE=undecided
@@ -138,7 +147,8 @@ verdict() {
   else V_STATE=bad; fi
 }
 
-CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers)
+CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers local-backup
+        local-backup-weekly)
 severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
 actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers) echo human ;; *) echo either ;; esac; }
 source_of() {
@@ -148,6 +158,7 @@ source_of() {
     global-canon-coverage) echo "$ROOT/dhx/dhx-global-claude-md-write-ask.py" ;;
     cache-census)          echo "$ROOT/scripts/cache-census.py" ;;
     cc-circuit-breakers)   echo "$ROOT/scripts/verify-cc-circuit-breakers.sh" ;;
+    local-backup|local-backup-weekly) echo "$ROOT/scripts/local-backup-check.py" ;;
   esac
 }
 
@@ -272,6 +283,11 @@ cmd_uninstall() {
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   echo "$TAG: removed (the producer's heartbeats stop; remove \`posture\` from cross-repo scripts/signals/hub-routes.json too, or the router alarms its silence)"
 }
+
+# A no-op here, ABOVE the dispatch: anything after `esac` would replace the script's exit status.
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-29-presteer-posture-local-backup-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 case "${1:-run}" in
   run)        cmd_run ;;
