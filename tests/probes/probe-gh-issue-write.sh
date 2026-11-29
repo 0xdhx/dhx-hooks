@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-gh-issue-write.sh
-# SUITE_TIMEOUT: 90  (176 cells; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2/B4 the 4.6 s backstop, B6 the 4.7 s read deadline: 33.9 s standalone at 171 cells, load ~19, 2026-10-16, past the 30 s default — the hermetic tier killed it there; B3–B6 add ~10 s)
+# SUITE_TIMEOUT: 90  (250 cells, 2026-11-29: 57 s at 231 and 91 s at 250 under load 45-50 on 32 cores, inside the runner's load extension; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2/B4 the 4.6 s backstop, B6 the 4.7 s read deadline: 33.9 s standalone at 171 cells, load ~19, 2026-10-16, past the 30 s default — the hermetic tier killed it there; B3–B6 add ~10 s)
 #
 # Regression probe for dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh
 # (PreToolUse:Bash HARD DENY for foreign-repo upstream writes — D-12, 2026-07-21).
@@ -1214,12 +1214,15 @@ _AD_REASON=$(printf '%s' "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$
 _assert "[AD9] BITE: the deny routes an advisory write to /dhx:upstream advisory" "yes" \
   "$(grep -qF "/dhx:upstream advisory" <<< "$_AD_REASON" && echo yes || echo no)"
 
-# --- Read-only gh api refused by the whole-command fallback (2026-11-29) ---
-# A read beside an unrelated -f/-F ([ -f x ], grep -F, mv -f) plus any $( ), <( ) or $variable goes `unsure`,
-# and the fallback credits the other command's flag as a posting flag: six live refusals 2026-11-25..29, all
-# reads. [133]-[135] are KNOWN-WRONG refusals, pinned so the structural fix (the widened 2026-10-14 fallback
-# brief) flips each to `silent` ON PURPOSE, with operator approval; [136]-[138] are the split-out reads the
-# refusal advises; [139] a real post in the same noise; [140]-[142] the advice and where it appears.
+# --- The api arm's paired fallback (2026-11-29) ---
+# Until 2026-11-29 an unsure verdict ran one regex over the WHOLE command: a -f/-F of any command made a read a
+# write (six live refusals 2026-11-25..29, all reads), a -X GET on another call cancelled a real post, and a
+# method completed at run time passed. The paired fallback re-reads the command with the extractor's fill option
+# and judges each gh api call on its own words (decisions.md 2026-11-29 "paired fallback" row). Cells are paired
+# by the decision they exercise, both sides each (operator, F4). BITE = wrong against the pre-change hook; PIN =
+# a verdict that must not move; PRICE = a refusal the operator accepted (F1). [133]-[135] flipped deny -> silent
+# ON PURPOSE in the fixing change (operator approval, F4); [136]-[138] are the split-out reads the advice names;
+# [139] a real post in the same noise; [140]-[142] the advice and where it appears.
 # _verdict_rc: like _verdict, but `silent` requires exit 0 as well as empty stdout (the shared helper reads any
 # empty output as silent, so a crashed hook would pass a silent cell).
 _verdict_rc() {
@@ -1230,11 +1233,11 @@ _verdict_rc() {
 }
 FR_READ="$GH $API repos/$F_REPO/pulls/6656 --jq .title"
 FR_ID_READ="id=5; $GH $API repos/$F_REPO/issues/comments/\$id --jq .body"
-_assert "[133] KNOWN-WRONG: read beside \$( ) and [ -f x ] -> deny (flips with the fallback fix)" "deny" \
+_assert "[133] BITE: read beside \$( ) and [ -f x ] -> silent, rc 0 (flipped from deny by the paired fallback)" "silent" \
   "$(_verdict_rc "$(_json s1 "H=\$(date); [ -f x ] || echo no; $FR_READ" "$OWN_REPO")")"
-_assert "[134] KNOWN-WRONG: read beside <( ) and grep -F -> deny (flips with the fallback fix)" "deny" \
+_assert "[134] BITE: read beside <( ) and grep -F -> silent, rc 0 (flipped from deny)" "silent" \
   "$(_verdict_rc "$(_json s1 "diff <(echo a) b; $FR_READ | grep -F x" "$OWN_REPO")")"
-_assert "[135] KNOWN-WRONG: read with \$id in its endpoint beside mv -f -> deny (flips with the fallback fix)" "deny" \
+_assert "[135] BITE: read with a literally assigned \$id in its endpoint beside mv -f -> silent, rc 0 (flipped from deny)" "silent" \
   "$(_verdict_rc "$(_json s1 "mv -f a b; $FR_ID_READ" "$OWN_REPO")")"
 _assert "[136] CTRL: the read split out as its own call -> silent, rc 0" "silent" \
   "$(_verdict_rc "$(_json s1 "$FR_READ" "$OWN_REPO")")"
@@ -1244,7 +1247,10 @@ _assert "[138] CTRL: a split-out read whose own endpoint holds a \$( ) -> silent
   "$(_verdict_rc "$(_json s1 "$GH $API repos/$F_REPO/issues/comments/\$(cat id.txt) --jq .body" "$OWN_REPO")")"
 _assert "[139] CTRL: a real implicit post beside \$( ) and [ -f x ] -> deny" "deny" \
   "$(_verdict_rc "$(_json s1 "H=\$(date); [ -f x ] || echo no; $GH $API $F_COMMENTS -f body=x" "$OWN_REPO")")"
-_FB_OUT=$(printf '%s' "$(_json s1 "H=\$(date); [ -f x ] || echo no; $FR_READ" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+# [140]/[141]: a fallback refusal that still exists — a read whose own endpoint holds a run-time value beside
+# rm -f (the read cannot be shown read-only: an unquoted value may split into -f body=x).
+_FB_CMD="PR=\$(cat n); $GH $API repos/$F_REPO/pulls/\$PR --jq .title; rm -f x"
+_FB_OUT=$(printf '%s' "$(_json s1 "$_FB_CMD" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
 _FB_REASON=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<< "$_FB_OUT")
 _FB_MSG=$(jq -r '.systemMessage // ""' <<< "$_FB_OUT")
 _fb_order() { # the read advice is present and sits before the routes list (and so before the override)
@@ -1253,13 +1259,64 @@ _fb_order() { # the read advice is present and sits before the routes list (and 
   a=${r%%IF YOU WERE ONLY READING*}; b=${r%%Take one of these routes*}
   (( ${#a} < ${#b} )) && echo yes || echo no
 }
-_assert "[140] a fallback refusal's reason carries the read advice ahead of the routes and the override" "yes" \
-  "$(_fb_order "$_FB_REASON")"
+_assert "[140] a fallback refusal (a read holding a run-time value beside rm -f) is a deny whose reason carries the read advice ahead of the routes and the override" "deny:yes" \
+  "$(jq -r '.hookSpecificOutput.permissionDecision // "silent"' <<< "$_FB_OUT" 2>/dev/null):$(_fb_order "$_FB_REASON")"
 _assert "[141] a fallback refusal's user notice carries the read advice" "yes" \
   "$(grep -qF "Only reading? Run that gh api read as its own Bash call." <<< "$_FB_MSG" && echo yes || echo no)"
 _PRECISE_OUT=$(printf '%s' "$(_json s1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
 _assert "[142] CTRL: a refusal from the precise per-call check carries no fallback advice, in either field" "no" \
   "$(grep -qE "ONLY READING|Only reading\?" <<< "$_PRECISE_OUT" && echo yes || echo no)"
+# Decision 1 — a GET pairs only with its own call.
+_assert "[143] BITE: a field-flag write beside another call's -X GET -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "EP=repos/$F_REPO/issues/1; $GH $API \"\$EP\" -f body=x; $GH $API repos/$F_REPO/issues/2 -X GET" "$OWN_REPO")")"
+_assert "[144] PIN: a field flag and -X GET in ONE call (a read) -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$GH $API repos/$F_REPO/issues/1 -f body=x -X GET" "$OWN_REPO")")"
+_assert "[145] PIN: the same one-call GET read beside a \$( ), judged by the fallback -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); $GH $API repos/$F_REPO/issues/1 -X GET -f per_page=100" "$OWN_REPO")")"
+# Decision 2 — gh api text the extractor cannot place: the whole-command test, where a GET exempts nothing.
+_HIDDEN_GET=$(printf "cat > /tmp/f <<'X'\n%s %s %s -f body=x\nX\nbash /tmp/f; %s %s repos/%s/issues/2 -X GET" "$GH" "$API" "$F_COMMENTS" "$GH" "$API" "$F_REPO")
+_assert "[146] BITE: a heredoc-hidden write run from a file beside a -X GET read -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$_HIDDEN_GET" "$OWN_REPO")")"
+_assert "[147] PRICE: a one-call GET read with query fields beside quoted gh api text -> deny (accepted, F1)" "deny" \
+  "$(_verdict_rc "$(_json s1 "printf '%s\\n' '$GH $API repos/$F_REPO/issues/2'; $GH $API repos/$F_REPO/issues/1 -X GET -f per_page=10" "$OWN_REPO")")"
+# Decision 3 — a method completed at run time.
+_assert "[148] BITE: -X \"\$M\" on a comments endpoint -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS -X \"\$M\"" "$OWN_REPO")")"
+_assert "[149] BITE: --method \"\$M\" on a comments endpoint -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS --method \"\$M\"" "$OWN_REPO")")"
+_assert "[150] BITE: M=GET, then a run-time write of M, then -X \"\$M\" -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "M=GET; read M <<< POST; $GH $API $F_COMMENTS -X \"\$M\"" "$OWN_REPO")")"
+_assert "[151] CTRL: a literal -X GET on the same endpoint -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS -X GET" "$OWN_REPO")")"
+_RM_OUT=$(printf '%s' "$(_json s1 "read M <<< GET; $GH $API repos/$F_REPO/issues/1 -X \"\$M\"" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_RM_TXT=$(jq -r '(.hookSpecificOutput.permissionDecision // "") + "|" + (.hookSpecificOutput.permissionDecisionReason // "") + "|" + (.systemMessage // "")' <<< "$_RM_OUT" 2>/dev/null)
+_assert "[152] BITE: a run-time method as the only write evidence -> deny saying the hook cannot tell, asking for a literal method, naming no override in either field" "yes" \
+  "$([[ $_RM_TXT == deny\|*"cannot tell whether"*"Write the method out literally"*\|*"cannot tell read from write"* && $_RM_TXT != *dhx-upstream-bypass* ]] && echo yes || echo no)"
+_RMW_OUT=$(printf '%s' "$(_json s1 "H=\$(date); read M <<< GET; $GH $API repos/$F_REPO/issues/1 -X \"\$M\"; $GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_assert "[153] CTRL: a verified write beside a run-time method, both judged by the fallback (a \$( ) in front) -> the normal write refusal, override route included" "yes" \
+  "$(grep -q 'irreversible write.*dhx-upstream-bypass' < <(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<< "$_RMW_OUT" 2>/dev/null) && echo yes || echo no)"
+# Decision 4 — a substitution inside a call's own words: the fallback trusts the extractor's marker (operator,
+# F3), so [154] checks the marker itself in the filled reading the hook uses, on the tree the hook resolves.
+_SPLICE="$GH $API $F_COMMENTS '--jq=.x'\$(printf ' -f body=x')"
+_HOOK_LIB="$(cd "$(dirname "$HOOK")/../../../../dhx/lib" 2>/dev/null && pwd)/shell-commands.js"
+_assert "[154] CTRL: the extractor's filled reading marks the spliced word ('--jq=.x'\$( )) as a substitution, at its own index" "3" \
+  "$(printf '%s' "$_SPLICE" | node -e 'const L=require(process.argv[1]);let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const r=L.extractCommands(s,{fillTopLevel:true});const c=r.commands.find(x=>x.words[1]==="api");process.stdout.write(String(((c&&c.subst)||[]).join(",")));})' "$_HOOK_LIB" 2>/dev/null)"
+_assert "[155] CTRL: that spliced call (a real implicit post) -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$_SPLICE" "$OWN_REPO")")"
+# Decision 5 — a call holding a run-time value counts the whole command's flags.
+_assert "[156] CTRL: a function forwarding \"\$@\" to a comments call, called with -f, beside a \$( ) -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "f() { $GH $API $F_COMMENTS \"\$@\"; }; H=\$(date); f -f body=x" "$OWN_REPO")")"
+_assert "[157] BITE: a here-string read of '-f body=x' spliced unquoted into the call -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "read A <<< \"-f body=x\"; H=\$(date); $GH $API $F_COMMENTS \$A" "$OWN_REPO")")"
+_assert "[158] BITE: an IFS split carrying -f into the call -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "IFS=,; F='-f,body=x'; H=\$(date); $GH $API $F_COMMENTS \$F" "$OWN_REPO")")"
+_assert "[159] PRICE: a read whose own --jq holds a quoted \$( ) beside [ -f x ] -> deny (accepted, F1)" "deny" \
+  "$(_verdict_rc "$(_json s1 "[ -f x ]; $GH $API repos/$F_REPO/issues/1 --jq \"\$(printf %s .title)\"" "$OWN_REPO")")"
+# Decision 6 — an endpoint not fully known reaches an issue path unless its literal text names another collection.
+_assert "[160] BITE: an endpoint taken wholly from a \$( ), with a field flag, run from a non-git dir (no owner resolves) -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); E=\$(cat ep); $GH $API \"\$E\" -f body=x" "$BARE_DIR")")"
+_assert "[161] CTRL: a run-time method on an actions endpoint beside unrelated issue-path text -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "read M <<< GET; read N <<< 1; printf '%s\\n' repos/$F_REPO/issues/1; $GH $API \"repos/$F_REPO/actions/runs/\$N\" -X \"\$M\"" "$OWN_REPO")")"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
@@ -1271,6 +1328,13 @@ _assert "[37] no stale -create ref left in hooks.json" "no" "$STALE"
 # The deny routes users to a symlink under dhx-tools; the farm entry must exist.
 LINKED=$([[ -e "$HOME/.claude/dhx-tools/dhx-upstream-bypass.sh" ]] && echo yes || echo no)
 _assert "[38] bypass script is symlinked into ~/.claude/dhx-tools" "yes" "$LINKED"
+# The paired fallback's filled reading and the corpus battery's replay of it must use one option set, or a
+# shared-extractor change could move this hook's fallback verdicts without the battery replaying them.
+_GH_OPTS_HOOK=$(grep -oE 'L\.extractCommands\(s,\{[^}]*\}\)' "$HOOK" | head -n 1 | sed -E 's/^L\.extractCommands\(s,//; s/\)$//')
+_GH_OPTS_BATTERY=$(node -e 'process.stdout.write(JSON.stringify(require(process.argv[1]).GH_FILLED_OPTIONS||null).replace(/"/g,""))' \
+  "$REPO/scripts/extractor-stream-split.js" 2>/dev/null)
+_assert "[162] the fallback's filled-reading options equal the battery's gh stream options" "{fillTopLevel:true}={fillTopLevel:true}" \
+  "$_GH_OPTS_HOOK=$_GH_OPTS_BATTERY"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

@@ -8,6 +8,10 @@
 //     it treats `via` 'xargs' / 'find …' (arguments appended at runtime) and a `via` naming a
 //     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
 //     written command into several non-`alt` commands must be added to that hook's verdict too.
+//     Since 2026-11-29 its paired fallback also requires this file in process and reads
+//     `extractCommands(str, { fillTopLevel: true })` (FILLED_NODE in that hook): it trusts the
+//     `subst` and `unknown` marks of the filled records, and counts `pasted` / `unescaped` /
+//     `split` records as not fully known (scripts/extractor-stream-split.js replays that stream).
 //
 // extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups?, src? }], joins, cdpath, opaque, markers, redirects, reads? }
 // `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution in an

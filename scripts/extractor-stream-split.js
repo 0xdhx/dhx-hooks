@@ -32,6 +32,9 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const FALLBACK_SCOPED_OPTIONS = Object.freeze({ fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true });
 // The key-read guard's FILLED VALUES options as of 2026-11-24 (vendor transform K13), for a guard exporting none.
 const FALLBACK_FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+// gh-issue-write's paired fallback (2026-11-29) reads `extractCommands(str, { fillTopLevel: true })` in process
+// (FILLED_NODE in that hook; probe-gh-issue-write's cross-file cell holds the two option sets equal).
+const GH_FILLED_OPTIONS = Object.freeze({ fillTopLevel: true });
 const fallbackPick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
 
 // The options the key-read guard beside <libdir> exports, else the fallback; `own` says which.
@@ -52,16 +55,17 @@ function streams(L, filledOptions = FALLBACK_FILLED_OPTIONS) {
     return JSON.stringify({ commands: commands.map(fallbackPick), opaque, joins, cdpath });
   };
   const filled = (c) => JSON.stringify(L.extractCommands(c, { ...filledOptions }));
-  return { scopedOptions, scoped, json, filledOptions, filled };
+  const ghFilled = (c) => JSON.stringify(L.extractCommands(c, { ...GH_FILLED_OPTIONS }));
+  return { scopedOptions, scoped, json, filledOptions, filled, ghFilled };
 }
-module.exports = { streams, filledOptionsOf, FALLBACK_SCOPED_OPTIONS, FALLBACK_FILLED_OPTIONS };
+module.exports = { streams, filledOptionsOf, FALLBACK_SCOPED_OPTIONS, FALLBACK_FILLED_OPTIONS, GH_FILLED_OPTIONS };
 
 if (!isMainThread) {
   // One shard: every call whose 0-based line index i has i % jobs === shard.
   const { base, cand, corpus, shard, jobs } = workerData;
   const A = streams(require(path.resolve(base, 'shell-commands.js')), filledOptionsOf(base).options);
   const B = streams(require(path.resolve(cand, 'shell-commands.js')), filledOptionsOf(cand).options);
-  const sc = [], js = [], fi = [];
+  const sc = [], js = [], fi = [], gf = [];
   let i = -1, n = 0;
   readline.createInterface({ input: fs.createReadStream(corpus) }).on('line', (l) => {
     i++;
@@ -74,7 +78,8 @@ if (!isMainThread) {
     if (A.scoped(o.c) !== B.scoped(o.c)) sc.push([i, line]);
     if (A.json(o.c) !== B.json(o.c)) js.push([i, line]);
     if (A.filled(o.c) !== B.filled(o.c)) fi.push([i, line]);
-  }).on('close', () => parentPort.postMessage({ n, sc, js, fi }));
+    if (A.ghFilled(o.c) !== B.ghFilled(o.c)) gf.push([i, line]);
+  }).on('close', () => parentPort.postMessage({ n, sc, js, fi, gf }));
 } else if (require.main === module) {
   const [base, cand, corpus, out, j] = process.argv.slice(2);
   if (!base || !cand || !corpus || !out) {
@@ -83,10 +88,10 @@ if (!isMainThread) {
   }
   const jobs = Math.max(1, Number(j) || Math.min(16, Math.max(1, os.cpus().length - 2)));
   let n = 0, left = jobs, failed = false;
-  const sc = [], js = [], fi = [];
+  const sc = [], js = [], fi = [], gf = [];
   for (let shard = 0; shard < jobs; shard++) {
     const w = new Worker(__filename, { workerData: { base, cand, corpus, shard, jobs } });
-    w.on('message', (m) => { n += m.n; sc.push(...m.sc); js.push(...m.js); fi.push(...m.fi); });
+    w.on('message', (m) => { n += m.n; sc.push(...m.sc); js.push(...m.js); fi.push(...m.fi); gf.push(...m.gf); });
     w.on('error', (e) => { failed = true; process.stderr.write(`extractor-stream-split: shard ${shard}: ${e && e.stack}\n`); });
     w.on('exit', () => {
       if (--left) return;
@@ -95,9 +100,11 @@ if (!isMainThread) {
       write('scoped.jsonl', sc);
       write('json.jsonl', js);
       write('filled.jsonl', fi);
+      write('gh-filled.jsonl', gf);
       const src = (d) => (filledOptionsOf(d).own ? 'its guard\'s FILLED_OPTIONS' : 'the 2026-11-24 fallback');
       console.log(`   corpus ${n} calls, all compared (the CLI's streams); --scoped differs on ${sc.length}, --json on ${js.length}, `
-        + `the key-read guard's filled extraction on ${fi.length} (base ${src(base)}, cand ${src(cand)})`);
+        + `the key-read guard's filled extraction on ${fi.length} (base ${src(base)}, cand ${src(cand)}), `
+        + `gh-issue-write's filled extraction on ${gf.length}`);
     });
   }
 }

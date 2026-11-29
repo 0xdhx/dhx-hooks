@@ -39,7 +39,8 @@
 #              (scripts/extractor-stream-split.js, run from this script's own repo, no pre-scan): the exact
 #              --scoped bytes (`cliScoped`: SCOPED_OPTIONS through encodeScoped with overflow, budget, joins and
 #              cdpath) for the git guard and the goodnight scope guard, the whole --json object (`cliJson`: the
-#              ten-field pick plus opaque, joins, cdpath) for the scope guard and gh-issue-write, and the whole
+#              ten-field pick plus opaque, joins, cdpath) for the scope guard and gh-issue-write, gh-issue-write's
+#              in-process `{ fillTopLevel: true }` extraction (its paired fallback, 2026-11-29) for it too, and the whole
 #              in-process extraction under the key-read guard's exported FILLED_OPTIONS for that guard; a lib
 #              older than those exports is read through the CLI's inline form of 2026-11-24, a guard older
 #              than its export through the K13 option set of that date. Each such call is replayed through its
@@ -356,7 +357,13 @@ PY
 then GN_OK=1; fi
 declare -A RPN RPM PLANT
 for hook in guard scope gh keyread goodnight; do
-  case $hook in guard|goodnight) stream=$S/scoped.jsonl ;; keyread) stream=$S/filled.jsonl ;; *) stream=$S/json.jsonl ;; esac
+  case $hook in
+    guard|goodnight) stream=$S/scoped.jsonl ;;
+    keyread) stream=$S/filled.jsonl ;;
+    # gh-issue-write reads --json AND, in its paired fallback, an in-process filled extraction (2026-11-29).
+    gh) awk '!seen[$0]++' "$S/json.jsonl" "$S/gh-filled.jsonl" > "$S/gh-replay.jsonl"; stream=$S/gh-replay.jsonl ;;
+    *) stream=$S/json.jsonl ;;
+  esac
   if [[ $hook == goodnight && $GN_OK != 1 ]]; then
     RPN[$hook]=0; RPM[$hook]=0; PLANT[$hook]="none (no live grant fixture: $GG; $S/gn/build.log)"
     echo "   $hook: NOT REPLAYED; plant ${PLANT[$hook]}"
@@ -387,9 +394,9 @@ done
 echo "== 5. determinism"
 DET=$(node -e '
 const fs=require("fs");const [S,H]=process.argv.slice(1);const sc=require(S+"/cand/dhx/lib/shell-commands.js");
-const X=require(H+"/scripts/extractor-stream-split.js");const O=X.streams(sc).scopedOptions,FO=X.filledOptionsOf(S+"/cand/dhx/lib").options;let u=0,leak=0,n=0;
-for(const f of ["scoped.jsonl","json.jsonl","filled.jsonl"])for(const l of fs.readFileSync(S+"/"+f,"utf8").split("\n").filter(Boolean)){const c=JSON.parse(l).c;n++;
- for(const o of [{...O},{...FO},undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
+const X=require(H+"/scripts/extractor-stream-split.js");const O=X.streams(sc).scopedOptions,FO=X.filledOptionsOf(S+"/cand/dhx/lib").options,GO=X.GH_FILLED_OPTIONS;let u=0,leak=0,n=0;
+for(const f of ["scoped.jsonl","json.jsonl","filled.jsonl","gh-filled.jsonl"])for(const l of fs.readFileSync(S+"/"+f,"utf8").split("\n").filter(Boolean)){const c=JSON.parse(l).c;n++;
+ for(const o of [{...O},{...FO},{...GO},undefined]){const a=JSON.stringify(sc.extractCommands(c,o)),b=JSON.stringify(sc.extractCommands(c,o));if(a!==b)u++;if(/__dhx_rest_/.test(a))leak++;}}
 console.log(n+" "+u+" "+leak);' "$S" "$H") || DET="? ? ?"
 read -r DET_N DET_U DET_L <<<"$DET"
 echo "   checked $DET_N calls; unstable $DET_U; marker leaks $DET_L"

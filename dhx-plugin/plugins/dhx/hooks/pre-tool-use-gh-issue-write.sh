@@ -350,8 +350,8 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 # is `graphql` is skipped: gh takes exactly one endpoint, so it can never be a REST issue/PR write
 # (graphql MUTATIONS stay with the separate whole-command graphql arm below).
 # FAIL-CLOSED, three ways. The verdict is `match` (some single call writes -> the arm matches),
-# `clean` (no call writes -> the arm does not), or `unsure` -> the PRE-2026-10-09 WHOLE-COMMAND
-# test, verbatim (`api_write_whole`), never an allow. Unsure is:
+# `clean` (no call writes -> the arm does not), or `unsure` -> the PAIRED FALLBACK below, never an
+# allow by itself. Unsure is:
 #   - the extractor missing, crashing, or reporting the string opaque (`eval "$X"`);
 #   - a `gh api` the extractor did not see as a command — counted, not assumed: fewer parsed calls
 #     than written `gh api` occurrences (a heredoc later run by `bash /tmp/f`, an echoed string, a
@@ -366,7 +366,7 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #     reading makes keeps its tag's not-fully-known mark (S2, operator 2026-10-14), even one that
 #     repeats a plain call word for word: identical words need not run identically once the paste can
 #     define an alias, a function or a lookup path. Accepted cost (operator 2026-10-31): two plain
-#     reads beside a pasted `echo "$T"` go to the whole-command test (pass 19; 0 calls in 60 days).
+#     reads beside a pasted `echo "$T"` go to the fallback (pass 19; 0 calls in 60 days).
 #     2026-10-31: the pasted-twin waiver and its rebind test withdrawn (four close-review rounds each
 #     found a spelling past it) — see git and docs/decisions.md;
 #   - a call the words cannot fully describe: any `$` or backtick in a non-graphql call (the
@@ -382,31 +382,56 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #     dropped its `subst` marker on a word whose FIRST fragment is single-quoted, so
 #     `'-XP'$(printf OST)` parsed as method `P` and `'-XGET'$(printf ' -X POST')` as a GET, and both
 #     read clean while the pre-change test denied them (fixed: .planning/backlog/shipped/2026-10-09-
-#     extractor-drops-subst-marker-on-a-word-opening-single-quoted.md). The raw-substitution refusal
-#     stays: a substitution's OUTPUT is unknown whatever the marker says (`-X$(printf GET)` can print
-#     anything), so refusing to judge any command holding one is sound on its own;
+#     extractor-drops-subst-marker-on-a-word-opening-single-quoted.md). This check never lets such a
+#     command read `clean`; since 2026-11-29 the paired fallback judges it call by call, trusting the
+#     marker (operator, F3), and probe [154] fails if the extractor ever drops it again;
 #   - a REST endpoint holding a glob character (`*`, `?`, `[`) that matches a path under the call's cwd
 #     (or no usable cwd). Found by the close review's round 2: `repos/o/r/issu[e]s/1/comments` reads as
 #     no issue path, but bash expands it when that directory exists. Tested the way bash expands it —
 #     `compgen -G` from the cwd — so a pattern matching nothing stays literal and judged, as bash leaves
 #     it (the `runs?head_sha=…` endpoints of the live incident stay clean).
-# PRICE, stated: in every unsure case the old whole-command false positive survives — e.g. a REST
-#   read whose jq filter uses a `$variable`, beside a sibling call carrying a field flag. Precision
-#   there needs per-fragment quote tracking in the shared tokenizer, declined 2026-10-09 (a missed
-#   expansion class there fails open for every consumer).
-# THE PRICE IS WIDER THAN A SIBLING gh CALL (measured 2026-11-29): the fallback's field-flag test credits a
-#   `-f`/`-F` belonging to ANY command, so a read-only call beside `[ -f x ]`, `rm -f`, `mv -f` or `grep -F` plus
-#   any `$( )`, `<( )` or `$variable` is refused — six live refusals 2026-11-25..29, every one a read. The logic
-#   stays: each textual narrowing tried had a spelling that lets a real post through (a function named `rm`
-#   forwarding "$@", `\;rm -f`, count games), and a cross-family review found no cheap sound one. What changed
-#   is the message: a refusal reached THROUGH the fallback (`API_FALLBACK=1`) says how it was judged and
-#   advises running the read as its own Bash call; every other refusal is word for word as before (probe
-#   [133]-[142]). NOT `-X GET` as advice: it clears the fallback only through the whole-command GET exemption,
-#   which .planning/backlog/2026-10-14-gh-issue-write-fallback-any-get-suppresses-field-write.md records as
-#   letting another call's post through — that brief, widened 2026-11-29 to this direction, owns the
-#   structural fix.
+# THE PAIRED FALLBACK (2026-11-29, `api_fallback`; .planning/backlog/shipped/2026-10-14-gh-issue-write-
+#   fallback-any-get-suppresses-field-write.md and …/2026-10-13-gh-issue-write-api-method-completed-at-run-
+#   time-not-judged.md). Until then an unsure verdict ran ONE regex over the whole command, so it was wrong
+#   both ways: a `-f`/`-F` of ANY command made a read a write (`[ -f x ]`, `rm -f`, `mv -f`, `grep -F` beside a
+#   `$( )` — six live refusals 2026-11-25..29, all reads), a `-X GET` on another call cancelled a real post,
+#   and a method completed at run time (`-X "$M"`) passed. Now the command is read again by the same
+#   extractor in process with its fillTopLevel option (a top-level `$NAME` whose one dominating same-string
+#   assignment is literal reads as that value, split as bash splits it; a loop or a conditional assignment
+#   reads as one alternative record per value; a value completed at run time stays unknown), and each
+#   `gh api` record is judged on its OWN words:
+#   - `may` (could reach an issue/PR/advisory endpoint): the endpoint matches the path, or it is not fully
+#     known and its literal text before the first `$` or backtick names no other collection under
+#     `repos/OWNER/REPO/` (`…/actions/runs/$N` cannot; `$E`, `repos/$O/…` can);
+#   - `own` (outranks the rest): `may` and a literal write method, or a field flag with no GET in that call;
+#   - `method`: `may` and a method completed at run time or outside the seven literal ones -> the "cannot
+#     tell" refusal, which names no override (operator, F2);
+#   - `import`: a call NOT fully known (an unknown or `$`-holding word, a substitution in its words, an
+#     unknown flag, a second positional, xargs / find -exec, a variable-resolved head, a pasted, unescaped
+#     or split record) that is `may` counts the WHOLE command's write-method text and field-flag text
+#     (`IMPORT_FIELD_RE`: a `-f` after a quote or `=` too; under any `IFS=` assignment any `-f`/`-F`), with
+#     only its own GET exempting: such a call's arguments may arrive from anywhere (`"$@"` from a function's
+#     callers, `$_`, `set --`, a here-string read, an unquoted split);
+#   - `whole`: an opaque string, a dynamic `gh` subcommand or command head, or fewer placed calls than
+#     written `gh api` text -> `api_write_whole`, the whole-command test with NO GET exemption (a GET there
+#     cannot be paired to its call) and a run-time method counted as a write;
+#   - else `clean` (a glob endpoint matching under the cwd turns it `whole`, as above).
+#   Any failure of the filled reading, a deadline cut of either kind included, is `whole`: before this an
+#   unsure command got the whole-command test with no process at all.
+# PRICE, stated (measured 2026-11-29 on 60 days of calls, 4,388 entering this arm, base vs this change): 17
+#   refused reads allowed, no real post moved to allowed; 8 new refusals, 7 of them commands that only
+#   quote `gh api` text (their old allow came from a quoted `-X GET`), 1 a read whose repository comes from
+#   substitutions beside a graphql call's `-f`. Still refused, and accepted (operator, F1): a read whose OWN
+#   words hold a run-time value beside any `-f`/`-F` (`--jq "$(…)"` beside `[ -f x ]`; 2 in 60 days): the
+#   extractor's records carry no quoting, so `"$(…)"` cannot be told from an unquoted `$(…)` that splits
+#   into `-f body=x`; and a GET read with query fields beside quoted `gh api` text (0 in 60 days). Every
+#   option trusts the extractor's reading of which words belong to which command: a misparse that hands
+#   gh-bound text to another command fails open, as on the precise path; an inherited function, alias or
+#   PATH wrapper with no `gh api` text in the string is invisible. The read advice (`API_FALLBACK=1`) is
+#   split-only, never `-X GET`. Hook time p50/p99 0.144/0.173 s -> 0.154/0.316 s on that corpus.
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-read-false-deny-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-fallback-per-call-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 # The extractor path is fixed to the tree this hook was DELIVERED in (repo or deployed copy) with
 #   NO environment override — unlike dhx/dhx-git-destructive-guard.sh's DHX_SHELL_COMMANDS_CLI: an
@@ -416,7 +441,7 @@ PRESTEER_EVIDENCE
 #   reports/2026-09-25-guard-false-positive-census.md, deliberately out of scope here).
 MATCHED=0
 MATCH_ARM=""
-API_FALLBACK=0  # 1 when the api arm matched through api_write_whole (the unsure fallback): the read advice below
+API_FALLBACK=0  # 1: the paired fallback read the whole command (read advice below); method: a run-time method was the only write evidence
 Q="[\"']"
 REPOFLAG='([[:space:]]+(-R[[:space:]]*|--repo([[:space:]]+|=))[^[:space:]]+)*'
 FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
@@ -424,7 +449,7 @@ FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(
 # edit and an advisory edit were all ALLOWED raw from the Bash tool (measured at c62117a8) while the same
 # write on an issue thread was denied. Private text is where an ungated write costs most; the sanctioned
 # route is /dhx:upstream advisory (cross-repo scripts/upstream/advisory-send.sh, invisible here like every
-# driver). The alternation feeds both the per-invocation jq judge and the whole-command fallback.
+# driver). The alternation feeds the per-invocation jq judge, the paired fallback's and its whole-command test.
 ISSUE_PATH_RE="(^|[^[:alnum:]_])repos/[^[:space:]/]+/[^[:space:]/]+/(issues|pulls|security-advisories)([/?[:space:]\"']|\$)"
 SHELL_COMMANDS_CLI="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../../dhx/lib/shell-commands.js"
 GUARD_DEADLINE="${SHELL_COMMANDS_CLI%/*}/guard_deadline.py"
@@ -496,7 +521,7 @@ api_scope() {
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
   # The extractor and the jq verdict run under the whole-guard deadline (2026-10-15; decisions.md
   # § "Brief 1's follow-ups ruled … (2026-10-14)" item 2): cut 3.5 s after the first line. A cut the
-  # INPUT caused (helper exit 97) is `unsure`, the whole-command fallback, never a deny of its own; a
+  # INPUT caused (helper exit 97) is `unsure`, the paired fallback, never a deny of its own; a
   # cut the HOST caused (exit 98) reads `clean` — the api arm stays open on a host stall, as the other
   # two guards do and as CC's own 5 s timeout did (operator, 2026-10-16: "Stall allows"; before, any
   # cut was `unsure` and the fallback denied read-only calls under host load). Without python3 or the
@@ -526,16 +551,133 @@ api_scope() {
     *) echo unsure ;;
   esac
 }
-# The pre-2026-10-09 whole-command test, unchanged: the fallback for every unsure verdict.
+# Write-method text anywhere in the command: a literal POST/PATCH/PUT/DELETE, or a method completed at run
+# time (`-X "$M"`, `--method=$M`, `-X$(…)`, a backtick).
+WRITE_METHOD_TEXT_RE="(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?((POST|PATCH|PUT|DELETE)([^[:alnum:]]|\$)|[\$\`])"
+# A field flag anywhere in the command, after any character bash could split on or quote with (`"-f body`,
+# `'-F k=v`, `=-f x`; still followed by a space, `=` or the end, so `awk -F'\t'` is no field flag): what a
+# call holding a value completed at run time imports (`read A <<< "-f body=x"; gh api … $A`).
+IMPORT_FIELD_RE='(^|[^[:alnum:]_-])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[^[:alnum:]_-])-[fF][A-Za-z0-9_]+='
+# The whole-command test, for gh api text the paired fallback cannot place. A GET exempts nothing here: it
+# cannot be paired to the call it belongs to.
 api_write_whole() {
   grep -qE "$ISSUE_PATH_RE" <<< "$CMD" \
-    && { grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?(POST|PATCH|PUT|DELETE)([^[:alnum:]]|\$)" <<< "$CMD" \
-         || { grep -qE "$FIELDFLAG" <<< "$CMD" \
-              && ! grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?GET([^[:alnum:]]|\$)" <<< "$CMD"; }; }
+    && { grep -qiE "$WRITE_METHOD_TEXT_RE" <<< "$CMD" || grep -qE "$FIELDFLAG" <<< "$CMD"; }
+}
+# The filled reading: the same extractor, in process, with its fillTopLevel option (a top-level `$NAME` whose
+# one dominating same-string assignment is literal reads as that value; a loop or a conditional assignment
+# reads as one alternative per value; a value completed at run time stays unknown).
+FILLED_NODE='const L=require(process.argv[1]);let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",(c)=>{s+=c;});process.stdin.on("end",()=>{const r=L.extractCommands(s,{fillTopLevel:true});const p=({words,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted})=>({words,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted});process.stdout.write(JSON.stringify({commands:r.commands.map(p),opaque:r.opaque}));});'
+# shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
+FALLBACK_JQ='
+  def dyn: test("[$`]");
+  def isgh: ((.words[0] // "") | split("/") | last) == "gh";
+  def ghapi: isgh and (.words[1] // "") == "api";
+  def resolved_head: any((.via // [])[]; test("^\\$[A-Za-z_{]"));
+  def long_val: ["method", "field", "raw-field", "header", "jq", "template", "preview", "input", "hostname", "cache"];
+  def long_bool: ["include", "paginate", "slurp", "silent", "verbose", "help"];
+  def short_val: ["X", "f", "F", "H", "q", "t", "p"];
+  def short_bool: ["i", "h"];
+  def note($flag; $v; $vi):
+    if $flag == "method" or $flag == "X" then .methods += [$v] | .mi += [$vi]
+    elif ($flag | IN("field", "raw-field", "input", "f", "F")) then .field = true
+    else . end;
+  def parse($a):
+    def short($w; $k; $i; $s):
+      if $k >= ($w | length) then {s: $s, next: ($i + 1)}
+      else $w[$k:$k + 1] as $c
+      | if (short_bool | index([$c])) then short($w; $k + 1; $i; $s)
+        elif (short_val | index([$c])) then
+          ($w[$k + 1:] | sub("^="; "")) as $rest
+          | if $rest != "" then {s: ($s | note($c; $rest; $i)), next: ($i + 1)}
+            elif $i + 1 < ($a | length) then {s: ($s | note($c; $a[$i + 1]; $i + 1)), next: ($i + 2)}
+            else {s: ($s | .unk = true), next: ($i + 1)} end
+        else {s: ($s | .unk = true), next: ($i + 1)} end end;
+    def go($i; $s):
+      if $i >= ($a | length) then $s
+      else $a[$i] as $w
+      | if $s.dd or ($w | startswith("-") | not) or $w == "-" then
+          go($i + 1; $s | (if .npos == 0 then .ep = $w | .epi = $i else . end) | .npos += 1)
+        elif $w == "--" then go($i + 1; $s | .dd = true)
+        elif ($w | startswith("--")) then
+          ($w[2:] | split("=")) as $kv
+          | if (long_val | index([$kv[0]])) then
+              if ($kv | length) > 1 then go($i + 1; $s | note($kv[0]; $kv[1:] | join("="); $i))
+              elif $i + 1 < ($a | length) then go($i + 2; $s | note($kv[0]; $a[$i + 1]; $i + 1))
+              else go($i + 1; $s | .unk = true) end
+            elif (long_bool | index([$kv[0]])) then go($i + 1; $s)
+            else go($i + 1; $s | .unk = true) end
+        else short($w; 1; $i; $s) as $r | go($r.next; $r.s) end end;
+    go(0; {ep: null, epi: null, npos: 0, methods: [], mi: [], field: false, unk: false, dd: false});
+  [ .commands[] | select(ghapi)
+    | .words[2:] as $a | parse($a) as $p
+    | [((.unknown // []) + (.subst // []))[] | . - 2] as $u
+    | select($p.ep != "graphql" or $p.unk or any($u[]; . == $p.epi))
+    | (($p.ep == null) or any($u[]; . == $p.epi) or ($p.ep | dyn)) as $epx
+    | { ep: ($p.ep // ""), glob: (($p.ep // "") | test("[*?\\[]")),
+        may: ((($p.ep // "") | test($path)) or ($epx and ((($p.ep // "") | capture("^(?<pre>[^$`]*)").pre | test("(^|[^[:alnum:]_])repos/[^/]+/[^/]+/[^/]+/") | not)))),
+        known: ((($u | length) == 0) and ($p.unk | not) and $p.npos == 1 and (any($a[]; dyn) | not)
+                and (resolved_head | not) and .unresolvedAt == null
+                and ((.pasted // false) or (.unescaped // false) or (.split // false) | not)
+                and (any((.via // [])[]; . == "xargs" or startswith("find ")) | not)),
+        wm: any($p.methods[]; test("^(POST|PATCH|PUT|DELETE)$"; "i")),
+        dm: (any($p.methods[]; (test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not) or dyn)
+             or any($p.mi[]; . as $m | any($u[]; . == $m))),
+        get: any($p.methods[]; test("^GET$"; "i")),
+        field: $p.field } ] as $calls
+  | any(.commands[]; (isgh and (.words[1] // "$" | dyn)) or ((.words[0] // "") | dyn)) as $latent
+  | ([.commands[] | select(ghapi and ((.alt // false) | not) and ((.unescaped // false) | not) and ((.split // false) | not) and (resolved_head | not))] | length) as $seen
+  | if any($calls[]; .may and (.wm or (.field and (.get | not)))) then "own"
+    elif any($calls[]; .may and .dm) then "method"
+    elif any($calls[]; (.known | not) and .may and ($wm or ($wf and (.get | not)))) then "import"
+    elif ((.opaque // []) | length) > 0 or $latent or $seen < $raw then "whole"
+    else ("clean", ($calls[] | select(.glob) | .ep)) end'
+# api_fallback -> own | method | import | whole | clean: the PAIRED FALLBACK for an unsure verdict (see the
+# api-arm header). A verified write (`own`) outranks a run-time method. Every failure prints whole.
+api_fallback() {
+  local raw verdict wf=false wm=false
+  if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo whole; return; fi
+  raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
+  grep -qE "$IMPORT_FIELD_RE" <<< "$CMD" && wf=true
+  # Under an IFS assignment a field flag may end at any character (`F='-f,body=x'`), so any -f/-F counts.
+  grep -qE '(^|[^[:alnum:]_])IFS=' <<< "$CMD" && grep -qE '(^|[^[:alnum:]_-])(-f|-F|--field|--raw-field|--input)' <<< "$CMD" && wf=true
+  grep -qiE "$WRITE_METHOD_TEXT_RE" <<< "$CMD" && wm=true
+  # The filled reading runs under the same whole-guard deadline as api_scope. Any cut, host-caused (98)
+  # included, is `whole`: before 2026-11-29 an unsure command got the whole-command test with no process at
+  # all, so a stall here keeps that; the 2026-10-16 "stall allows" ruling governs api_scope's cut, unchanged.
+  # shellcheck disable=SC2016  # $1-$7 belong to the inner bash
+  local pipe='node -e "$1" "$2" 2>/dev/null | jq -r --arg path "$3" --argjson raw "$4" --argjson wf "$5" --argjson wm "$6" "$7" 2>/dev/null'
+  if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
+    verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run --bytes "$_gd_n" -- \
+                "$BASH" -c "set -o pipefail; $pipe" _ "$FILLED_NODE" "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" \
+                "$wf" "$wm" "$FALLBACK_JQ" <<< "$CMD" 2>/dev/null) || verdict=whole
+  else
+    verdict=$("$BASH" -c "set -o pipefail; $pipe" _ "$FILLED_NODE" "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" \
+                "$wf" "$wm" "$FALLBACK_JQ" <<< "$CMD") || verdict=whole
+  fi
+  case "${verdict%%$'\n'*}" in
+    method|own|import) echo "${verdict%%$'\n'*}" ;;
+    clean)
+      while IFS= read -r ep; do
+        [ -n "$ep" ] || continue
+        if [ -z "$CWD" ] || [ ! -d "$CWD" ] \
+           || [ -n "$(cd "$CWD" 2>/dev/null && compgen -G "$ep" 2>/dev/null | head -n 1)" ]; then
+          echo whole; return
+        fi
+      done < <(tail -n +2 <<< "$verdict")
+      echo clean ;;
+    *) echo whole ;;
+  esac
 }
 api_write() {
   case "$(api_scope)" in
     match) return 0 ;;
+    clean) return 1 ;;
+  esac
+  case "$(api_fallback)" in
+    own) return 0 ;;
+    method) API_FALLBACK=method; return 0 ;;
+    import) API_FALLBACK=1; return 0 ;;
     clean) return 1 ;;
     *) api_write_whole && API_FALLBACK=1 ;;
   esac
@@ -747,16 +889,24 @@ fi
 
 # --- Deny (structured, exit 0 — see "Emit shape" in the header) ---
 TARGET="${OWNER:-<unresolved owner>}"
-# Read advice, ONLY on a refusal the api arm reached through the whole-command fallback (2026-11-29; see
-# "THE PRICE IS WIDER" in the api-arm header block). Single-quoted: nothing in it may expand.
+# Notes by how the api arm matched (2026-11-29; the api-arm header's PAIRED FALLBACK block). Single-quoted:
+# nothing in them may expand.
+#   API_FALLBACK=1      the fallback read the whole command (an `import` or `whole` verdict): read advice,
+#                       ahead of the routes;
+#   API_FALLBACK=method a method completed at run time was the only write evidence: the "cannot tell"
+#                       refusal below, which asks for a literal method and names no override.
 FALLBACK_NOTE=""
 MSG_READ=""
 if [ "$MATCH_ARM" = "api" ] && [ "$API_FALLBACK" = "1" ]; then
-  FALLBACK_NOTE=' HOW THIS WAS JUDGED: the hook could not judge each gh api call on its own words (a $( ), <( ), backtick or $variable anywhere in the command does that), so it tested the whole command, where ANY -f or -F counts as a posting flag, including one that belongs to another command such as [ -f x ], rm -f, mv -f or grep -F. IF YOU WERE ONLY READING: run that gh api read as its own Bash call (a pipe into jq or a redirect is fine; keep test, rm, mv and grep flags out of it) and it is judged on its own words. Do not open the audited override (route 4 below) for a read; it is for deliberate writes.'
+  FALLBACK_NOTE=' HOW THIS WAS JUDGED: the hook could not judge this gh api call on its own words alone, so it read the whole command, where a -f or -F of ANY command counts as a posting flag, including one that belongs to another command such as [ -f x ], rm -f, mv -f or grep -F. That happens when the call itself holds a value set only at run time (a $( ) output, a read, a positional parameter, an environment variable), or when the command holds gh api text the hook cannot place as a call (a heredoc body, an echo or printf string, an eval). IF YOU WERE ONLY READING: run that gh api read as its own Bash call (a pipe into jq, a redirect or a $( ) inside the read is fine; keep test, rm, mv and grep flags out of it) and it is judged on its own words. Do not open the audited override (route 4 below) for a read; it is for deliberate writes.'
   MSG_READ=' Only reading? Run that gh api read as its own Bash call.'
 fi
 REASON="DENIED: this is an irreversible write to a foreign upstream repo ($TARGET) running outside the /dhx:upstream gated pre-flight, which protects upstream credibility with a 7-stage discipline (pristine fetch, fork audit, self-shim audit, redaction sweep, search corpus, evidence inventory, atomic wire-up). A bare call skips all of it, and the write cannot be taken back.${FALLBACK_NOTE} Take one of these routes: (1) a NEW issue -> '/dhx:upstream <report-path>'; (1b) a private security ADVISORY — filing a report, a note on its thread, amending that note, or editing the report's own fields -> '/dhx:upstream advisory report|comment|amend|edit …', and never a 'paste this in the GitHub UI' step; (2) anything on an EXISTING issue -> '/dhx:upstream reply <issue-url-or-number>' — that mode covers posting a comment, amending a comment you already posted, and editing the issue body, so an edit is NOT a reason to reach for the bypass; (3) anything on an EXISTING PR of yours — response comment, retitle, body edit, or correcting an already-published comment -> '/dhx:upstream revise <pr-url>'. The skill owns the current route list and the current rule for when an edit is preferred over a follow-up; read it there rather than inferring either from this message, which deliberately names no driver scripts and restates no doctrine. (4) deliberate one-off, audited + single-use 60s window -> 'bash \"\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/dhx-tools/dhx-upstream-bypass.sh\" --reason \"<why the gated path does not fit>\"' then re-run this command. That opening is spent by the first write it lets through, so a second write needs a second opening with its own stated reason. NOT ACTUALLY MAKING A CALL? This gate greps the whole command string, so a command that merely AUTHORS OR QUOTES A DOCUMENT containing one of the covered verbs matches too, heredoc bodies included — nothing upstream is written by such a command. Assemble the verb tokens from shell variables, or write the file with the Write/Edit tool instead of a shell heredoc, and this deny disappears. Own-repo writes (owner in the hook's OWN_OWNERS list) are never gated — but EVERY owner the command names must be yours: each --repo / -R / GH_REPO, each github.com URL (body prose included), and the origin of the directory you run it from. If this target IS yours, either the owner did not resolve (pass '--repo <owner>/<name>' explicitly; a graphql mutation on a node ID resolves no owner at all, so it always lands here) or something else in the command names a foreign owner — drop the foreign mention, or run from a checkout whose origin is yours."
 MSG="Blocked: upstream write to $TARGET outside /dhx:upstream.${MSG_READ} Use '/dhx:upstream reply <issue>', '/dhx:upstream <report-path>' or '/dhx:upstream advisory …' — or run dhx-tools/dhx-upstream-bypass.sh --reason \"...\" for a deliberate one-off."
+if [ "$MATCH_ARM" = "api" ] && [ "$API_FALLBACK" = "method" ]; then
+  REASON="DENIED: the hook cannot tell whether this gh api call to $TARGET writes: its -X / --method value is completed at run time (for example -X \"\$M\" or --method=\$(…)), so it may be a write to a foreign upstream repo. Write the method out literally in the command and re-run it; the call is then judged on its own words. A write to a foreign repo goes through /dhx:upstream: '/dhx:upstream <report-path>' for a new issue, '/dhx:upstream reply <issue-url-or-number>' on an existing issue, '/dhx:upstream revise <pr-url>' on an existing PR of yours, '/dhx:upstream advisory …' for a private security advisory."
+  MSG="Blocked: a gh api call to $TARGET whose -X/--method value is set at run time, so the hook cannot tell read from write. Write the method out literally; a write goes through /dhx:upstream."
+fi
 
 if DENY_JSON=$(jq -cn --arg r "$REASON" --arg m "$MSG" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r},systemMessage:$m}' 2>/dev/null) \
