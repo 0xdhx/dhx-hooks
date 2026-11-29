@@ -1214,6 +1214,53 @@ _AD_REASON=$(printf '%s' "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$
 _assert "[AD9] BITE: the deny routes an advisory write to /dhx:upstream advisory" "yes" \
   "$(grep -qF "/dhx:upstream advisory" <<< "$_AD_REASON" && echo yes || echo no)"
 
+# --- Read-only gh api refused by the whole-command fallback (2026-11-29) ---
+# A read beside an unrelated -f/-F ([ -f x ], grep -F, mv -f) plus any $( ), <( ) or $variable goes `unsure`,
+# and the fallback credits the other command's flag as a posting flag: six live refusals 2026-11-25..29, all
+# reads. [133]-[135] are KNOWN-WRONG refusals, pinned so the structural fix (the widened 2026-10-14 fallback
+# brief) flips each to `silent` ON PURPOSE, with operator approval; [136]-[138] are the split-out reads the
+# refusal advises; [139] a real post in the same noise; [140]-[142] the advice and where it appears.
+# _verdict_rc: like _verdict, but `silent` requires exit 0 as well as empty stdout (the shared helper reads any
+# empty output as silent, so a crashed hook would pass a silent cell).
+_verdict_rc() {
+  local out rc
+  out=$(printf '%s' "$1" | bash "$HOOK" 2>/dev/null); rc=$?
+  if [[ -z "$out" ]]; then [[ $rc -eq 0 ]] && echo silent || echo "rc$rc"; return; fi
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
+}
+FR_READ="$GH $API repos/$F_REPO/pulls/6656 --jq .title"
+FR_ID_READ="id=5; $GH $API repos/$F_REPO/issues/comments/\$id --jq .body"
+_assert "[133] KNOWN-WRONG: read beside \$( ) and [ -f x ] -> deny (flips with the fallback fix)" "deny" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); [ -f x ] || echo no; $FR_READ" "$OWN_REPO")")"
+_assert "[134] KNOWN-WRONG: read beside <( ) and grep -F -> deny (flips with the fallback fix)" "deny" \
+  "$(_verdict_rc "$(_json s1 "diff <(echo a) b; $FR_READ | grep -F x" "$OWN_REPO")")"
+_assert "[135] KNOWN-WRONG: read with \$id in its endpoint beside mv -f -> deny (flips with the fallback fix)" "deny" \
+  "$(_verdict_rc "$(_json s1 "mv -f a b; $FR_ID_READ" "$OWN_REPO")")"
+_assert "[136] CTRL: the read split out as its own call -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$FR_READ" "$OWN_REPO")")"
+_assert "[137] CTRL: the \$id read split out as its own call -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$FR_ID_READ" "$OWN_REPO")")"
+_assert "[138] CTRL: a split-out read whose own endpoint holds a \$( ) -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$GH $API repos/$F_REPO/issues/comments/\$(cat id.txt) --jq .body" "$OWN_REPO")")"
+_assert "[139] CTRL: a real implicit post beside \$( ) and [ -f x ] -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); [ -f x ] || echo no; $GH $API $F_COMMENTS -f body=x" "$OWN_REPO")")"
+_FB_OUT=$(printf '%s' "$(_json s1 "H=\$(date); [ -f x ] || echo no; $FR_READ" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_FB_REASON=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<< "$_FB_OUT")
+_FB_MSG=$(jq -r '.systemMessage // ""' <<< "$_FB_OUT")
+_fb_order() { # the read advice is present and sits before the routes list (and so before the override)
+  local r=$1 a b
+  [[ $r == *"IF YOU WERE ONLY READING"* && $r == *"Take one of these routes"* ]] || { echo no; return; }
+  a=${r%%IF YOU WERE ONLY READING*}; b=${r%%Take one of these routes*}
+  (( ${#a} < ${#b} )) && echo yes || echo no
+}
+_assert "[140] a fallback refusal's reason carries the read advice ahead of the routes and the override" "yes" \
+  "$(_fb_order "$_FB_REASON")"
+_assert "[141] a fallback refusal's user notice carries the read advice" "yes" \
+  "$(grep -qF "Only reading? Run that gh api read as its own Bash call." <<< "$_FB_MSG" && echo yes || echo no)"
+_PRECISE_OUT=$(printf '%s' "$(_json s1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_assert "[142] CTRL: a refusal from the precise per-call check carries no fallback advice, in either field" "no" \
+  "$(grep -qE "ONLY READING|Only reading\?" <<< "$_PRECISE_OUT" && echo yes || echo no)"
+
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
               | any(contains("pre-tool-use-gh-issue-write"))' "$MANIFEST" >/dev/null 2>&1 \

@@ -394,6 +394,20 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #   read whose jq filter uses a `$variable`, beside a sibling call carrying a field flag. Precision
 #   there needs per-fragment quote tracking in the shared tokenizer, declined 2026-10-09 (a missed
 #   expansion class there fails open for every consumer).
+# THE PRICE IS WIDER THAN A SIBLING gh CALL (measured 2026-11-29): the fallback's field-flag test credits a
+#   `-f`/`-F` belonging to ANY command, so a read-only call beside `[ -f x ]`, `rm -f`, `mv -f` or `grep -F` plus
+#   any `$( )`, `<( )` or `$variable` is refused — six live refusals 2026-11-25..29, every one a read. The logic
+#   stays: each textual narrowing tried had a spelling that lets a real post through (a function named `rm`
+#   forwarding "$@", `\;rm -f`, count games), and a cross-family review found no cheap sound one. What changed
+#   is the message: a refusal reached THROUGH the fallback (`API_FALLBACK=1`) says how it was judged and
+#   advises running the read as its own Bash call; every other refusal is word for word as before (probe
+#   [133]-[142]). NOT `-X GET` as advice: it clears the fallback only through the whole-command GET exemption,
+#   which .planning/backlog/2026-10-14-gh-issue-write-fallback-any-get-suppresses-field-write.md records as
+#   letting another call's post through — that brief, widened 2026-11-29 to this direction, owns the
+#   structural fix.
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-read-false-deny-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 # The extractor path is fixed to the tree this hook was DELIVERED in (repo or deployed copy) with
 #   NO environment override — unlike dhx/dhx-git-destructive-guard.sh's DHX_SHELL_COMMANDS_CLI: an
 #   inherited variable could point it at a parser that always says `clean`, the soft-mode door the
@@ -402,6 +416,7 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #   reports/2026-09-25-guard-false-positive-census.md, deliberately out of scope here).
 MATCHED=0
 MATCH_ARM=""
+API_FALLBACK=0  # 1 when the api arm matched through api_write_whole (the unsure fallback): the read advice below
 Q="[\"']"
 REPOFLAG='([[:space:]]+(-R[[:space:]]*|--repo([[:space:]]+|=))[^[:space:]]+)*'
 FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
@@ -522,7 +537,7 @@ api_write() {
   case "$(api_scope)" in
     match) return 0 ;;
     clean) return 1 ;;
-    *) api_write_whole ;;
+    *) api_write_whole && API_FALLBACK=1 ;;
   esac
 }
 if grep -qE "(^|[^[:alnum:]_])gh${REPOFLAG}[[:space:]]+(issue[[:space:]]+(create|comment|edit|close|reopen)|pr[[:space:]]+(comment|edit|review|close|reopen|merge|ready))([[:space:]]|\$)" <<< "$CMD"; then
@@ -732,8 +747,16 @@ fi
 
 # --- Deny (structured, exit 0 — see "Emit shape" in the header) ---
 TARGET="${OWNER:-<unresolved owner>}"
-REASON="DENIED: this is an irreversible write to a foreign upstream repo ($TARGET) running outside the /dhx:upstream gated pre-flight, which protects upstream credibility with a 7-stage discipline (pristine fetch, fork audit, self-shim audit, redaction sweep, search corpus, evidence inventory, atomic wire-up). A bare call skips all of it, and the write cannot be taken back. Take one of these routes: (1) a NEW issue -> '/dhx:upstream <report-path>'; (1b) a private security ADVISORY — filing a report, a note on its thread, amending that note, or editing the report's own fields -> '/dhx:upstream advisory report|comment|amend|edit …', and never a 'paste this in the GitHub UI' step; (2) anything on an EXISTING issue -> '/dhx:upstream reply <issue-url-or-number>' — that mode covers posting a comment, amending a comment you already posted, and editing the issue body, so an edit is NOT a reason to reach for the bypass; (3) anything on an EXISTING PR of yours — response comment, retitle, body edit, or correcting an already-published comment -> '/dhx:upstream revise <pr-url>'. The skill owns the current route list and the current rule for when an edit is preferred over a follow-up; read it there rather than inferring either from this message, which deliberately names no driver scripts and restates no doctrine. (4) deliberate one-off, audited + single-use 60s window -> 'bash \"\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/dhx-tools/dhx-upstream-bypass.sh\" --reason \"<why the gated path does not fit>\"' then re-run this command. That opening is spent by the first write it lets through, so a second write needs a second opening with its own stated reason. NOT ACTUALLY MAKING A CALL? This gate greps the whole command string, so a command that merely AUTHORS OR QUOTES A DOCUMENT containing one of the covered verbs matches too, heredoc bodies included — nothing upstream is written by such a command. Assemble the verb tokens from shell variables, or write the file with the Write/Edit tool instead of a shell heredoc, and this deny disappears. Own-repo writes (owner in the hook's OWN_OWNERS list) are never gated — but EVERY owner the command names must be yours: each --repo / -R / GH_REPO, each github.com URL (body prose included), and the origin of the directory you run it from. If this target IS yours, either the owner did not resolve (pass '--repo <owner>/<name>' explicitly; a graphql mutation on a node ID resolves no owner at all, so it always lands here) or something else in the command names a foreign owner — drop the foreign mention, or run from a checkout whose origin is yours."
-MSG="Blocked: upstream write to $TARGET outside /dhx:upstream. Use '/dhx:upstream reply <issue>', '/dhx:upstream <report-path>' or '/dhx:upstream advisory …' — or run dhx-tools/dhx-upstream-bypass.sh --reason \"...\" for a deliberate one-off."
+# Read advice, ONLY on a refusal the api arm reached through the whole-command fallback (2026-11-29; see
+# "THE PRICE IS WIDER" in the api-arm header block). Single-quoted: nothing in it may expand.
+FALLBACK_NOTE=""
+MSG_READ=""
+if [ "$MATCH_ARM" = "api" ] && [ "$API_FALLBACK" = "1" ]; then
+  FALLBACK_NOTE=' HOW THIS WAS JUDGED: the hook could not judge each gh api call on its own words (a $( ), <( ), backtick or $variable anywhere in the command does that), so it tested the whole command, where ANY -f or -F counts as a posting flag, including one that belongs to another command such as [ -f x ], rm -f, mv -f or grep -F. IF YOU WERE ONLY READING: run that gh api read as its own Bash call (a pipe into jq or a redirect is fine; keep test, rm, mv and grep flags out of it) and it is judged on its own words. Do not open the audited override (route 4 below) for a read; it is for deliberate writes.'
+  MSG_READ=' Only reading? Run that gh api read as its own Bash call.'
+fi
+REASON="DENIED: this is an irreversible write to a foreign upstream repo ($TARGET) running outside the /dhx:upstream gated pre-flight, which protects upstream credibility with a 7-stage discipline (pristine fetch, fork audit, self-shim audit, redaction sweep, search corpus, evidence inventory, atomic wire-up). A bare call skips all of it, and the write cannot be taken back.${FALLBACK_NOTE} Take one of these routes: (1) a NEW issue -> '/dhx:upstream <report-path>'; (1b) a private security ADVISORY — filing a report, a note on its thread, amending that note, or editing the report's own fields -> '/dhx:upstream advisory report|comment|amend|edit …', and never a 'paste this in the GitHub UI' step; (2) anything on an EXISTING issue -> '/dhx:upstream reply <issue-url-or-number>' — that mode covers posting a comment, amending a comment you already posted, and editing the issue body, so an edit is NOT a reason to reach for the bypass; (3) anything on an EXISTING PR of yours — response comment, retitle, body edit, or correcting an already-published comment -> '/dhx:upstream revise <pr-url>'. The skill owns the current route list and the current rule for when an edit is preferred over a follow-up; read it there rather than inferring either from this message, which deliberately names no driver scripts and restates no doctrine. (4) deliberate one-off, audited + single-use 60s window -> 'bash \"\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/dhx-tools/dhx-upstream-bypass.sh\" --reason \"<why the gated path does not fit>\"' then re-run this command. That opening is spent by the first write it lets through, so a second write needs a second opening with its own stated reason. NOT ACTUALLY MAKING A CALL? This gate greps the whole command string, so a command that merely AUTHORS OR QUOTES A DOCUMENT containing one of the covered verbs matches too, heredoc bodies included — nothing upstream is written by such a command. Assemble the verb tokens from shell variables, or write the file with the Write/Edit tool instead of a shell heredoc, and this deny disappears. Own-repo writes (owner in the hook's OWN_OWNERS list) are never gated — but EVERY owner the command names must be yours: each --repo / -R / GH_REPO, each github.com URL (body prose included), and the origin of the directory you run it from. If this target IS yours, either the owner did not resolve (pass '--repo <owner>/<name>' explicitly; a graphql mutation on a node ID resolves no owner at all, so it always lands here) or something else in the command names a foreign owner — drop the foreign mention, or run from a checkout whose origin is yours."
+MSG="Blocked: upstream write to $TARGET outside /dhx:upstream.${MSG_READ} Use '/dhx:upstream reply <issue>', '/dhx:upstream <report-path>' or '/dhx:upstream advisory …' — or run dhx-tools/dhx-upstream-bypass.sh --reason \"...\" for a deliberate one-off."
 
 if DENY_JSON=$(jq -cn --arg r "$REASON" --arg m "$MSG" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r},systemMessage:$m}' 2>/dev/null) \
