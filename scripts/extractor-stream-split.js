@@ -32,9 +32,9 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const FALLBACK_SCOPED_OPTIONS = Object.freeze({ fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true });
 // The key-read guard's FILLED VALUES options as of 2026-11-24 (vendor transform K13), for a guard exporting none.
 const FALLBACK_FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
-// gh-issue-write's paired fallback (2026-11-29) reads `extractCommands(str, { fillTopLevel: true })` in process
+// gh-issue-write's paired fallback (2026-11-29) reads `extractCommands(str, { fillTopLevel: true, srcWords: true })` in process (srcWords since 2026-11-29: its default reading)
 // (FILLED_NODE in that hook; probe-gh-issue-write's cross-file cell holds the two option sets equal).
-const GH_FILLED_OPTIONS = Object.freeze({ fillTopLevel: true });
+const GH_FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, srcWords: true });
 const fallbackPick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
 
 // The options the key-read guard beside <libdir> exports, else the fallback; `own` says which.

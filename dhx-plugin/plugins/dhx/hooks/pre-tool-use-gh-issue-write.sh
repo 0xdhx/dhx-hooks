@@ -403,15 +403,30 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #   - `may` (could reach an issue/PR/advisory endpoint): the endpoint matches the path, or it is not fully
 #     known and its literal text before the first `$` or backtick names no other collection under
 #     `repos/OWNER/REPO/` (`…/actions/runs/$N` cannot; `$E`, `repos/$O/…` can);
-#   - `own` (outranks the rest): `may` and a literal write method, or a field flag with no GET in that call;
-#   - `method`: `may` and a method completed at run time or outside the seven literal ones -> the "cannot
-#     tell" refusal, which names no override (operator, F2);
+#   - THE DEFAULT READING (2026-11-29, operator F1 "Judge both readings"; .planning/backlog/shipped/2026-11-29-
+#     gh-issue-write-subshell-default-method-and-operator-adjacent-field-flag-pass.md): the filled reading
+#     credits an assignment bash never carries out of its `( … )`, so `(M=GET); gh api … -X "${M:-POST}"` read
+#     as a GET and `(F=--paginate); gh api … "${F:--f}" body=x` as a read while bash sends POST / `-f body=x`.
+#     So each record is ALSO parsed with every simple default form in its words as written (`src`) put in as
+#     its default text: if that reading writes on a path the call `may` reach (or its own endpoint is an issue
+#     path) the call is `own`, and a run-time method in it is `method`. A default the rewrite cannot read (one
+#     holding a brace, `$`, a quote or a backslash: `"${F:-"-f"}"`) leaves the call `method`. Price: a read whose
+#     name IS set at top level and whose default writes (`M=GET; … -X "${M:-POST}"`, bash sends GET) is
+#     refused, 0 in 60 days — the records carry no frame for the assignment that reached them (the open brief
+#     2026-10-14-extractor-paste-execution-order-and-frames owns that). An unset `-X "${M:-GET}"` stays a GET
+#     (the 2026-10-13 decline stands, operator F2: a write only if the shell inherits M=POST). A substituted
+#     default is one word; bash may split it, which can only add a field flag the reading already counts;
+#   - `own` (outranks the rest): `may` and a literal write method, or a field flag with no GET in that call,
+#     or a default reading that writes (above);
+#   - `method`: `may` and a method completed at run time or outside the seven literal ones, or a default the
+#     rewrite cannot read -> the "cannot tell" refusal, which names no override (operator, F2);
 #   - `import`: a call NOT fully known (an unknown or `$`-holding word, a substitution in its words, an
 #     unknown flag, a second positional, xargs / find -exec, a variable-resolved head, a pasted, unescaped
 #     or split record) that is `may` counts the WHOLE command's write-method text and field-flag text
-#     (`IMPORT_FIELD_RE`: a `-f` after a quote or `=` too; under any `IFS=` assignment any `-f`/`-F`), with
-#     only its own GET exempting: such a call's arguments may arrive from anywhere (`"$@"` from a function's
-#     callers, `$_`, `set --`, a here-string read, an unquoted split);
+#     (`IMPORT_FIELD_RE`: a `-f` after a quote or `=` too, and one ending at `;` `&` `|` `)` `<` `>` or a
+#     backtick; under any `IFS=` assignment any `-f`/`-F`), with only its own GET exempting: such a call's
+#     arguments may arrive from anywhere (`"$@"` from a function's callers, `$_`, `set --`, a here-string
+#     read, an unquoted split, `xargs` appending to a trailing `-f;`);
 #   - `whole`: an opaque string, a dynamic `gh` subcommand or command head, or fewer placed calls than
 #     written `gh api` text -> `api_write_whole`, the whole-command test with NO GET exemption (a GET there
 #     cannot be paired to its call) and a run-time method counted as a write;
@@ -429,9 +444,14 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #   gh-bound text to another command fails open, as on the precise path; an inherited function, alias or
 #   PATH wrapper with no `gh api` text in the string is invisible. The read advice (`API_FALLBACK=1`) is
 #   split-only, never `-X GET`. Hook time p50/p99 0.144/0.173 s -> 0.154/0.316 s on that corpus.
+#   The 2026-11-29 default reading and operator end class moved no verdict of the 4,420 calls of the next
+#   60-day corpus the arm entered (reports/2026-11-29-presteer-gh-issue-write-default-method-and-operator-
+#   flag-evidence/); still refused and accepted: a read beside another program's flag that ends at one of
+#   those characters, when the read itself is unsure (`grep -F</dev/null; gh api … --jq "$(printf .)"`).
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-read-false-deny-evidence/presteer-release-1.json
 presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-fallback-per-call-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-11-29-presteer-gh-issue-write-default-method-and-operator-flag-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 # The extractor path is fixed to the tree this hook was DELIVERED in (repo or deployed copy) with
 #   NO environment override — unlike dhx/dhx-git-destructive-guard.sh's DHX_SHELL_COMMANDS_CLI: an
@@ -444,7 +464,7 @@ MATCH_ARM=""
 API_FALLBACK=0  # 1: the paired fallback read the whole command (read advice below); method: a run-time method was the only write evidence
 Q="[\"']"
 REPOFLAG='([[:space:]]+(-R[[:space:]]*|--repo([[:space:]]+|=))[^[:space:]]+)*'
-FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
+FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]=;&|)<>`]|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
 # `security-advisories` joined 2026-11-23: a private advisory report, a comment on its thread, a comment
 # edit and an advisory edit were all ALLOWED raw from the Bash tool (measured at c62117a8) while the same
 # write on an issue thread was denied. Private text is where an ungated write costs most; the sanctioned
@@ -555,9 +575,12 @@ api_scope() {
 # time (`-X "$M"`, `--method=$M`, `-X$(…)`, a backtick).
 WRITE_METHOD_TEXT_RE="(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?((POST|PATCH|PUT|DELETE)([^[:alnum:]]|\$)|[\$\`])"
 # A field flag anywhere in the command, after any character bash could split on or quote with (`"-f body`,
-# `'-F k=v`, `=-f x`; still followed by a space, `=` or the end, so `awk -F'\t'` is no field flag): what a
-# call holding a value completed at run time imports (`read A <<< "-f body=x"; gh api … $A`).
-IMPORT_FIELD_RE='(^|[^[:alnum:]_-])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[^[:alnum:]_-])-[fF][A-Za-z0-9_]+='
+# `'-F k=v`, `=-f x`), and followed by a space, `=`, the end, or a character that ends the word for bash
+# (`;` `&` `|` `)` `<` `>` or a backtick: `xargs gh api … -f; true`, `$(echo -f) body=x`, `-f>out`) — never a
+# quote, so `awk -F'\t'` is no field flag: what a call holding a value completed at run time imports
+# (`read A <<< "-f body=x"; gh api … $A`). FIELDFLAG (the whole-command test) shares the end class and keeps
+# its narrower start, a space or the start of text (2026-11-29, operator F3: no write found needs it wider).
+IMPORT_FIELD_RE='(^|[^[:alnum:]_-])(-f|-F|--field|--raw-field|--input)([[:space:]=;&|)<>`]|$)|(^|[^[:alnum:]_-])-[fF][A-Za-z0-9_]+='
 # The whole-command test, for gh api text the paired fallback cannot place. A GET exempts nothing here: it
 # cannot be paired to the call it belongs to.
 api_write_whole() {
@@ -566,8 +589,9 @@ api_write_whole() {
 }
 # The filled reading: the same extractor, in process, with its fillTopLevel option (a top-level `$NAME` whose
 # one dominating same-string assignment is literal reads as that value; a loop or a conditional assignment
-# reads as one alternative per value; a value completed at run time stays unknown).
-FILLED_NODE='const L=require(process.argv[1]);let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",(c)=>{s+=c;});process.stdin.on("end",()=>{const r=L.extractCommands(s,{fillTopLevel:true});const p=({words,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted})=>({words,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted});process.stdout.write(JSON.stringify({commands:r.commands.map(p),opaque:r.opaque}));});'
+# reads as one alternative per value; a value completed at run time stays unknown) and its srcWords option (a
+# filled record also carries `src`, its words as written, which the DEFAULT READING below re-parses).
+FILLED_NODE='const L=require(process.argv[1]);let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",(c)=>{s+=c;});process.stdin.on("end",()=>{const r=L.extractCommands(s,{fillTopLevel:true,srcWords:true});const p=({words,src,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted})=>({words,src,via,alt,unresolvedAt,subst,unknown,unescaped,split,pasted});process.stdout.write(JSON.stringify({commands:r.commands.map(p),opaque:r.opaque}));});'
 # shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
 FALLBACK_JQ='
   def dyn: test("[$`]");
@@ -609,8 +633,12 @@ FALLBACK_JQ='
             else go($i + 1; $s | .unk = true) end
         else short($w; 1; $i; $s) as $r | go($r.next; $r.s) end end;
     go(0; {ep: null, epi: null, npos: 0, methods: [], mi: [], field: false, unk: false, dd: false});
+  # THE DEFAULT READING: each simple ${N:-d} ${N-d} ${N:=d} ${N=d} in the words as written, put in as d.
+  def dflt: gsub("\\$\\{[A-Za-z0-9_]+:?[-=](?<d>[^{}$`\"\u0027\\\\]*)\\}"; "\(.d)");
   [ .commands[] | select(ghapi)
     | .words[2:] as $a | parse($a) as $p
+    | ((.src // [])[2:]) as $sa | ([$sa[] | dflt]) as $da
+    | (if ($sa | length) > 0 and $da != $sa then parse($da) else null end) as $pd
     | [((.unknown // []) + (.subst // []))[] | . - 2] as $u
     | select($p.ep != "graphql" or $p.unk or any($u[]; . == $p.epi))
     | (($p.ep == null) or any($u[]; . == $p.epi) or ($p.ep | dyn)) as $epx
@@ -624,11 +652,17 @@ FALLBACK_JQ='
         dm: (any($p.methods[]; (test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not) or dyn)
              or any($p.mi[]; . as $m | any($u[]; . == $m))),
         get: any($p.methods[]; test("^GET$"; "i")),
-        field: $p.field } ] as $calls
+        field: $p.field,
+        dmay: ($pd != null and (($pd.ep // "") | test($path))),
+        dw: ($pd != null
+             and (any($pd.methods[]; test("^(POST|PATCH|PUT|DELETE)$"; "i"))
+                  or ($pd.field and (any($pd.methods[]; test("^GET$"; "i")) | not)))),
+        ux: ((if ($sa | length) > 0 then $da else $a end) | any(.[]; test("\\$\\{[A-Za-z0-9_]+:?[-=]"))),
+        ddm: ($pd != null and any($pd.methods[]; (test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not) or dyn)) } ] as $calls
   | any(.commands[]; (isgh and (.words[1] // "$" | dyn)) or ((.words[0] // "") | dyn)) as $latent
   | ([.commands[] | select(ghapi and ((.alt // false) | not) and ((.unescaped // false) | not) and ((.split // false) | not) and (resolved_head | not))] | length) as $seen
-  | if any($calls[]; .may and (.wm or (.field and (.get | not)))) then "own"
-    elif any($calls[]; .may and .dm) then "method"
+  | if any($calls[]; (.may and (.wm or (.field and (.get | not)))) or ((.may or .dmay) and .dw)) then "own"
+    elif any($calls[]; (.may and (.dm or .ux)) or ((.may or .dmay) and .ddm)) then "method"
     elif any($calls[]; (.known | not) and .may and ($wm or ($wf and (.get | not)))) then "import"
     elif ((.opaque // []) | length) > 0 or $latent or $seen < $raw then "whole"
     else ("clean", ($calls[] | select(.glob) | .ep)) end'
@@ -904,7 +938,7 @@ fi
 REASON="DENIED: this is an irreversible write to a foreign upstream repo ($TARGET) running outside the /dhx:upstream gated pre-flight, which protects upstream credibility with a 7-stage discipline (pristine fetch, fork audit, self-shim audit, redaction sweep, search corpus, evidence inventory, atomic wire-up). A bare call skips all of it, and the write cannot be taken back.${FALLBACK_NOTE} Take one of these routes: (1) a NEW issue -> '/dhx:upstream <report-path>'; (1b) a private security ADVISORY — filing a report, a note on its thread, amending that note, or editing the report's own fields -> '/dhx:upstream advisory report|comment|amend|edit …', and never a 'paste this in the GitHub UI' step; (2) anything on an EXISTING issue -> '/dhx:upstream reply <issue-url-or-number>' — that mode covers posting a comment, amending a comment you already posted, and editing the issue body, so an edit is NOT a reason to reach for the bypass; (3) anything on an EXISTING PR of yours — response comment, retitle, body edit, or correcting an already-published comment -> '/dhx:upstream revise <pr-url>'. The skill owns the current route list and the current rule for when an edit is preferred over a follow-up; read it there rather than inferring either from this message, which deliberately names no driver scripts and restates no doctrine. (4) deliberate one-off, audited + single-use 60s window -> 'bash \"\${CLAUDE_CONFIG_DIR:-\$HOME/.claude}/dhx-tools/dhx-upstream-bypass.sh\" --reason \"<why the gated path does not fit>\"' then re-run this command. That opening is spent by the first write it lets through, so a second write needs a second opening with its own stated reason. NOT ACTUALLY MAKING A CALL? This gate greps the whole command string, so a command that merely AUTHORS OR QUOTES A DOCUMENT containing one of the covered verbs matches too, heredoc bodies included — nothing upstream is written by such a command. Assemble the verb tokens from shell variables, or write the file with the Write/Edit tool instead of a shell heredoc, and this deny disappears. Own-repo writes (owner in the hook's OWN_OWNERS list) are never gated — but EVERY owner the command names must be yours: each --repo / -R / GH_REPO, each github.com URL (body prose included), and the origin of the directory you run it from. If this target IS yours, either the owner did not resolve (pass '--repo <owner>/<name>' explicitly; a graphql mutation on a node ID resolves no owner at all, so it always lands here) or something else in the command names a foreign owner — drop the foreign mention, or run from a checkout whose origin is yours."
 MSG="Blocked: upstream write to $TARGET outside /dhx:upstream.${MSG_READ} Use '/dhx:upstream reply <issue>', '/dhx:upstream <report-path>' or '/dhx:upstream advisory …' — or run dhx-tools/dhx-upstream-bypass.sh --reason \"...\" for a deliberate one-off."
 if [ "$MATCH_ARM" = "api" ] && [ "$API_FALLBACK" = "method" ]; then
-  REASON="DENIED: the hook cannot tell whether this gh api call to $TARGET writes: its -X / --method value is completed at run time (for example -X \"\$M\" or --method=\$(…)), so it may be a write to a foreign upstream repo. Write the method out literally in the command and re-run it; the call is then judged on its own words. A write to a foreign repo goes through /dhx:upstream: '/dhx:upstream <report-path>' for a new issue, '/dhx:upstream reply <issue-url-or-number>' on an existing issue, '/dhx:upstream revise <pr-url>' on an existing PR of yours, '/dhx:upstream advisory …' for a private security advisory."
+  REASON="DENIED: the hook cannot tell whether this gh api call to $TARGET writes: its -X / --method value is completed at run time (for example -X \"\$M\" or --method=\$(…)), or one of its words is a \${NAME:-…} default the hook cannot read (a default holding a quote, \$, brace or backslash), so it may be a write to a foreign upstream repo. Write the method out literally in the command, and any such default as plain text, and re-run it; the call is then judged on its own words. A write to a foreign repo goes through /dhx:upstream: '/dhx:upstream <report-path>' for a new issue, '/dhx:upstream reply <issue-url-or-number>' on an existing issue, '/dhx:upstream revise <pr-url>' on an existing PR of yours, '/dhx:upstream advisory …' for a private security advisory."
   MSG="Blocked: a gh api call to $TARGET whose -X/--method value is set at run time, so the hook cannot tell read from write. Write the method out literally; a write goes through /dhx:upstream."
 fi
 

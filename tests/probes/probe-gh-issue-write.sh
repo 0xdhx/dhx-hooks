@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-gh-issue-write.sh
-# SUITE_TIMEOUT: 90  (250 cells, 2026-11-29: 57 s at 231 and 91 s at 250 under load 45-50 on 32 cores, inside the runner's load extension; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2/B4 the 4.6 s backstop, B6 the 4.7 s read deadline: 33.9 s standalone at 171 cells, load ~19, 2026-10-16, past the 30 s default — the hermetic tier killed it there; B3–B6 add ~10 s)
+# SUITE_TIMEOUT: 90  (273 cells, 2026-11-29: 61.6 s at 273 under load ~2; 57 s at 231 and 91 s at 250 under load 45-50 on 32 cores, inside the runner's load extension; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2/B4 the 4.6 s backstop, B6 the 4.7 s read deadline: 33.9 s standalone at 171 cells, load ~19, 2026-10-16, past the 30 s default — the hermetic tier killed it there; B3–B6 add ~10 s)
 #
 # Regression probe for dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh
 # (PreToolUse:Bash HARD DENY for foreign-repo upstream writes — D-12, 2026-07-21).
@@ -1333,8 +1333,61 @@ _assert "[38] bypass script is symlinked into ~/.claude/dhx-tools" "yes" "$LINKE
 _GH_OPTS_HOOK=$(grep -oE 'L\.extractCommands\(s,\{[^}]*\}\)' "$HOOK" | head -n 1 | sed -E 's/^L\.extractCommands\(s,//; s/\)$//')
 _GH_OPTS_BATTERY=$(node -e 'process.stdout.write(JSON.stringify(require(process.argv[1]).GH_FILLED_OPTIONS||null).replace(/"/g,""))' \
   "$REPO/scripts/extractor-stream-split.js" 2>/dev/null)
-_assert "[162] the fallback's filled-reading options equal the battery's gh stream options" "{fillTopLevel:true}={fillTopLevel:true}" \
+_assert "[162] the fallback's filled-reading options are the expected set and equal the battery's gh stream options" "{fillTopLevel:true,srcWords:true}={fillTopLevel:true,srcWords:true}" \
   "$_GH_OPTS_HOOK=$_GH_OPTS_BATTERY"
+
+# --- The default reading and the operator end class (2026-11-29; decisions.md row of that date, operator F1-F4,
+# reports/2026-11-29-presteer-gh-issue-write-default-method-and-operator-flag-evidence/). FIX cells are silent on
+# the hook before that change; bash's argv for every write cell is in that folder's shapes and the soundness
+# rerun's oracle-argv.txt. M and F are unset here so a default form reads as bash would read it.
+unset M F
+SUB_POST="(M=GET); $GH $API $F_COMMENTS -X \"\${M:-POST}\""
+_assert "[163] FIX: a method default whose name is set only in a ( ) subshell -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$SUB_POST" "$OWN_REPO")")"
+_assert "[164] FIX: the same after a \$( ) -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); $SUB_POST" "$OWN_REPO")")"
+_assert "[165] FIX: the same after [ -f x ] -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "[ -f x ] || true; $SUB_POST" "$OWN_REPO")")"
+_assert "[166] FIX: the same beside another call's -X GET -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$SUB_POST; $GH $API repos/$F_REPO/issues/2 -X GET" "$OWN_REPO")")"
+_assert "[167] FIX: a field-flag default whose name is set only in a ( ) subshell -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "(F=--paginate); $GH $API $F_COMMENTS \"\${F:--f}\" body=x" "$OWN_REPO")")"
+_assert "[168] FIX: a --method= default without the colon, subshell-set -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "(M=GET); $GH $API $F_COMMENTS --method=\"\${M-POST}\"" "$OWN_REPO")")"
+_UX_OUT=$(printf '%s' "$(_json s1 "(F=x); $GH $API $F_COMMENTS \"\${F:-\"-f\"}\" body=x" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_assert "[169] FIX: a default the rewrite cannot read (it holds a quote) -> deny saying the hook cannot tell" "yes" \
+  "$(grep -q 'cannot tell whether' < <(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<< "$_UX_OUT" 2>/dev/null) && echo yes || echo no)"
+XA="echo body=x | xargs $GH $API $F_COMMENTS"
+_assert "[170] FIX: xargs appends to a trailing -f directly before ; -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA -f; true" "$OWN_REPO")")"
+_assert "[171] FIX: a field flag from \$(echo -f), its ) touching the flag -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS \$(echo -f) body=x" "$OWN_REPO")")"
+_assert "[172] FIX: -f directly before && -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA -f&& true" "$OWN_REPO")")"
+_assert "[173] FIX: -f directly before | -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA -f| cat" "$OWN_REPO")")"
+_assert "[174] FIX: --field directly before a > redirect -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA --field>out" "$OWN_REPO")")"
+_assert "[175] FIX: -F directly before a backtick substitution -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA -F\`true\`" "$OWN_REPO")")"
+_assert "[176] CTRL: the one-space spelling -f ; -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$XA -f ; true" "$OWN_REPO")")"
+_assert "[177] CTRL: the one-space spelling \$(echo -f ) -> deny" "deny" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS \$(echo -f ) body=x" "$OWN_REPO")")"
+_assert "[178] CTRL: M=GET then -X \"\$M\" -f body=x (bash sends GET, a read) -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "M=GET; $GH $API $F_COMMENTS -X \"\$M\" -f body=x" "$OWN_REPO")")"
+_assert "[179] CTRL: a literal -X GET read judged by the fallback -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "H=\$(date); $GH $API $F_COMMENTS -X GET" "$OWN_REPO")")"
+_assert "[180] CTRL: -X \"\${M:-GET}\" with M assigned nowhere stays a read (the 2026-10-13 decline, operator F2) -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "$GH $API $F_COMMENTS -X \"\${M:-GET}\"" "$OWN_REPO")")"
+_assert "[181] CTRL: a method default on an actions endpoint, subshell-set -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "(M=GET); $GH $API repos/$F_REPO/actions/runs -X \"\${M:-POST}\"" "$OWN_REPO")")"
+_assert "[182] CTRL: the whole-command test keeps its start: print-only text holding note=-f -> silent, rc 0" "silent" \
+  "$(_verdict_rc "$(_json s1 "printf '%s\\n' '$GH $API $F_COMMENTS note=-f x'" "$OWN_REPO")")"
+_assert "[183] PRICE: M=GET at top level, then a write default (bash sends GET) -> deny (accepted, operator F1)" "deny" \
+  "$(_verdict_rc "$(_json s1 "M=GET; $GH $API $F_COMMENTS -X \"\${M:-POST}\"" "$OWN_REPO")")"
+_assert "[184] PRICE: an unsure read beside grep -F< -> deny (accepted, operator F3)" "deny" \
+  "$(_verdict_rc "$(_json s1 "grep -F</dev/null; $GH $API $F_COMMENTS --jq \"\$(printf .)\"" "$OWN_REPO")")"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"
