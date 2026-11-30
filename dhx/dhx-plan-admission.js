@@ -4,10 +4,11 @@
 // Patterns: HP-011, HP-017
 //
 // WHY: a plan can need the lane's own HEAD, dispatch a grader through the Agent tool (gsd-executor has
-// none), or be held by the operator, and execute-phase.md consults the shared check before work
+// none), or be held until its release, and execute-phase.md consults the shared check before work
 // starts. A check the orchestrator runs is one it can skip, so this hook is the independent backstop on
-// the one path it can see. Ruling: ~/repos/skills docs/decisions/2026-11-05-plan-placement-and-hold-
-// admission.md.
+// the one path it can see. Rulings: ~/repos/skills docs/decisions/2026-11-05-plan-placement-and-hold-
+// admission.md, and 2026-11-29-execute-bare-run-stops.md clause 8 (a refusal holds back only the
+// refused plan and its dependents).
 //
 // WHAT: read GSD's `[gsd:dispatch phase="…" plan="…"]` tag, ask the shared evaluator
 // (~/.claude/dhx-shared/lib/plan-admission.cjs, `checkPlan` on the executor path) about that plan in the
@@ -18,11 +19,17 @@
 //                                       gsd-executor, and refusing them would break those flows.
 //   tag, but not an executor dispatch → allowed. A reviewer may quote a tag. "Executor" is gsd-executor or
 //                                       the resolved plan's own agent_hint, the only route to a specialist.
-//   tags that conflict                → refused with a diagnostic
-//   a tag that cannot be resolved     → refused with a diagnostic: malformed, an unknown phase or plan, or
-//                                       an evaluator or identity module that will not load
-//   a refused plan                    → refused, naming why and who can release it
-//   a permitted plan                  → allowed, silently
+//   tags that conflict                → refused with a diagnostic, scheduling nothing further
+//   a tag that cannot be resolved     → refused with a diagnostic, scheduling nothing further: malformed,
+//                                       an unreadable phase, or an evaluator or identity module that will
+//                                       not load
+//   a plan the phase lacks            → refused as unresolved (the evaluator's `unresolved` refusal), the
+//                                       same fail-closed text: nothing can vouch for it
+//   a refused plan                    → refused, naming why and what releases it; the run holds back
+//                                       that plan and the plans that depend on it and keeps running
+//                                       independent work
+//   a permitted plan                  → allowed, silently, a met admission hold included: checkPlan's
+//                                       `met` is never printed
 //
 // THE TAG GRAMMAR IS NOT OURS: GSD's ~/.claude/hooks/lib/dispatch-identity.js owns it, and THE RULES ARE
 // NOT OURS EITHER: the evaluator lives in ~/repos/skills. This hook holds neither a regex nor a field.
@@ -95,7 +102,7 @@ function main(input) {
   const isExecutor = type === 'gsd-executor';
   const unresolved = (why) => {
     refuse([`dhx-plan-admission: refused this executor dispatch: ${why}.`,
-      'Nothing can vouch for this plan, so do not retry it. Schedule nothing further, reconcile what already launched, and report this to the operator.',
+      'Fault: nothing can vouch for this plan, so do not retry it. Schedule nothing further, reconcile what already launched, and report this to the operator.',
       'Kill switch, for the operator only: DHX_PLAN_ADMISSION=0.']);
   };
 
@@ -120,9 +127,13 @@ function main(input) {
   const r = results[0];
   if (r.error) return unresolved(`phase and plan ${r.plan} cannot be read (${r.error})`);
   if (r.allow) allow();
+  // A plan the phase does not have comes back as a refusal, not a throw: it fails closed like an
+  // unreadable phase, never through the hold-back text below.
+  const lost = r.refusals.filter((x) => x.kind === 'unresolved');
+  if (lost.length) return unresolved(lost.map((x) => x.text).join('; '));
   refuse([`dhx-plan-admission: refused the executor dispatch of ${r.plan}.`,
     ...r.refusals.map((x) => `  ${x.kind}: ${x.text}`),
-    'Do not retry it through another route. Schedule nothing further, reconcile what already launched, and report the blocked plan and who can release it.']);
+    `Hold back ${r.plan} and the plans that depend on it, and keep running independent work. Do not retry it through another route; report it at the run's end with what releases it.`]);
 }
 
 let input = '';

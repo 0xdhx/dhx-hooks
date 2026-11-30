@@ -4,13 +4,16 @@
 # RUNTIME: ~20s
 #
 # Invariant exercised: a tagged executor dispatch of a marked plan is refused with exit 2 and a reason
-# on stderr; a tag that conflicts or cannot be resolved is refused with a diagnostic; a dispatch with NO
-# tag is always allowed, because quick.md, quick-batch and audit-fix.md spawn gsd-executor untagged; a
-# tag on a non-executor is allowed; every allow is silent. A routed specialist counts as an executor
-# through the plan's own agent_hint.
+# on stderr, telling the run to hold back that plan and its dependents and keep running independent
+# work; a tag that conflicts or cannot be resolved, and a plan the phase does not have, are refused with
+# the fail-closed text (Fault:, schedule nothing further); a dispatch with NO tag is always allowed,
+# because quick.md, quick-batch and audit-fix.md spawn gsd-executor untagged; a tag on a non-executor is
+# allowed; every allow is silent, a met admission hold included. A routed specialist counts as an
+# executor through the plan's own agent_hint.
 #
-# Backs: docs/decisions.md 2026-11-05 "plan admission" row; skills
-#        DEC-2026-11-05-plan-placement-and-hold-admission (F4).
+# Backs: docs/decisions.md 2026-11-05 "plan admission" row and 2026-11-29 row; skills
+#        DEC-2026-11-05-plan-placement-and-hold-admission (F4),
+#        DEC-2026-11-29-execute-bare-run-stops (clause 8), phase 60.1 D-15.
 #
 # Run: bash tests/probes/probe-plan-admission-hook.sh
 #
@@ -26,6 +29,8 @@
 #   4. drop the `routed` check                        -> [10a] reds
 #   5. drop the executor-type filter                  -> [11a] [11b] red
 #   6. read a tag to the end of the text, not the next tag -> [9b] reds
+#   7. route an unresolved refusal through the per-plan text -> [7b] reds
+#   8. print checkPlan's `met` on allow               -> [19b] reds
 
 HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/dhx/dhx-plan-admission.js"
 IDMOD="$HOME/.claude/hooks/lib/dispatch-identity.js"
@@ -55,9 +60,10 @@ git -C "$REPO" config user.email p@x; git -C "$REPO" config user.name p; git -C 
 plan() { printf -- '---\nphase: 37-fixture-phase\nplan: %s\ntype: execute\nwave: 1\ndepends_on: []\nautonomous: true\nfiles_modified: []\n%s---\n\n# Plan\n' "$1" "${2:+$2$'\n'}" > "$REPO/$PD/37-$1-PLAN.md"; }
 plan 01
 plan 02 $'placement:\n  run: inline\n  reason: "the grader is an Agent dispatch"'
-plan 03 $'hold:\n  plans: [37-03]\n  instruction: "wait"\n  release_when: "after the lane merges to main"\n  release_by: operator'
-plan 04 $'agent_hint: gsd-specialist\nhold:\n  plans: [37-04]\n  instruction: "wait"\n  release_when: "after deploy"\n  release_by: operator'
+plan 03 $'hold:\n  plans: [37-03]\n  instruction: "wait"\n  release_when: "after the lane merges to main"\n  release_by: session'
+plan 04 $'agent_hint: gsd-specialist\nhold:\n  plans: [37-04]\n  instruction: "wait"\n  release_when: "after deploy"\n  release_by: operator-authority'
 plan 05 $'placement:\n  run: any\n  reason: "it needs this lane\'s own HEAD"\n  branch: gsd/lane'
+plan 06 $'hold:\n  plans: [37-06]\n  instruction: "wait for 37-01"\n  release_when: {summary: "37-01"}\n  release_by: admission'
 git -C "$REPO" add -A; git -C "$REPO" commit -qm base
 git -C "$REPO" worktree add -q "$LANE" -b gsd/lane
 
@@ -76,16 +82,19 @@ refused() { check "$1 exit" "$RC" 2; check "$1 stdout empty" "$OUT" ""; has "$1 
 run "$(payload Agent gsd-executor 'Execute plan 01 of phase 37, no tag at all' "$REPO")"; silent "[1] no tag"
 run "$(payload Agent gsd-executor "x $(tag 37 37-01) y" "$REPO")"; silent "[2] tagged, unmarked"
 run "$(payload Agent gsd-executor "x $(tag 37 37-02) y" "$REPO")"; refused "[3] tagged, inline" 'inline: runs inline: the grader is an Agent dispatch'
-run "$(payload Agent gsd-executor "x $(tag 37 37-03) y" "$REPO")"; refused "[4] tagged, held" 'held: Release: operator, after the lane merges to main'
+run "$(payload Agent gsd-executor "x $(tag 37 37-03) y" "$REPO")"; refused "[4] tagged, held" 'held: Release: session, after the lane merges to main — blocked on a fact'
+has "[4b] holds back the plan and its dependents" "$ERR" 'Hold back 37-03 and the plans that depend on it, and keep running independent work.'
 run "$(payload Task gsd-executor "x $(tag 37 37-02) y" "$REPO")"; refused "[5] the Task tool name" 'refused the executor dispatch of 37-02'
 run "$(payload Agent gsd-executor "$(tag 37 37-01) and $(tag 37 37-02)" "$REPO")"; refused "[6a] two tags in the prompt" 'tags conflict'
 run "$(payload Agent gsd-executor "$(tag 37 37-01)" "$REPO" "$(tag 37 37-02)")"; refused "[6b] prompt against description" 'tags conflict'
 run "$(payload Agent gsd-executor "$(tag 37 37-01) again $(tag 37 37-01)" "$REPO")"; silent "[6c] the same tag twice is no conflict"
-run "$(payload Agent gsd-executor "$(tag 37 37-99)" "$REPO")"; refused "[7] a plan the phase lacks" 'unresolved: 37-99 is not a plan in phase 37'
+run "$(payload Agent gsd-executor "$(tag 37 37-99)" "$REPO")"; refused "[7] a plan the phase lacks" 'refused this executor dispatch: 37-99 is not a plan in phase 37'
+has "[7b] an unresolved plan stops the run" "$ERR" 'Fault: nothing can vouch for this plan'; has "[7b] schedules nothing further" "$ERR" 'Schedule nothing further'
+case "$ERR" in *'keep running independent work'*) bad "[7b] an unresolved plan is never told to keep going";; *) ok "[7b] an unresolved plan is never told to keep going";; esac
 run "$(payload Agent gsd-executor "$(tag 99 99-01)" "$REPO")"; refused "[8] a phase that does not exist" 'cannot be read'
 run "$(payload Agent gsd-executor '[gsd:dispatch phase="37"] then [gsd:dispatch' "$REPO")"; refused "[9a] a tag with no plan" 'names no phase and plan'
 run "$(payload Agent gsd-executor "[gsd:dispatch phase=\"37\" $(tag 37 37-01)" "$REPO")"; refused "[9b] a broken tag cannot borrow the next one" 'names no phase and plan'
-run "$(payload Agent gsd-specialist "$(tag 37 37-04)" "$REPO")"; refused "[10a] a routed specialist is an executor" 'held: Release: operator, after deploy'
+run "$(payload Agent gsd-specialist "$(tag 37 37-04)" "$REPO")"; refused "[10a] a routed specialist is an executor" 'held: Release: operator-authority, after deploy — authority'
 run "$(payload Agent gsd-reviewer "$(tag 37 37-04)" "$REPO")"; silent "[11a] a tag quoted to a non-executor"
 run "$(payload Agent gsd-reviewer "$(tag 99 99-01)" "$REPO")"; silent "[11b] an unresolved tag quoted to a non-executor"
 run "$(payload Agent gsd-reviewer '[gsd:dispatch broken' "$REPO")"; silent "[11c] a malformed tag quoted to a non-executor"
@@ -100,6 +109,11 @@ P="$(payload Agent gsd-executor "$(tag 37 37-01)" "$REPO")"
 ERR=$(DHX_PLAN_ADMISSION_LIB="$TMPROOT/none.cjs" node "$HOOK" <<<"$P" 2>&1 >/dev/null); RC=$?; check "[12a] evaluator absent, tagged" "$RC" 2; has "[12a] reason" "$ERR" 'will not load'
 OUT=$(DHX_PLAN_ADMISSION_LIB="$TMPROOT/none.cjs" node "$HOOK" <<<"$(payload Agent gsd-executor 'untagged' "$REPO")" 2>&1); RC=$?; check "[12b] evaluator absent, untagged" "$RC:$OUT" "0:"
 ERR=$(DHX_DISPATCH_IDENTITY_HOME="$TMPROOT/nohome" node "$HOOK" <<<"$P" 2>&1 >/dev/null); RC=$?; check "[13] identity module absent, tagged" "$RC" 2; has "[13] reason" "$ERR" 'dispatch-identity.js will not load'
+
+# Last: writing 37-01's SUMMARY completes 37-01, which the arms above dispatch as an unmarked plan.
+run "$(payload Agent gsd-executor "$(tag 37 37-06)" "$REPO")"; refused "[19a] an unmet admission hold" 'held: Release: admission, summary 37-01 observed false'
+printf -- '---\nstatus: complete\n---\n# done\n' > "$REPO/$PD/37-01-SUMMARY.md"
+run "$(payload Agent gsd-executor "$(tag 37 37-06)" "$REPO")"; silent "[19b] a met admission hold admits silently"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
