@@ -138,7 +138,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { tokenize } = require('./shell-tokenize.js');
-const { extractCommands } = require('./shell-commands.js');
+const { extractCommands, braceSeq: shellBraceSeq, braceSeqWords: shellBraceSeqWords,
+  BRACE_BIG: SHELL_BRACE_BIG } = require('./shell-commands.js');
 
 // Constructs whose presence makes the scoped fail-closed apply (see header).
 const SCOPE_MARKERS = ['body', 'find-exec', 'path-assign', 'opaque'];
@@ -959,18 +960,21 @@ const TOO_MANY = '\u0000too-many';   // an expansion past EXPAND_LIMIT: refused,
 // a `${…}` parameter expansion. null past EXPAND_LIMIT.
 const BRACE_LIST_RE = /^(.*?)(?<!\$)\{([^{}]*,[^{}]*)\}(.*)$/s;
 const BRACE_SEQ_RE = /^(.*?)(?<!\$)\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?\}(.*)$/s;
+// One sequence term, through the extractor's own reader and word generator (shell-commands.js
+// braceSeq / braceSeqWords): exact BigInt arithmetic from the written text. An end or step past
+// int64 leaves the group as written (null, as bash does); one past 32 bits, a letter range crossing
+// `[\]^_``, or more than EXPAND_LIMIT words is unknown (undefined, the too-many marker). A float
+// loop here once ran past 2^53, where `v += n` stops moving v, until V8's array limit (2026-11-30).
+// INVARIANT: this file keeps no sequence arithmetic of its own; EXPAND_LIMIT equals the extractor's
+// BRACE_MAX (tests/probes/probe-deny-rule-reeval.js pins 4,096 words built and 4,097 refused).
 function braceSeq(a, b, step) {
-  const n = Math.abs(Number(step) || 1);
-  const num = /^-?\d+$/.test(a) && /^-?\d+$/.test(b);
-  if (!num && !(/^[A-Za-z]$/.test(a) && /^[A-Za-z]$/.test(b))) return null;
-  const [x, y] = num ? [Number(a), Number(b)] : [a.charCodeAt(0), b.charCodeAt(0)];
-  if (Math.abs(y - x) / n >= EXPAND_LIMIT) return undefined;
-  const width = num && /^-?0\d/.test(a) || /^-?0\d/.test(b) ? Math.max(a.length, b.length) : 0;
-  const out = [];
-  for (let v = x; x <= y ? v <= y : v >= y; v += x <= y ? n : -n) {
-    out.push(num ? (width ? `${v < 0 ? '-' : ''}${String(Math.abs(v)).padStart(width - (v < 0 ? 1 : 0), '0')}` : String(v)) : String.fromCharCode(v));
+  try {
+    const q = shellBraceSeq(step === undefined ? `${a}..${b}` : `${a}..${b}..${step}`);
+    return q ? shellBraceSeqWords(q, () => {}) : null;
+  } catch (err) {
+    if (err === SHELL_BRACE_BIG) return undefined;
+    throw err;
   }
-  return out;
 }
 function braceWords(v) {
   let words = [v];

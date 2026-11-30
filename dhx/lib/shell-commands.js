@@ -5655,6 +5655,8 @@ function braceSplit(amble) {
 // aborts bash itself; review pass 2). Letters are single ASCII letters; a letter range crossing `[\]^_`` is
 // unknown too: bash runs its words through the later expansions, where a backquote opens a command
 // substitution and a backslash quotes the next character.
+// Exported: deny-rules.js runs its own file-target brace sequences through braceSeq / braceSeqWords (BRACE_BIG
+// read there as its too-many marker), so a change to these rules changes both consumers (2026-11-30).
 const I64_MIN = -(2n ** 63n);
 const I64_MAX = 2n ** 63n - 1n;
 function braceInt(x) {
@@ -6909,7 +6911,7 @@ function cliJson(input) {
   return JSON.stringify({ commands: commands.map(jsonPick), opaque, joins, cdpath });
 }
 
-module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wordWitness, witnessed, SCOPED_OPTIONS, cliScoped, cliJson };
+module.exports = { braceSeq, braceSeqWords, BRACE_BIG, extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wordWitness, witnessed, SCOPED_OPTIONS, cliScoped, cliJson };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
 // `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…][,#<b64>]]\0<word>\0…` (encodeScoped: `+` = an

@@ -1717,6 +1717,31 @@ console.log('--- a top-level run-time head read as a cd (2026-11-10) ---');
 expect('CW-D27 PIN an unknown word at top level reads as the bare command: a plain push (C14 refused it arg-undeterminable)', 'env -C /tmp git push origin "$BRANCH"', 'allow');
 expect('CW-D28 PIN … behind sudo -D', 'sudo -D /tmp git push origin "$BRANCH"', 'allow');
 expect('CW-D29 PIN a known value still meets the rule', 'F=--force; env -C /tmp git push $F origin', 'block', /git push --force \*/);
+// Brace sequences past exact float range (2026-11-30): braceSeq counted in floats, and past 2^53 `v += n`
+// stops moving v, so the loop ran to V8's array limit (6.3–6.5 s, then an internal-error refusal) — corpus,
+// 60 days: the slowest call of 945,205. It now runs the extractor's reader and generator: exact BigInt, an end
+// or step past int64 leaves the group as written, past 32 bits it is unknown (the too-many path). Payloads are
+// built here from BigInt strings: written into a Bash call, one of these stalls the session's own guard.
+// BS1–BS4 red on c35938ad (BS1–BS3 time out against the 4 s bound); BS5–BS7 green before and after.
+// INVARIANT: deny-rules.js keeps no sequence arithmetic of its own; 4,096 words are built, 4,097 are too many.
+console.log('--- brace sequences past exact float range (2026-11-30) ---');
+{
+  const O = '{', C = '}';
+  const seq = (a, b, s) => `${O}${a}..${b}${s === undefined ? '' : `..${s}`}${C}`;
+  const I64 = 2n ** 63n - 1n;
+  const P = 2n ** 53n + 1n;
+  const dir = fs.mkdtempSync(path.join(tmp, 'bs-'));
+  fs.symlinkSync('/dev/sda', path.join(dir, 'f4096'));
+  const TOO_MANY_RE = /more than\s+4096\s+paths/;
+  bounded('BS1 FIX the int64 maximum pair in an echo expands (bash prints both)', `bash -c 'echo ${seq(I64 - 1n, I64)}'`, 'allow', null, noBashRules);
+  bounded('BS2 FIX ends past int64 leave the group as written (bash prints it literally)', `bash -c 'echo ${seq(I64 * 10n + 8n, I64 * 10n + 9n)}'`, 'allow', null, noBashRules);
+  bounded('BS3 FIX an 8-wide redirect target just past 2^53 is unknown: too many', `bash -c 'echo hi > ${dir}/g${seq(P, P + 7n)}'`, 'block', TOO_MANY_RE, noBashRules);
+  expect('BS4 FIX a step past 32 bits over a short range is unknown: too many', `bash -c 'echo hi > ${dir}/g${seq(1, 5, 2n ** 31n + 1n)}'`, 'block', TOO_MANY_RE, noBashRules);
+  expect('BS5 PIN 4,095 names stop short of the disk link at the 4,096th', `bash -c 'echo hi > ${dir}/f${seq(1, 4095)}'`, 'allow', null, noBashRules);
+  expect('BS6 PIN 4,096 names reach the disk link: the last word is built', `bash -c 'echo hi > ${dir}/f${seq(1, 4096)}'`, 'block', /which is a block device/, noBashRules);
+  expect('BS7 PIN 4,097 names are too many', `bash -c 'echo hi > ${dir}/f${seq(1, 4097)}'`, 'block', TOO_MANY_RE, noBashRules);
+}
+
 // Per-reference provenance (2026-11-05): tests/fixtures/extractor-provenance/cells.jsonl (the git guard probe's header).
 console.log('--- per-reference provenance ---');
 for (const line of fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'extractor-provenance', 'cells.jsonl'), 'utf8').split('\n')) {
