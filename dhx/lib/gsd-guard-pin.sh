@@ -101,6 +101,11 @@ WANT_U=$(jq -r '.sha256_unstamped // empty' "$B" 2>/dev/null) || exit 3
 WANT_R=$(jq -r '.sha256_16 // empty' "$B" 2>/dev/null) || exit 3
 [ -n "$WANT_U" ] || [ -n "$WANT_R" ] || exit 3
 printf '' | _sha >/dev/null 2>&1 || exit 3
+# lib_manifest must be an object of relative paths that stay inside the guard's directory. Any other
+# shape cannot be judged, and skipping it would read "match" with every lib/ file unchecked.
+if [ -n "$WANT_U" ]; then
+  jq -e '(.lib_manifest // {}) | type == "object" and all(keys[]; (startswith("/") or test("(^|/)\\.\\.(/|$)")) | not)' "$B" >/dev/null 2>&1 || exit 3
+fi
 
 VERDICT=match
 if [ ! -f "$G" ]; then

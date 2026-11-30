@@ -2,7 +2,7 @@
 # probe-gsd-secret-guard-watch.sh — dhx/dhx-gsd-secret-guard-watch.sh + the LIVE guard it watches.
 #
 # TWO LAYERS, and the split is the whole point of the file:
-#   [1]-[14], [19]-[22], [24]-[35]  the WATCHER, against fixtures ([27]-[35]: the version-free pin —
+#   [1]-[14], [19]-[22], [24]-[40]  the WATCHER, against fixtures ([27]-[40]: the version-free pin —
 #             a restamp alone is silent, a code or lib/ change is not; dhx/lib/gsd-guard-pin.sh). Proves it notices absence,
 #             deregistration, a narrowed matcher, a changed sha and a lost interpreter, prints the
 #             alert on STDOUT under the posture verdict contract (exit 0 + text = bad, exit 0 + nothing
@@ -250,6 +250,34 @@ _assert "[34] guard stamped 2.0.0, installed gsd-core 1.9.9 -> STAMP MISMATCH, n
 jq -n '{guard_basename:"gsd-secret-read-guard.js"}' > "$TMP/nohash.json"; mkdir -p "$TMP/c35"
 OUT=$(_fire "$TMP/c35" "$OK_SET" "$VG/g.js" "$TMP/nohash.json")
 _assert "[35] baseline naming no hash -> could not decide: silent, rc 3" "|3" "$OUT|$(_rc)"
+# [36]-[40], added after a mutation reader (2026-11-30) found each of these regressions passing [27]-[35].
+_vguard '// gsd-hook-version: 2.0.0'
+jq '. + {sha256_16:"0000000000000000"}' "$VB" > "$TMP/vf-both.json"   # the REAL baseline's shape: both fields
+echo 'module.exports = () => 2;' > "$VG/lib/a.js"; mkdir -p "$TMP/c36"
+OUT=$(_fire "$TMP/c36" "$OK_SET" "$VG/g.js" "$TMP/vf-both.json")
+_assert "[36] baseline carrying BOTH hashes still checks lib/ (a lib change -> SHA CHANGED naming it)" "yes" \
+  "$(grep -q 'lib/a.js changed' <<<"$OUT" && echo yes || echo no)"
+echo 'module.exports = () => 0;' > "$VG/lib/a.js"
+if [[ "$(id -u)" != 0 ]]; then
+  chmod 000 "$VG/g.js"; mkdir -p "$TMP/c37"; OUT=$(_fire "$TMP/c37" "$OK_SET" "$VG/g.js" "$VB"); chmod 644 "$VG/g.js"
+  _assert "[37] an unreadable guard (node cannot load it either) -> SHA CHANGED, never healthy" "yes" \
+    "$(grep -q 'SHA CHANGED:  the guard file cannot be read' <<<"$OUT" && echo yes || echo no)"
+else
+  echo "SKIP [37] running as root: an unreadable file cannot be made"
+fi
+jq '.lib_manifest = "lib/a.js"' "$VB" > "$TMP/vf-badlib.json"; mkdir -p "$TMP/c38"
+OUT=$(_fire "$TMP/c38" "$OK_SET" "$VG/g.js" "$TMP/vf-badlib.json")
+_assert "[38] a lib_manifest that is not an object -> could not decide (rc 3), never a match with lib/ unchecked" "|3" "$OUT|$(_rc)"
+if command -v node >/dev/null 2>&1; then
+  REC=$(bash "$REPO/dhx/lib/gsd-guard-pin.sh" --record "$VG/g.js" 2>/dev/null)
+  _assert "[39] --record writes the independently computed blanked hash and the lib/ hash" "$VU|$VL" \
+    "$(jq -r '.sha256_unstamped' <<<"$REC")|$(jq -r '.lib_manifest["lib/a.js"]' <<<"$REC")"
+  { echo '#!/usr/bin/env node'; echo '// gsd-hook-version: 2.0.0'; echo 'const n = "./lib/a.js"; require(n);'; } > "$TMP/vf-dyn.js"
+  bash "$REPO/dhx/lib/gsd-guard-pin.sh" --record "$TMP/vf-dyn.js" >/dev/null 2>&1
+  _assert "[40] --record refuses a non-literal require (a reviewer must read it)" "2" "$?"
+else
+  echo "SKIP [39]-[40] node absent: --record needs it"
+fi
 
 # =====================================================================================
 # LIVE BEHAVIOURAL arms — fire the real guard. Skipped, not failed, when it is absent:
