@@ -154,7 +154,8 @@ dhx-gsd-secret-guard-watch.sh|ECHOBACK|INTERPRETER GONE:
 dhx-gsd-secret-guard-watch.sh|DATA|Consequence: secret-file reads issued through Bash
 dhx-gsd-secret-guard-watch.sh|DATA|The permissions deny list is not a fallback here
 dhx-gsd-secret-guard-watch.sh|PATH|bash ~/repos/hooks/tests/probes/probe-gsd-secret-guard-watch.sh
-dhx-gsd-secret-guard-watch.sh|DATA|Then re-record deliberately
+dhx-gsd-secret-guard-watch.sh|PATH|bash ~/repos/hooks/dhx/lib/gsd-guard-pin.sh --record
+dhx-gsd-secret-guard-watch.sh|SLASH|STAMP MISMATCH:
 dhx-gsd-secret-guard-watch.sh|DATA|The alert closes by itself on the first hourly run
 dhx-key-coverage-audit.sh|DATA|deny edits land in BOTH
 session-start.sh|DATA|repeats of this exact failure stay silent
@@ -179,6 +180,11 @@ forms_for_row() {
     'dhx-gsd-secret-guard-watch.sh|PATH|bash ~/repos/hooks/tests/probes/probe-gsd-secret-guard-watch.sh')
       printf '%s\n' "bash $REPO_ROOT/tests/probes/probe-gsd-secret-guard-watch.sh"
       ;;
+    # Re-recording the pin is done with the shared helper's --record mode (2026-11-30); the advice
+    # is worthless if the helper has moved, so it is a PATH row.
+    'dhx-gsd-secret-guard-watch.sh|PATH|bash ~/repos/hooks/dhx/lib/gsd-guard-pin.sh --record')
+      printf '%s\n' "bash $REPO_ROOT/dhx/lib/gsd-guard-pin.sh --record $HOME/.claude/hooks/gsd-secret-read-guard.js"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -187,6 +193,7 @@ forms_for_row() {
 path_targets() {
   printf '%s\n' "$REPO_ROOT/scripts/dhx-draft-buffer.sh"
   printf '%s\n' "$REPO_ROOT/tests/probes/probe-gsd-secret-guard-watch.sh"
+  printf '%s\n' "$REPO_ROOT/dhx/lib/gsd-guard-pin.sh"
 }
 
 # ---------------------------------------------------------------------------
