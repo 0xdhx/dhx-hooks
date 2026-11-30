@@ -2,7 +2,8 @@
 # probe-gsd-secret-guard-watch.sh — dhx/dhx-gsd-secret-guard-watch.sh + the LIVE guard it watches.
 #
 # TWO LAYERS, and the split is the whole point of the file:
-#   [1]-[14], [19]-[22], [24]-[26]  the WATCHER, against fixtures. Proves it notices absence,
+#   [1]-[14], [19]-[22], [24]-[35]  the WATCHER, against fixtures ([27]-[35]: the version-free pin —
+#             a restamp alone is silent, a code or lib/ change is not; dhx/lib/gsd-guard-pin.sh). Proves it notices absence,
 #             deregistration, a narrowed matcher, a changed sha and a lost interpreter, prints the
 #             alert on STDOUT under the posture verdict contract (exit 0 + text = bad, exit 0 + nothing
 #             = healthy, exit 3 + nothing = could not decide), and keeps no seen-state of its own.
@@ -206,6 +207,50 @@ OUT=$(_fire "$C26" "$(_settings_chain /nonexistent/a/bin/node /nonexistent/b/bin
 _assert "[26] fallback chain with EVERY absolute candidate missing -> INTERPRETER GONE naming both" "yes" \
   "$(grep -q 'INTERPRETER GONE: /nonexistent/a/bin/node /nonexistent/b/bin/node --' <<<"$OUT" && echo yes || echo no)"
 
+# --- [27]-[35] the VERSION-FREE pin (dhx/lib/gsd-guard-pin.sh, 2026-11-30 row) ---
+# /gsd:update stamps the guard's version line on every release, so a raw-bytes pin alarmed on releases
+# whose code never moved. The baseline here is hashed INDEPENDENTLY of the helper (sed + sha256sum), so
+# the helper's own --record output is never its oracle. [28] is the case the change exists for; [29]
+# is its control: the same fixture with one code byte changed must still alarm.
+VG="$TMP/vf"; mkdir -p "$VG/lib" || { echo "FAIL fixture setup: could not create $VG/lib"; exit 1; }
+_vguard() { # $1 stamp line ("" = none), $2 extra code line
+  { echo '#!/usr/bin/env node'; [[ -n "$1" ]] && echo "$1"; echo "const x = require('./lib/a.js');"; echo "${2:-x();}"; } > "$VG/g.js"; }
+echo 'module.exports = () => 0;' > "$VG/lib/a.js"
+_vguard '// gsd-hook-version: 1.0.0'
+VU=$(sed 's#^// gsd-hook-version: 1.0.0$#// gsd-hook-version: {{GSD_VERSION}}#' "$VG/g.js" | sha256sum | cut -d' ' -f1)
+VL=$(sha256sum "$VG/lib/a.js" | cut -d' ' -f1)
+VB="$TMP/vf-baseline.json"
+jq -n --arg u "$VU" --arg l "$VL" '{guard_basename:"gsd-secret-read-guard.js", sha256_unstamped:$u, lib_manifest:{"lib/a.js":$l}}' > "$VB"
+_vfire() { mkdir -p "$TMP/c$1"; OUT=$(_fire "$TMP/c$1" "$OK_SET" "$VG/g.js" "$VB"); }
+_vfire 27
+_assert "[27] version-free pin, guard stamped 1.0.0 -> silent, rc 0" "|0" "$OUT|$(_rc)"
+_vguard '// gsd-hook-version: 2.0.0'; _vfire 28
+_assert "[28] ONLY the version line moved (1.0.0 -> 2.0.0) -> still silent, rc 0" "|0" "$OUT|$(_rc)"
+_vguard '// gsd-hook-version: 2.0.0' 'x(); /* one code change */'; _vfire 29
+_assert "[29] CONTROL: same restamp plus one code line -> SHA CHANGED" "yes" \
+  "$(grep -q 'SHA CHANGED:  [0-9a-f]\{16\}, baseline' <<<"$OUT" && echo yes || echo no)"
+_vguard '// gsd-hook-version: 2.0.0'; echo 'module.exports = () => 1;' > "$VG/lib/a.js"; _vfire 30
+_assert "[30] guard unchanged, a pinned lib/ file changed -> SHA CHANGED naming it" "yes" \
+  "$(grep -q 'SHA CHANGED:  lib/a.js changed' <<<"$OUT" && echo yes || echo no)"
+rm -f "$VG/lib/a.js"; _vfire 31
+_assert "[31] a pinned lib/ file missing -> SHA CHANGED naming it missing" "yes" \
+  "$(grep -q 'lib/a.js missing' <<<"$OUT" && echo yes || echo no)"
+echo 'module.exports = () => 0;' > "$VG/lib/a.js"
+_vguard '// gsd-hook-version: 2.0.0-rc1'; _vfire 32
+_assert "[32] a version line not in the exact stamp form is not blanked -> SHA CHANGED" "yes" \
+  "$(grep -q 'SHA CHANGED:' <<<"$OUT" && echo yes || echo no)"
+{ echo '#!/usr/bin/env node'; echo '// gsd-hook-version: 2.0.0'; echo '// gsd-hook-version: 2.0.0'; echo "const x = require('./lib/a.js');"; echo 'x();'; } > "$VG/g.js"; _vfire 33
+_assert "[33] two version lines -> neither blanked -> SHA CHANGED" "yes" \
+  "$(grep -q 'SHA CHANGED:' <<<"$OUT" && echo yes || echo no)"
+_vguard '// gsd-hook-version: 2.0.0'; echo '1.9.9' > "$TMP/core-VERSION"
+mkdir -p "$TMP/c34"
+OUT=$(DHX_GSD_CORE_VERSION_FILE="$TMP/core-VERSION" _fire "$TMP/c34" "$OK_SET" "$VG/g.js" "$VB")
+_assert "[34] guard stamped 2.0.0, installed gsd-core 1.9.9 -> STAMP MISMATCH, not SHA CHANGED" "yes|no" \
+  "$(grep -q 'STAMP MISMATCH: guard stamped 2.0.0, installed gsd-core 1.9.9' <<<"$OUT" && echo yes || echo no)|$(grep -q 'SHA CHANGED' <<<"$OUT" && echo yes || echo no)"
+jq -n '{guard_basename:"gsd-secret-read-guard.js"}' > "$TMP/nohash.json"; mkdir -p "$TMP/c35"
+OUT=$(_fire "$TMP/c35" "$OK_SET" "$VG/g.js" "$TMP/nohash.json")
+_assert "[35] baseline naming no hash -> could not decide: silent, rc 3" "|3" "$OUT|$(_rc)"
+
 # =====================================================================================
 # LIVE BEHAVIOURAL arms — fire the real guard. Skipped, not failed, when it is absent:
 # a missing guard is the WATCHER's finding to report, not this layer's to crash on.
@@ -239,9 +284,12 @@ if [[ -f "$LIVE_GUARD" ]] && command -v node >/dev/null 2>&1; then
   CJ=$(jq -nc --arg c "docker run -v ./docker:/d alpine cat /d/${D}${EV}" '{session_id:"probe",cwd:"/tmp",tool_name:"Bash",tool_input:{command:$c}}')
   _assert "[23] LIVE guard refuses an explicit read through a subdir mount (docker operand)" "2" "$(_verdict_rc "$CJ")"
 
-  LSHA=$(sha256sum "$LIVE_GUARD" | cut -c1-16)
-  BSHA=$(jq -r '.sha256_16 // ""' "$BASELINE_REAL" 2>/dev/null)
-  _assert "[18] live guard bytes match the recorded baseline" "$BSHA" "$LSHA"
+  # Judged by the shared helper: the version line /gsd:update stamps is blanked, the lib/ files the
+  # guard loads are included. On a mismatch the "got" carries the helper's detail (hashes and file
+  # names), so two different stale states never print the same line.
+  PIN_V=$(bash "$REPO/dhx/lib/gsd-guard-pin.sh" "$LIVE_GUARD" "$BASELINE_REAL" 2>&1)
+  [[ "$PIN_V" == verdict=match* ]] && PIN_GOT=match || PIN_GOT=$(grep -v '^verdict=' <<<"$PIN_V" | paste -sd' ' -)
+  _assert "[18] live guard bytes match the recorded baseline" "match" "${PIN_GOT:-undecided}"
 else
   echo "SKIP [15]-[18], [23] live guard or node absent — the watcher reports this state, see [2]"
 fi

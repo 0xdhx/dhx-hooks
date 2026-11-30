@@ -3,6 +3,7 @@
 # systemd timer), which turns its verdict into ONE hub alert. Watches the ONE third-party guard the
 # secret-file class depends on. Not a SessionStart child since 2026-11-21 (docs/decisions.md row).
 # Patterns: HP-012 (settings.json registration hot-reloads, so the live file is the truth)
+# Patterns: HP-114 (/gsd:update stamps one version line into the guard, none into its lib/)
 #
 # --- The verdict contract (shared with the other two posture checks) ---
 #   exit 0, stdout empty      decided: healthy           -> the driver closes any open alert
@@ -40,9 +41,13 @@
 #                    a presence check alone would not have been enough: a matcher narrowed
 #                    from `Read|Grep|Bash` to `Read` leaves the file present, the sha
 #                    unchanged, every disk-level check green, and the Bash path bare.
-#   4. SHA         — the bytes match the recorded baseline. A changed sha is not by itself
-#                    a defect; it means "third-party security code changed under you, go
-#                    re-run the behavioural probe and re-record deliberately".
+#   4. SHA         — the bytes match the recorded baseline, as judged by dhx/lib/gsd-guard-pin.sh:
+#                    the guard with its one installer-stamped `// gsd-hook-version:` line blanked,
+#                    plus every lib/ file it loads. A changed sha is not by itself a defect; it
+#                    means "third-party security code changed under you, go re-run the
+#                    behavioural probe and re-record deliberately". A release that only moves the
+#                    version line is NOT a change (until 2026-11-30 it alarmed on every update).
+#                    STAMP MISMATCH: the stamped version differs from ~/.claude/gsd-core/VERSION.
 #   5. INTERPRETERS — every absolute `/.../bin/node` pinned anywhere in the live settings
 #                    file still exists and is executable. The GSD hooks hard-pin nvm
 #                    versions (v22.22.2, v24.14.1 as of 2026-09-20); `nvm uninstall` or an
@@ -86,22 +91,42 @@ BASELINE="${DHX_GSD_GUARD_BASELINE:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}"
 SETTINGS="${DHX_GSD_GUARD_SETTINGS:-$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)}"
 
 [ -r "$BASELINE" ] || exit "$UNDECIDED"   # no baseline -> nothing to compare against
-EXPECT_SHA=$(jq -r '.sha256_16 // empty' "$BASELINE" 2>/dev/null || true)
+EXPECT_SHA=$(jq -r '.sha256_unstamped // .sha256_16 // empty' "$BASELINE" 2>/dev/null || true)
 BASENAME=$(jq -r '.guard_basename // empty' "$BASELINE" 2>/dev/null || true)
 [ -n "$EXPECT_SHA" ] && [ -n "$BASENAME" ] || exit "$UNDECIDED"
+# The byte comparison is the shared helper's (dhx/lib/gsd-guard-pin.sh): the guard with its one
+# installer-stamped version line blanked, plus every lib/ file it loads. A raw-bytes compare here
+# alarmed on every /gsd:update, code change or not (docs/decisions.md 2026-11-30 row).
+PIN_HELPER="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gsd-guard-pin.sh"
+[ -r "$PIN_HELPER" ] || exit "$UNDECIDED"
+# The stamped version is checked on its own against the installed gsd-core. Unreadable -> not judged.
+CORE_VERSION_FILE="${DHX_GSD_CORE_VERSION_FILE:-$HOME/.claude/gsd-core/VERSION}"
 # Registration, matcher and interpreters are read from the live settings file; one that cannot be
 # read is not evidence the guard is unregistered.
 [ -n "${SETTINGS:-}" ] && [ -r "$SETTINGS" ] || exit "$UNDECIDED"
 
-# 1. present + 4. sha
-PRESENT=no; SHA=none
+# 1. present + 4. sha (the helper's verdict; SHA is "match", "unreadable" or a description of what moved)
+PRESENT=no; SHA=none; PIN_OUT=""; STAMP_BAD=""
 if [ -f "$GUARD" ]; then
   PRESENT=yes
-  if command -v sha256sum >/dev/null 2>&1; then SHA=$(sha256sum "$GUARD" 2>/dev/null | cut -c1-16)
-  elif command -v shasum  >/dev/null 2>&1; then SHA=$(shasum -a 256 "$GUARD" 2>/dev/null | cut -c1-16)
-  else exit "$UNDECIDED"   # no digest tool: the sha cannot be judged
+  pin_rc=0; PIN_OUT=$(bash "$PIN_HELPER" "$GUARD" "$BASELINE" 2>/dev/null) || pin_rc=$?
+  case "$pin_rc" in
+    0) SHA=match ;;
+    1) if grep -q '^guard=unreadable' <<<"$PIN_OUT"; then SHA=unreadable
+       else # "<new16>, baseline <old16>" for the guard (the alert text the posture probes pin), then
+            # "<lib file> changed|missing" per moved lib/ file, joined with "; ".
+            SHA=$(grep -E '^(guard=changed|lib=)' <<<"$PIN_OUT" \
+                  | sed -E 's/^guard=changed have=([0-9a-f]{16})[0-9a-f]* want=([0-9a-f]{16})[0-9a-f]*$/\1, baseline \2/; s/^lib=(changed|missing) (.*)$/\2 \1/' \
+                  | paste -sd';' - | sed 's/;/; /g')
+            [ -n "$SHA" ] || SHA=changed
+       fi ;;
+    *) exit "$UNDECIDED" ;;   # no digest tool / unreadable baseline: the bytes cannot be judged
+  esac
+  stamp=$(sed -n 's/^stamp=//p' <<<"$PIN_OUT")
+  if [[ "$stamp" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -r "$CORE_VERSION_FILE" ]; then
+    core=$(tr -d '[:space:]' < "$CORE_VERSION_FILE" 2>/dev/null)
+    [ -n "$core" ] && [ "$core" != "$stamp" ] && STAMP_BAD="guard stamped $stamp, installed gsd-core $core"
   fi
-  [ -n "$SHA" ] || SHA=unreadable   # present but unreadable: CC cannot run it either -> a bad state
 fi
 
 # 2. registered + 3. matcher. Read the LIVE settings file, and read the MATCHERS of the
@@ -141,7 +166,7 @@ MISSING_NODES=""
 
 HEALTHY=no
 if [ "$PRESENT" = yes ] && [ "$REGISTERED" = yes ] && [ "$COVERS_BASH" = yes ] \
-   && [ "$SHA" = "$EXPECT_SHA" ] && [ -z "$MISSING_NODES" ]; then HEALTHY=yes; fi
+   && [ "$SHA" = match ] && [ -z "$STAMP_BAD" ] && [ -z "$MISSING_NODES" ]; then HEALTHY=yes; fi
 
 [ "$HEALTHY" = yes ] && exit 0                       # good state: decided, nothing to say
 
@@ -150,7 +175,8 @@ LABELS=()
 [ "$PRESENT" = no ] && LABELS+=("ABSENT")
 [ "$PRESENT" = yes ] && [ "$REGISTERED" = no ] && LABELS+=("UNREGISTERED")
 [ "$REGISTERED" = yes ] && [ "$COVERS_BASH" = no ] && LABELS+=("BASH UNCOVERED")
-[ "$PRESENT" = yes ] && [ "$SHA" != "$EXPECT_SHA" ] && LABELS+=("SHA CHANGED")
+[ "$PRESENT" = yes ] && [ "$SHA" != match ] && LABELS+=("SHA CHANGED")
+[ -n "$STAMP_BAD" ] && LABELS+=("STAMP MISMATCH")
 [ -n "$MISSING_NODES" ] && LABELS+=("INTERPRETER GONE")
 labels=$(printf '%s, ' "${LABELS[@]}"); labels=${labels%, }
 echo "GSD secret-read guard: ${labels}"
@@ -160,8 +186,10 @@ echo "It is the only cover for the secret-file class on the Bash path."
   echo "  UNREGISTERED: the file exists but no PreToolUse entry in $SETTINGS names it."
 [ "$REGISTERED" = yes ] && [ "$COVERS_BASH" = no ] && \
   echo "  BASH UNCOVERED: registered on matcher '$MATCHER', which does not include Bash. The file and its sha look fine; the Bash path is not guarded."
-[ "$PRESENT" = yes ] && [ "$SHA" != "$EXPECT_SHA" ] && [ "$SHA" != unreadable ] && \
-  echo "  SHA CHANGED:  $SHA, baseline $EXPECT_SHA. Third-party security code changed under you."
+[ "$PRESENT" = yes ] && [ "$SHA" != match ] && [ "$SHA" != unreadable ] && \
+  echo "  SHA CHANGED:  $SHA. Third-party security code changed under you (the version line /gsd:update stamps is not part of this; see dhx/lib/gsd-guard-pin.sh)."
+[ -n "$STAMP_BAD" ] && \
+  echo "  STAMP MISMATCH: $STAMP_BAD. The guard and the runtime come from different installs; re-run /gsd:update."
 [ "$PRESENT" = yes ] && [ "$SHA" = unreadable ] && \
   echo "  SHA CHANGED:  the guard file cannot be read, so its bytes match nothing."
 [ -n "$MISSING_NODES" ] && \
@@ -169,6 +197,6 @@ echo "It is the only cover for the secret-file class on the Bash path."
 echo "  Consequence: secret-file reads issued through Bash (cat, grep, a heredoc, a subshell) are unguarded. dhx-key-read-guard.js still covers SSH keys and AWS credentials; it does NOT cover the secret-file class."
 echo "  The permissions deny list is not a fallback here: it names that class on the Read tool only, and since CC 2.1.273 a Read() deny is defeated by a runtime-constructed path."
 echo "  Do: bash ~/repos/hooks/tests/probes/probe-gsd-secret-guard-watch.sh   (fires the LIVE guard; a sha match proves bytes, not that it still refuses)"
-echo "  Then re-record deliberately: ~/repos/hooks/config/gsd-secret-guard-baseline.json, and commit it (the watch reads the deployed copy)"
+echo "  Then re-record deliberately: bash ~/repos/hooks/dhx/lib/gsd-guard-pin.sh --record ~/.claude/hooks/gsd-secret-read-guard.js prints the fields for ~/repos/hooks/config/gsd-secret-guard-baseline.json; commit it (the watch reads the deployed copy)"
 echo "  The alert closes by itself on the first hourly run that finds the guard healthy."
 exit 0
