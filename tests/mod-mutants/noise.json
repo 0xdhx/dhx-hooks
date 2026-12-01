@@ -1,0 +1,66 @@
+{
+  "about": "Negative controls for mods/noise: each removes one check that keeps a row drawn as the engine draws it, or one part of the Bash-made-diff fold, and the suite must go red.",
+  "mod": "noise",
+  "mutants": [
+    {
+      "name": "the full view folds a Bash command's diffs",
+      "file": "hooks/register.tsx",
+      "old": "  if (p.isExpanded || p.isErrored) return next(e)\n  const edits",
+      "new": "  if (p.isErrored) return next(e)\n  const edits"
+    },
+    {
+      "name": "a failed Bash result folds",
+      "file": "hooks/register.tsx",
+      "old": "  if (p.isExpanded || p.isErrored) return next(e)\n  const edits",
+      "new": "  if (p.isExpanded) return next(e)\n  const edits"
+    },
+    {
+      "name": "the diffs still reach the engine when folded",
+      "file": "hooks/register.tsx",
+      "old": "output: withoutBashEdits(p.output)",
+      "new": "output: p.output"
+    },
+    {
+      "name": "/noise off still folds a Bash command's diffs",
+      "file": "hooks/register.tsx",
+      "old": "if (!edits || !(await calm($))) return next(e)",
+      "new": "if (!edits) return next(e)"
+    },
+    {
+      "name": "the changed-file list is not capped",
+      "file": "hooks/register.tsx",
+      "old": "const BASH_FILES_SHOWN = 8",
+      "new": "const BASH_FILES_SHOWN = 80"
+    },
+    {
+      "name": "an unavailable diff is folded as if it were whole",
+      "file": "hooks/lines.ts",
+      "old": "diff.unavailable === true || diff.skipped === true",
+      "new": "diff.skipped === true"
+    },
+    {
+      "name": "a count line with a failed call hides",
+      "file": "hooks/register.tsx",
+      "old": "p.isActive || p.isCallsOnly !== true || ",
+      "new": "p.isActive || "
+    },
+    {
+      "name": "a live count line hides",
+      "file": "hooks/register.tsx",
+      "old": "p.isExpanded || p.isActive || p.isCallsOnly",
+      "new": "p.isExpanded || p.isCallsOnly"
+    },
+    {
+      "name": "a failed bookkeeping row hides",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)",
+      "new": "if (p.isExpanded || p.isInterrupted || !(await calm($))) return next(e)"
+    },
+    {
+      "name": "a held or person-modified edit folds",
+      "file": "hooks/lines.ts",
+      "old": "if (output.staged === true || output.userModified === true) return undefined",
+      "new": ""
+    }
+  ]
+}
