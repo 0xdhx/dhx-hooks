@@ -93,7 +93,9 @@
 #    retargeted to an identical wrapper over a different callee (H6), a new ask in a function the
 #    pre-check part returns (H8) and a new inline early return there (H9); a consistent rename is clean
 #    (H3); a binding before the tool check never pulls a same-named one after it in (H7); a function
-#    declared twice or declared nowhere is EMPTY (H10, H11). The monitor at f4073651 exits 0 on H1 and
+#    declared twice or declared nowhere is EMPTY (H10, H11); a helper imported from two modules that print
+#    it the same resolves (H12; 2026-11-30, CC 2.1.333's stub `hm`, EMPTY at 1dfe824b) while two that print
+#    differently are EMPTY (H13). The monitor at f4073651 exits 0 on H1 and
 #    H4 (negative control, reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/impl/).
 #    Every synthetic build declares each function its reducer calls (HELPERS_NOW), and V6's reducer
 #    module imports the wrapper it calls, as a real bundle does.
@@ -794,6 +796,24 @@ ck $? "H10 a followed function declared twice: exit 2 EMPTY, named — never a g
 hbuild "$TMP/v/9.0.1" 's/let af=Wj\(e,v\);/let af=Wj(e,v),az=Nope(e);/'
 rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 2 ] && grep -q 'Nope is neither declared as a function nor imported' "$TMP/err"
 ck $? "H11 a call to a function declared nowhere and imported nowhere: exit 2 EMPTY (rc=$rc)"
+# Imported helpers (2026-11-30, CC 2.1.333): the reducer imports `hm`, a stub two module copies declare
+# and export unaliased. himport <path> <Gl body for module 1> <Gl body for module 2>: hbuild with Gl
+# moved out of the reducer's module into two exporting modules, the reducer's module importing it.
+GL_DECL='function Gl(e,n){if(n?.behavior==="ask"&&n.orgLimit!==void 0)return n;return null}'
+himport() {
+  local p=$1 a=$2 b=$3
+  HELPERS=${HELPERS_NOW/"$GL_DECL"/} hbuild "$p"
+  sed -i '1s|^|import{Gl}from"/$bunfs/root/chunk-g.js";|' "$p"
+  printf '\000// @bun\n%s\n' "${a}export{Gl};" "var other=1;${b}export{Gl};" >> "$p"
+}
+himport "$TMP/v/9.0.1" "$GL_DECL" "$GL_DECL"
+[ "$(grep -acF 'function Gl(' "$TMP/v/9.0.1")" = 2 ] && [ "$(grep -acF "${GL_DECL}export{Gl};" "$TMP/v/9.0.1")" = 2 ] && grep -qF 'import{Gl}from' "$TMP/v/9.0.1"
+ck $? "H12 fixture: Gl declared in no reducer module, imported, and exported by two modules that declare it the same"
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "H12 a helper imported from two modules that print it the same: resolves, the same lines as a declared one, exit 0 (rc=$rc)"
+himport "$TMP/v/9.0.1" "$GL_DECL" "${GL_DECL/return n;/return{behavior:\"ask\"};}"
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 2 ] && grep -q 'reducer helpers not read in 9.0.1: .*Gl is imported, and 2 modules declare and export it unaliased, printing differently' "$TMP/err"
+ck $? "H13 a helper imported while two modules export it with different bodies: exit 2 EMPTY, never a guess (rc=$rc)"
 rm -f "$TMP/v"/*
 
 # --- Check 9, the read-deny judge (2026-11-18, CC 2.1.327). The read check returns a deny whenever the

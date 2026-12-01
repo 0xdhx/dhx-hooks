@@ -72,12 +72,14 @@
 //   every imported name (2.1.330: 7.5 s, 400 MB for three copies; a per-name scan took 73 s). Not
 //   followed: parameters, locals, catch bindings, anything the function writes, and builtins (BUILTINS).
 //   Copies collapse only as whole blocks. A function over MAX_STMT tokens, more than MAX_UNITS functions,
-//   a name declared twice, imported under an alias, exported by 0 or 2+ modules, or declared nowhere and
-//   imported nowhere, is EMPTY.
+//   a name declared twice, imported under an alias, exported by none or by 2+ modules whose declarations
+//   print differently, or declared nowhere and imported nowhere, is EMPTY. Exporters that all print the
+//   same declaration resolve as one (resolveMany's `agreeing`, adopted here 2026-11-30 when CC 2.1.333's
+//   reducer imported the stub `hm` that two module copies export).
 //   NOT MODELLED: scope (a nested function's same-named binding is one name); classes (`new X(` of an
 //   undeclared function is EMPTY); calls three levels down; calls in the pre-check span's conditions;
 //   which module an import specifier names (the name is matched against every exporting module, and
-//   two exporters are EMPTY). Residuals: .planning/backlog/2026-11-21-cc-circuit-breakers-reducer-helpers-residuals.md.
+//   two exporters that print differently are EMPTY). Residuals: .planning/backlog/2026-11-21-cc-circuit-breakers-reducer-helpers-residuals.md.
 //
 // BYPASS MODE — node cb-guards.js bypass <file> <anchor-length> <offset>...   (2026-11-25, CC 2.1.330)
 //   WHY. Check 6 printed the helper and its callers whole with every identifier numbered, so a call to
@@ -505,11 +507,11 @@ function callSites(T, lo, hi) {
 // unaliased. Returns Map key `${module start}\0${name}` -> { m, kw } | { builtin: true } | { fail }.
 // `memo` carries across calls: resolutions by (module content, name), and the cross-module scan's
 // result per imported name, so identical bundle copies cost nothing after the first.
-// opts.agreeing (check 6): an imported name two or more modules declare and export resolves anyway when
+// opts.agreeing (checks 6 and 10): an imported name two or more modules declare and export resolves anyway when
 // every one of those declarations prints the same numbered text (bundle copies whose modules differ
 // elsewhere: 2.1.327 / 2.1.329 export one caller's callee from two copies) — whichever the import binds
-// to, the printed line is the same. Candidates that print differently stay EMPTY. Check 10 does not pass
-// it.
+// to, the printed line is the same. Candidates that print differently stay EMPTY. Check 10 passes it
+// since 2026-11-30 (CC 2.1.333).
 // opts.scoped (check 6): only a declaration at MODULE TOP LEVEL is a module binding — a `function NAME(`
 // nested inside another function binds nothing at the call site, so a name declared only there is
 // treated as undeclared (an import, or EMPTY), never resolved to the nested one (close review round 1,
@@ -677,7 +679,10 @@ function helpersOf(fd, size, moduleAt, m, { f, kw, allow, cp }, memo) {
   const postDecision = new Set(decisionCalls(T, postLo, postHi, -1).filter((n) => !RL.has(n)));
   const units = [];                                  // { m, kw, range, links: Map(name -> index) | null }
   const index = new Map();                           // identity -> index
-  const resolveAll = (reqs) => resolveMany(fd, size, moduleAt, reqs, memo);
+  // agreeing (2026-11-30, CC 2.1.333): the reducer imports `hm`, a constant-false stub that two module
+  // copies declare and export unaliased; both print `function _0(){return!1}`, so whichever the import
+  // binds to prints the same line. Exporters that print differently stay EMPTY.
+  const resolveAll = (reqs) => resolveMany(fd, size, moduleAt, reqs, memo, { agreeing: true });
   const place = (res) => {                           // a resolved target -> its index (new or existing)
     const id = `${res.m.sha}:${res.kw}`;
     if (index.has(id)) return index.get(id);

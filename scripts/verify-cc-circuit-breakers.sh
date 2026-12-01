@@ -161,8 +161,10 @@
 #      `helper @k <whole declaration>`, identifiers numbered, each followed call written `@k`, so a
 #      changed body, a new or dropped call site and a call retargeted to another existing function all
 #      drift while a consistent rename does not. Names bind through the caller's module and its
-#      unaliased imports (one batched scan of the executable); parameters, locals and builtins are not
-#      followed; anything unresolvable or ambiguous is EMPTY. Calls three levels down, and calls in the
+#      unaliased imports (one batched scan of the executable); an import two or more modules export
+#      resolves when every exporter prints the same declaration (2.1.333's stub `hm`, two copies);
+#      parameters, locals and builtins are not followed; anything unresolvable, or exporters that print
+#      differently, is EMPTY. Calls three levels down, and calls in the
 #      pre-check span's conditions, stay numbered only (backlog brief 2026-11-21).
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
