@@ -191,6 +191,12 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               print mode. It only narrows, and only for those names: a Bash
 #               call never sets the filter's tool, so Bash routing is unchanged and the
 #               mirror needs no change.
+#               2.1.333 (read 2026-11-30): the dispatch gate tests the router once per name
+#               in `namesOf(name, matcher)` (`gSa`), true if any matches. For a
+#               SubagentStart / SubagentStop event that list holds a plugin agent's short
+#               and plugin-qualified type. It drops the asked name only when the matcher
+#               holds `(?!`, `(?<!` or `[^`; no Subagent* matcher here does. Every other
+#               event gets `[name]`, so Bash routing is unchanged, and so is the mirror.
 #   normalizer  strips a trailing [1m]/[2m] for Pre/PostModelSwitch only.
 #   router      (tool, matcher, permissive, aliases, _, tool_input):
 #

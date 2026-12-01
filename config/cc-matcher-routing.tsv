@@ -99,3 +99,4 @@ version	sha256	recorded	source	norm
 2.1.329	ec27a2f14570ef673de0d91e81d27582f898c4cc3ab5c5338c9d64368ef0ea21	2026-11-20	probe --record	6
 2.1.330	ec27a2f14570ef673de0d91e81d27582f898c4cc3ab5c5338c9d64368ef0ea21	2026-11-21	probe --record — unchanged vs 2.1.329 after D re-anchored (new REPL/Eval/Poll pre-filter), mirror re-derived	6
 2.1.332	ec27a2f14570ef673de0d91e81d27582f898c4cc3ab5c5338c9d64368ef0ea21	2026-11-25	probe --record	6
+2.1.333	d6dddfc7ee1159bc91bb5ec24f780b3de45e7d8e83896d2afba21e72fad209e9	2026-11-30	probe --record — CHANGED vs 2.1.332, mirror re-derived	6
