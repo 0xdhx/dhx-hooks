@@ -2,7 +2,7 @@
   "version": 1,
   "marketplace": "dhx-mods",
   "root": "/opt/dhx-mods",
-  "marketplace_json": "sha256:8966c445990e1f61b3b7656de2d1c4199b7b29059510f5fa26b2e635bead1d5d",
+  "marketplace_json": "sha256:4a00a0a4897ae93de55f2eff7e510cd5febabc93614ff9372b206d4ccffbc536",
   "plugins": {
     "compactptr@dhx-mods": "sha256:e8a416ef8b8865a6f053d6c20a530d5e16cb11b0893e6d30949374fe0c501a27",
     "opsband@dhx-mods": "sha256:a7d10d8c6e9f5d6a7f5f6de674e8808058e7ee1302a75af79bba0508f2afaa35",
@@ -10,6 +10,6 @@
     "cold-return-gate@dhx-mods": "sha256:ef600757ca834ae46b9e2a3358b16966bcf4bffaec3a3cc94a1bb005ccf00489",
     "cache-hold@dhx-mods": "sha256:006db71f94e32fc02b8ff27563ebb338be82c6a432542d0af7b5ab6fef705532",
     "cold-read@dhx-mods": "sha256:6b6f7abff346dcc56d1394a3c599fc1b9f67e9d4e47d0d6c8e92eb22aad5f733",
-    "noise@dhx-mods": "sha256:77b99f05b5baa9b7559d84112594736c85a46ef53ef4bd5bd013ffbe79d0f432"
+    "noise@dhx-mods": "sha256:383c60b0c8fdf4a32cc4ca9598a621ffc10f8b12c64e93d67bf19a468818c021"
   }
 }

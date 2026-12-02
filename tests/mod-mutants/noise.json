@@ -1,5 +1,5 @@
 {
-  "about": "Negative controls for mods/noise: each removes one check that keeps a row drawn as the engine draws it, or one part of the Bash-made-diff fold, and the suite must go red.",
+  "about": "Negative controls for mods/noise: each removes one check that keeps a row drawn as the engine draws it, one part of the Bash-made-diff fold, or one rule of the runs of edits to one file, and the suite must go red.",
   "mod": "noise",
   "mutants": [
     {
@@ -61,6 +61,96 @@
       "file": "hooks/lines.ts",
       "old": "if (output.staged === true || output.userModified === true) return undefined",
       "new": ""
+    },
+    {
+      "name": "a run joins edits to another file",
+      "file": "hooks/runs.ts",
+      "old": "if (open !== undefined && this.pathOf.get(open) === path) {",
+      "new": "if (open !== undefined) {"
+    },
+    {
+      "name": "the model's text does not end a run",
+      "file": "hooks/runs.ts",
+      "old": "        if (typeof b.text === 'string' && b.text.trim() !== '') steps.push({ kind: 'break' })\n",
+      "new": "\n"
+    },
+    {
+      "name": "another tool call does not end a run",
+      "file": "hooks/runs.ts",
+      "old": "steps.push(path && typeof b.id === 'string' ? { kind: 'edit', id: b.id, path } : { kind: 'break' })",
+      "new": "if (path && typeof b.id === 'string') steps.push({ kind: 'edit', id: b.id, path })"
+    },
+    {
+      "name": "a reminder between two edits ends the run",
+      "file": "hooks/runs.ts",
+      "old": "new Set(['prompt', 'command', 'delivery', 'compaction', 'notice'])",
+      "new": "new Set(['prompt', 'command', 'delivery', 'compaction', 'notice', 'attachment'])"
+    },
+    {
+      "name": "a subagent's edits make runs",
+      "file": "hooks/runs.ts",
+      "old": "  if (e.agentId !== undefined) return []\n",
+      "new": ""
+    },
+    {
+      "name": "a failed result row does not split its call out",
+      "file": "hooks/runs.ts",
+      "old": "        steps.push({ kind: 'error', id: b.tool_use_id })",
+      "new": "        void b"
+    },
+    {
+      "name": "a held or failed edit stays in its run",
+      "file": "hooks/runs.ts",
+      "old": "if (stat === 'alone') return this.split(id)",
+      "new": "if (stat === 'alone') return new Set()"
+    },
+    {
+      "name": "a later call of a run still draws",
+      "file": "hooks/register.tsx",
+      "old": "  if (head !== id) return <Box display=\"none\" />\n",
+      "new": ""
+    },
+    {
+      "name": "a run's line shows only its first call's counts",
+      "file": "hooks/register.tsx",
+      "old": "const hdr = many ? runHeader(view, cwd, home) : own",
+      "new": "const hdr = own"
+    },
+    {
+      "name": "a folded edit's result still draws its diff",
+      "file": "hooks/register.tsx",
+      "old": "  if (!isOpen) return <Box display=\"none\" />\n",
+      "new": ""
+    },
+    {
+      "name": "every result of an open run draws a fold line",
+      "file": "hooks/register.tsx",
+      "old": "  if (id !== last) return next(e)\n",
+      "new": ""
+    },
+    {
+      "name": "a run opens one call at a time",
+      "file": "hooks/register.tsx",
+      "old": "  const isOpen = await read($, memberOf(open, { requestId: head }))\n  if (isOpen) return next(e)",
+      "new": "  const isOpen = await read($, memberOf(open, { requestId: id }))\n  if (isOpen) return next(e)"
+    },
+    {
+      "name": "a running call folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)\n  const own",
+      "new": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)\n  const own"
+    },
+    {
+      "name": "/noise off still folds an edit call",
+      "file": "hooks/register.tsx",
+      "old": "p.isInterrupted || !(await calm($))) return next(e)\n  const own",
+      "new": "p.isInterrupted) return next(e)\n  const own"
+    },
+    {
+      "name": "a reload forgets the runs",
+      "file": "hooks/register.tsx",
+      "old": "    runs = Runs.fromMessages(messages, statOf)\n",
+      "new": "    void messages\n"
     }
   ]
 }
