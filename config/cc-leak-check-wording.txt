@@ -4,7 +4,7 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.333
+# baseline-build: 2.1.334
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
@@ -21,7 +21,7 @@ const agent-notification-builder "note"
 const notification-serializer "status"
 const notification-serializer "task-id"
 const notification-serializer "task-notification"
-count field-sites "backgroundTaskId:" 45
+count field-sites "backgroundTaskId:" 46
 count field-sites "resumedAgentId:" 4
 count field-sites "status:\"async_launched\"" 8
 field async-agent-launch-result agentId
