@@ -56,8 +56,11 @@ const BLOCK = 64 * 1024 * 1024;
 // A CALLER is any declaration that consults the helper, not a helper itself, so it is not held to the
 // helper's 500 tokens (js-expr-bound.js MAX_UNIT). 2.1.325's read-permission check calls the inner helper
 // directly (`if(H&&!(…&&<helper>(e,<mode>(e,r),r.isBypassPermissionsModeAvailable,!1)&&<read ask rule>))
-// return H`) and spans 853 tokens. Past MAX_CALLER the caller is still EMPTY, never skipped.
-const MAX_CALLER = 2000;
+// return H`) and spans 853 tokens. 2.1.334's Claude in Chrome tool wrapper (the `checkPermissions` factory
+// that waives the Chrome classifier floor under bypass) spans 2041, one whole declaration that grew from
+// 1986 on 2.1.333, so the bound went 2000 -> 4000 (2026-12-02). Past MAX_CALLER the caller is still
+// EMPTY, never skipped.
+const MAX_CALLER = 4000;
 const CALLER_LIMIT = { max: MAX_CALLER, what: 'the caller\'s', role: 'a bypass helper caller' };
 
 function tokenAt(T, off) {          // index of the token starting exactly at off, or -1

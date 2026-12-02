@@ -97,8 +97,9 @@
 #      an exclusion moving between the helper and its wrapper reads as structure, and a new direct
 #      caller of the helper is a drift of its own. A reference binds through the helper's module or
 #      an unaliased import of its unaliased export; anything ambiguous is EMPTY, never skipped.
-#      A caller is bounded at 2000 tokens, not the helper's 500 (2026-11-15: 2.1.325's read-permission
-#      check calls the inner helper directly and spans 853); past that it is EMPTY.
+#      A caller is bounded at 4000 tokens, not the helper's 500 (2026-11-15: 2.1.325's read-permission
+#      check calls the inner helper directly and spans 853; 2026-12-02: 2.1.334's Claude in Chrome tool
+#      wrapper spans 2041, so 2000 -> 4000); past that it is EMPTY.
 #      CALLEES (2026-11-25, CC 2.1.330; scripts/lib/cb-guards.js bypass): numbered, a call to an outside
 #      function was a number, so the helper calling a different existing function, or a change inside
 #      the function it calls, read clean (2.1.327 -> 2.1.329 changed the body of the allow-rule lookup
