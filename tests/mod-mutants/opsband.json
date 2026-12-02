@@ -1,12 +1,12 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode. The full-window board (2026-12-02, operator option B): the band's 0 toggles, the board's own 0 closes, full placement over the terminal's background, fixed fold keys and top-level-first letters, +/-, copy and its foot line, the new-row marks, the word cut, the bgjob row, the colour roles, the child indent, the shared-repo ref, kept due/mute/stale text and the right-aligned age.",
   "mutants": [
     {
-      "name": "band starts open",
+      "name": "band 0 label never says close",
       "file": "hooks/register.tsx",
-      "old": "const open = (await read($, openAtom)) === true",
-      "new": "const open = (await read($, openAtom)) !== false"
+      "old": "const label = up ? 'close' : 'ops'",
+      "new": "const label = 'ops'"
     },
     {
       "name": "first registry match wins, not the longest",
@@ -51,15 +51,15 @@
       "new": "    await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), codes: codes ?? [] }))"
     },
     {
-      "name": "toggle counted by its drawn label",
+      "name": "band 0 always opens, never closes",
       "file": "hooks/register.tsx",
-      "old": "await bump($, opened ? 'use.show' : 'use.hide')",
-      "new": "await bump($, `use.${toggle}`)"
+      "old": "  if (up) await closeBoard($)\n  else await openPane($)",
+      "new": "  await openPane($)"
     },
     {
       "name": "opening keeps N new",
       "file": "hooks/register.tsx",
-      "old": "          if (opened) await update($, freshAtom, () => 0)\n",
+      "old": "      await update($, freshAtom, () => 0)\n",
       "new": ""
     },
     {
@@ -71,8 +71,8 @@
     {
       "name": "no PR-ready heading row",
       "file": "hooks/register.tsx",
-      "old": "  const prLine: Line[] = prParts.length || heldLabel\n    ? [{ key: 'pr-hdr'",
-      "new": "  const prLine: Line[] = false\n    ? [{ key: 'pr-hdr'"
+      "old": "  const prLine: Line[] = prParts.length\n    ? [{ ...foldLine('pr'",
+      "new": "  const prLine: Line[] = false\n    ? [{ ...foldLine('pr'"
     },
     {
       "name": "the age always shows",
@@ -101,8 +101,8 @@
     {
       "name": "held rows drawn",
       "file": "hooks/register.tsx",
-      "old": "isOpen('pr') ? [...ready, ...acts, ...faults].map((w) => watchRow(w, '  ')) : []",
-      "new": "isOpen('pr') ? [...ready, ...held, ...acts, ...faults].map((w) => watchRow(w, '  ')) : []"
+      "old": "const prRows = [...ready, ...acts, ...faults]",
+      "new": "const prRows = [...ready, ...held, ...acts, ...faults]"
     },
     {
       "name": "due work drawn twice",
@@ -137,8 +137,8 @@
     {
       "name": "a due-work fill counts as a PR fill",
       "file": "hooks/register.tsx",
-      "old": "fill('act', wact, w.line)",
-      "new": "fill('pr', wact, w.line)"
+      "old": "fillAct(`wa-${w.id}`, 'act', 'act', wact, w.line)",
+      "new": "fillAct(`wa-${w.id}`, 'act', 'pr', wact, w.line)"
     },
     {
       "name": "no ⚠ count on the header",
@@ -161,20 +161,20 @@
     {
       "name": "a fault row keeps ✔",
       "file": "hooks/register.tsx",
-      "old": "w.kind === 'action' || cls === 'fault' ? '⚠ '",
-      "new": "w.kind === 'action' ? '⚠ '"
+      "old": "cls === 'fault' ? `⚠ ${faultWord(w)}`",
+      "new": "cls === 'fault' ? `✔ ${faultWord(w)}`"
     },
     {
       "name": "the held count is no button",
       "file": "hooks/register.tsx",
-      "old": "    ...(heldLabel\n      ? [act('go', 'held'",
-      "new": "    ...(false\n      ? [act('go', 'held'"
+      "old": "    ...(heldLabel\n      ? [fillAct('held'",
+      "new": "    ...(false\n      ? [fillAct('held'"
     },
     {
       "name": "a held press counts as a list fill",
       "file": "hooks/register.tsx",
-      "old": "fill('held', '/dhx:watch status',",
-      "new": "fill('list', '/dhx:watch status',"
+      "old": "fillAct('held', heldLabel, 'held',",
+      "new": "fillAct('held', heldLabel, 'list',"
     },
     {
       "name": "label split removed from the hit tests",
@@ -443,8 +443,8 @@
     {
       "name": "an unwatched revise row offers snooze",
       "file": "hooks/register.tsx",
-      "old": "        ...(r.watchId\n          ? [act('snooze', `rvs-${r.url}`",
-      "new": "        ...(true\n          ? [act('snooze', `rvs-${r.url}`"
+      "old": "      ...(r.watchId\n        ? [act('snooze', `rvs-${r.url}`",
+      "new": "      ...(true\n        ? [act('snooze', `rvs-${r.url}`"
     },
     {
       "name": "the revise fold starts open",
@@ -479,8 +479,8 @@
     {
       "name": "an unwatched activity row offers open",
       "file": "hooks/register.tsx",
-      "old": "      r.watchId\n        ? [act('go', `avo-${r.url}`",
-      "new": "      true\n        ? [act('go', `avo-${r.url}`"
+      "old": "    r.watchId ? [fillAct(`avo-${r.url}`",
+      "new": "    true ? [fillAct(`avo-${r.url}`"
     },
     {
       "name": "board rows do not make the band draw",
@@ -549,28 +549,28 @@
       "new": "    refillAt = -Infinity\n"
     },
     {
-      "name": "pane opens without asking for the keys",
+      "name": "board opens without asking for the keys",
       "file": "hooks/register.tsx",
-      "old": "$.ui.open({ id: PANE, title: 'ops', focus: true, closeOnEscape: true })",
-      "new": "$.ui.open({ id: PANE, title: 'ops', closeOnEscape: true })"
+      "old": "$.ui.open({ id: PANE, title: 'ops', focus: true, closeOnEscape: true,",
+      "new": "$.ui.open({ id: PANE, title: 'ops', closeOnEscape: true,"
     },
     {
-      "name": "pane fill leaves the pane up",
+      "name": "board fill leaves the board up",
       "file": "hooks/register.tsx",
-      "old": "              if (!a.stays) await $.ui.close({ id: PANE })\n",
-      "new": "\n"
+      "old": "      if (!a.fold) { await $.ui.close({ id: PANE }); await afterClose($) }\n",
+      "new": ""
     },
     {
-      "name": "pane fold press closes the pane",
+      "name": "board fold press closes the board",
       "file": "hooks/register.tsx",
-      "old": "if (!a.stays) await $.ui.close({ id: PANE })",
-      "new": "await $.ui.close({ id: PANE })"
+      "old": "      if (!a.fold) { await $.ui.close({ id: PANE }); await afterClose($) }",
+      "new": "      { await $.ui.close({ id: PANE }); await afterClose($) }"
     },
     {
-      "name": "pane row letters include k",
+      "name": "board row letters include k",
       "file": "hooks/register.tsx",
-      "old": "const ROW_KEYS = 'abcdefghijlmnopqrtuvwyz'.split('')",
-      "new": "const ROW_KEYS = 'abcdefghijklmnopqrtuvwyz'.split('')"
+      "old": "const ROW_KEYS = 'abdefghijlmnopqrtuvwyz'.split('')",
+      "new": "const ROW_KEYS = 'abdefghijklmnopqrtuvwyz'.split('')"
     },
     {
       "name": "pane picker durations on the wrong letters",
@@ -579,40 +579,208 @@
       "new": "{ '3h': 'd', '24h': 'h', '72h': 't', '7d': 'w' }"
     },
     {
-      "name": "pane s-mode rows lose their row letter",
+      "name": "board s-mode rows lose their row letter",
       "file": "hooks/register.tsx",
-      "old": "{keyed(`p-${a.key}`, a.label, rowLetter(l), async () => {",
-      "new": "{keyed(`p-${a.key}`, a.label, undefined, async () => {"
+      "old": "const k = pick === 'copy' ? letters.get(a.key) : rowLetter(l)",
+      "new": "const k = pick === 'copy' ? letters.get(a.key) : undefined"
     },
     {
-      "name": "pane open keeps the last mode",
+      "name": "board open keeps the last mode",
       "file": "hooks/register.tsx",
-      "old": "  try { await update($, paneModeAtom, () => null) } catch { /* the pane opens in whatever mode was left */ }\n",
-      "new": "\n"
+      "old": "  try { await update($, paneModeAtom, () => null) } catch { /* the board opens in whatever mode was left */ }\n",
+      "new": ""
     },
     {
-      "name": "pane opener is a band button, not a bare 0",
+      "name": "board opener is a band button, not a bare 0",
       "file": "hooks/register.tsx",
-      "old": "<Button key=\"pane\" label=\"pane\" hotkey=\"0\" plain",
-      "new": "<Button key=\"pane\" label=\"pane\""
+      "old": "<Button key=\"pane\" label={label} hotkey=\"0\" plain",
+      "new": "<Button key=\"pane\" label={label}"
     },
     {
-      "name": "pane row letters include s",
+      "name": "board row letters include s",
       "file": "hooks/register.tsx",
-      "old": "const ROW_KEYS = 'abcdefghijlmnopqrtuvwyz'.split('')",
-      "new": "const ROW_KEYS = 'abcdefghijlmnopqrstuvwyz'.split('')"
+      "old": "const ROW_KEYS = 'abdefghijlmnopqrtuvwyz'.split('')",
+      "new": "const ROW_KEYS = 'abdefghijlmnopqrstuvwyz'.split('')"
     },
     {
-      "name": "pane row letters include x",
+      "name": "board row letters include x",
       "file": "hooks/register.tsx",
-      "old": "const ROW_KEYS = 'abcdefghijlmnopqrtuvwyz'.split('')",
-      "new": "const ROW_KEYS = 'abcdefghijlmnopqrtuvwxyz'.split('')"
+      "old": "const ROW_KEYS = 'abdefghijlmnopqrtuvwyz'.split('')",
+      "new": "const ROW_KEYS = 'abdefghijlmnopqrtuvwxyz'.split('')"
     },
     {
       "name": "pane open keeps an idle picker",
       "file": "hooks/register.tsx",
       "old": "  try { await update($, picker, (pk) => (pk?.busy ? pk : null)) } catch { /* the picker's cancel still drops it */ }\n",
       "new": "\n"
+    },
+    {
+      "name": "board row letters include c",
+      "file": "hooks/register.tsx",
+      "old": "const ROW_KEYS = 'abdefghijlmnopqrtuvwyz'.split('')",
+      "new": "const ROW_KEYS = 'abcdefghijlmnopqrtuvwyz'.split('')"
+    },
+    {
+      "name": "board opens in its ordinary seat, not full",
+      "file": "hooks/register.tsx",
+      "old": "closeOnEscape: true, placement: 'full', backgroundColor: 'transparent' })",
+      "new": "closeOnEscape: true, backgroundColor: 'transparent' })"
+    },
+    {
+      "name": "board keeps the surface's grey body",
+      "file": "hooks/register.tsx",
+      "old": "placement: 'full', backgroundColor: 'transparent' })",
+      "new": "placement: 'full' })"
+    },
+    {
+      "name": "board's own 0 is not on 0",
+      "file": "hooks/register.tsx",
+      "old": "const closer = keyed('p-close', 'close', '0',",
+      "new": "const closer = keyed('p-close', 'close', 'q',"
+    },
+    {
+      "name": "a close leaves the band's 0 reading close",
+      "file": "hooks/register.tsx",
+      "old": "    await update($, boardAtom, () => false)\n",
+      "new": ""
+    },
+    {
+      "name": "opening starts no refresh",
+      "file": "hooks/register.tsx",
+      "old": "    if (live && !refreshing) $.clock.after(0, () => { void refresh($) })\n",
+      "new": ""
+    },
+    {
+      "name": "fixed folds take moving letters",
+      "file": "hooks/register.tsx",
+      "old": "          if (fixed) letters.set(a.key, fixed)",
+      "new": "          if (false) letters.set(a.key, fixed!)"
+    },
+    {
+      "name": "rows under a fold are lettered before the lines below it",
+      "file": "hooks/register.tsx",
+      "old": "    for (const child of [false, true]) {\n      for (const l of o.lines) {\n        if (l.child !== child) continue",
+      "new": "    for (const child of [false]) {\n      for (const l of o.lines) {\n        void child"
+    },
+    {
+      "name": "+ closes instead of opening every fold",
+      "file": "hooks/register.tsx",
+      "old": "o.foldKeys.map((k) => [k, true])",
+      "new": "o.foldKeys.map((k) => [k, false])"
+    },
+    {
+      "name": "a refused copy reads as copied",
+      "file": "hooks/register.tsx",
+      "old": "msg = r.isCopied ? `copied: ${text}` : `not copied (${r.reason}): ${text}`",
+      "new": "msg = `copied: ${text}`"
+    },
+    {
+      "name": "a copy closes the board",
+      "file": "hooks/register.tsx",
+      "old": "        if (pick === 'copy') await copy(a)\n",
+      "new": "        if (pick === 'copy') { await copy(a); await closeBoard($) }\n"
+    },
+    {
+      "name": "no row is marked new",
+      "file": "hooks/register.tsx",
+      "old": "const isNew = (k: string) => !!seenSet && !seenSet.has(k)",
+      "new": "const isNew = (k: string) => !!seenSet && !seenSet.has(k) && false"
+    },
+    {
+      "name": "the first open marks every row new",
+      "file": "hooks/register.tsx",
+      "old": "const isNew = (k: string) => !!seenSet && !seenSet.has(k)",
+      "new": "const isNew = (k: string) => !seenSet || !seenSet.has(k)"
+    },
+    {
+      "name": "a closed fold holding a new row is unmarked",
+      "file": "hooks/register.tsx",
+      "old": "isNew: kids.some(isNew) })",
+      "new": "isNew: false })"
+    },
+    {
+      "name": "the foot line outlives the next press",
+      "file": "hooks/register.tsx",
+      "old": "const press = (run: () => unknown) => async () => { await update($, noteAtom, () => null); await run() }",
+      "new": "const press = (run: () => unknown) => async () => { await run() }"
+    },
+    {
+      "name": "a snooze leaves no foot line",
+      "file": "hooks/register.tsx",
+      "old": "  $.ui.toast(msg)\n  await note($, msg)\n  await bump($, 'use.snooze'",
+      "new": "  $.ui.toast(msg)\n  await bump($, 'use.snooze'"
+    },
+    {
+      "name": "the cut lands mid-word",
+      "file": "hooks/parse.ts",
+      "old": "  const kept = s[n - 1] === ' ' ? head : sp > 0 ? head.slice(0, sp) : head",
+      "new": "  const kept = head"
+    },
+    {
+      "name": "a permission wait reads as input",
+      "file": "hooks/register.tsx",
+      "old": "bj.kind === 'input' ? '❯' : '□'",
+      "new": "'❯'"
+    },
+    {
+      "name": "bgjob alerts keep their raw title",
+      "file": "hooks/register.tsx",
+      "old": "const bj = r.producer === 'bgjobs' ? bgjobParts(r.title) : null",
+      "new": "const bj = r.producer === 'bgjobs' ? null : null"
+    },
+    {
+      "name": "a row-level problem's badge is uncoloured",
+      "file": "hooks/register.tsx",
+      "old": "color={c.tone === 'warn' ? 'warning' : undefined}",
+      "new": "color={undefined}"
+    },
+    {
+      "name": "a low alert is not dim",
+      "file": "hooks/register.tsx",
+      "old": "tone: r.severity === 'high' ? 'warn' : r.severity === 'low' ? 'dim' : null,",
+      "new": "tone: r.severity === 'high' ? 'warn' : null,"
+    },
+    {
+      "name": "child rows not indented under their fold",
+      "file": "hooks/register.tsx",
+      "old": "{l.isNew ? '• ' : '  '}{l.child ? '  ' : ''}",
+      "new": "{l.isNew ? '• ' : '  '}"
+    },
+    {
+      "name": "a fold's shared repo stays on every ref",
+      "file": "hooks/register.tsx",
+      "old": "text: shared ? `#${r.split('#')[1]}` : r",
+      "new": "text: r"
+    },
+    {
+      "name": "a long due time rides the cut subject",
+      "file": "hooks/register.tsx",
+      "old": "      subject: d.title, ...(short ? {} : { keep: ` · ${dt}` }),",
+      "new": "      subject: short ? d.title : `${d.title} · ${dt}`,"
+    },
+    {
+      "name": "a hub row's mute and stale marker ride the cut subject",
+      "file": "hooks/register.tsx",
+      "old": "      tag: bj ? bj.code : r.producer, ref: null, subject: title, ...(keep ? { keep } : {}), age: span,",
+      "new": "      tag: bj ? bj.code : r.producer, ref: null, subject: title + keep, age: span,"
+    },
+    {
+      "name": "a fold label is not bold",
+      "file": "hooks/register.tsx",
+      "old": "{first.fold ? <Text bold>{first.label}</Text> : first.label}",
+      "new": "{first.label}"
+    },
+    {
+      "name": "the header's errors and stale age are not in the error colour",
+      "file": "hooks/register.tsx",
+      "old": "{errText ? <Text color=\"error\">{errText}</Text> : null}",
+      "new": "{errText ? <Text>{errText}</Text> : null}"
+    },
+    {
+      "name": "a board's age column is not right-aligned",
+      "file": "hooks/register.tsx",
+      "old": "{AW && c.age ? <Text dimColor>{' '.repeat(AW - c.age.length)}{c.age}</Text> : null}",
+      "new": "{AW && c.age ? <Text dimColor>{c.age}</Text> : null}"
     }
   ]
 }
