@@ -3,18 +3,6 @@
   "mod": "noise",
   "mutants": [
     {
-      "name": "the full view folds a Bash command's diffs",
-      "file": "hooks/register.tsx",
-      "old": "  if (p.isExpanded || p.isErrored) return next(e)\n  const edits",
-      "new": "  if (p.isErrored) return next(e)\n  const edits"
-    },
-    {
-      "name": "a failed Bash result folds",
-      "file": "hooks/register.tsx",
-      "old": "  if (p.isExpanded || p.isErrored) return next(e)\n  const edits",
-      "new": "  if (p.isExpanded) return next(e)\n  const edits"
-    },
-    {
       "name": "the diffs still reach the engine when folded",
       "file": "hooks/register.tsx",
       "old": "output: withoutBashEdits(p.output)",
@@ -23,7 +11,7 @@
     {
       "name": "/noise off still folds a Bash command's diffs",
       "file": "hooks/register.tsx",
-      "old": "if (!edits || !(await calm($))) return next(e)",
+      "old": "if (!edits || !(await isOn($, 'edits'))) return next(e)",
       "new": "if (!edits) return next(e)"
     },
     {
@@ -53,8 +41,8 @@
     {
       "name": "a failed bookkeeping row hides",
       "file": "hooks/register.tsx",
-      "old": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)",
-      "new": "if (p.isExpanded || p.isInterrupted || !(await calm($))) return next(e)"
+      "old": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await isOn($, key))) return next(e)",
+      "new": "if (p.isExpanded || p.isInterrupted || !(await isOn($, key))) return next(e)"
     },
     {
       "name": "a held or person-modified edit folds",
@@ -137,13 +125,13 @@
     {
       "name": "a running call folds",
       "file": "hooks/register.tsx",
-      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)\n  const own",
-      "new": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await calm($))) return next(e)\n  const own"
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || !(await isOn($, 'edits'))) return next(e)\n  const own",
+      "new": "if (p.isExpanded || p.isErrored || p.isInterrupted || !(await isOn($, 'edits'))) return next(e)\n  const own"
     },
     {
       "name": "/noise off still folds an edit call",
       "file": "hooks/register.tsx",
-      "old": "p.isInterrupted || !(await calm($))) return next(e)\n  const own",
+      "old": "p.isInterrupted || !(await isOn($, 'edits'))) return next(e)\n  const own",
       "new": "p.isInterrupted) return next(e)\n  const own"
     },
     {
@@ -151,6 +139,108 @@
       "file": "hooks/register.tsx",
       "old": "    runs = Runs.fromMessages(messages, statOf)\n",
       "new": "    void messages\n"
+    },
+    {
+      "name": "a running Bash call folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "a failed Bash call folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || p.isRunning || p.isInterrupted || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "an interrupted Bash call folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || p.isRunning || p.isErrored || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "a fully shown Bash call folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)",
+      "new": "if (p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "a Bash call cut part way folds",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || p.isRunning || p.isErrored || p.isInterrupted) return next(e)"
+    },
+    {
+      "name": "a failed Bash result hides",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isErrored || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "a fully shown Bash result hides",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isErrored || isCut(p.output)) return next(e)",
+      "new": "if (p.isErrored || isCut(p.output)) return next(e)"
+    },
+    {
+      "name": "a Bash result cut part way hides",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isErrored || isCut(p.output)) return next(e)",
+      "new": "if (p.isExpanded || p.isErrored) return next(e)"
+    },
+    {
+      "name": "the model's own text folds as a note",
+      "file": "hooks/register.tsx",
+      "old": "{ component: 'AssistantMessage', props: { isSummary: true } }",
+      "new": "{ component: 'AssistantMessage' }"
+    },
+    {
+      "name": "an answered question is formatted in the full view",
+      "file": "hooks/register.tsx",
+      "old": "if (e.props.isExpanded || e.props.isErrored) return next(e)",
+      "new": "if (e.props.isErrored) return next(e)"
+    },
+    {
+      "name": "a refused question is formatted",
+      "file": "hooks/register.tsx",
+      "old": "if (e.props.isExpanded || e.props.isErrored) return next(e)",
+      "new": "if (e.props.isExpanded) return next(e)"
+    },
+    {
+      "name": "an unanswered question is formatted",
+      "file": "hooks/answers.ts",
+      "old": "return all.some((a) => a.typed !== '' || a.options.some((o) => o.isPicked)) ? all : undefined",
+      "new": "return all"
+    },
+    {
+      "name": "a shorter label takes a longer one's pick",
+      "file": "hooks/answers.ts",
+      "old": "b.length - a.length",
+      "new": "a.length - b.length"
+    },
+    {
+      "name": "a switch is not kept",
+      "file": "hooks/register.tsx",
+      "old": "  await $.store.set('off', next)\n",
+      "new": ""
+    },
+    {
+      "name": "a new session forgets the switches",
+      "file": "hooks/register.tsx",
+      "old": "if (off) await update($, offs, () => off)",
+      "new": ""
+    },
+    {
+      "name": "the switches do nothing",
+      "file": "hooks/register.tsx",
+      "old": "return (await calm($)) && !(await read($, offs)).includes(key)",
+      "new": "return calm($)"
+    },
+    {
+      "name": "the calm switch leaves rows folded",
+      "file": "hooks/register.tsx",
+      "old": "return (await calm($)) && !(await read($, offs)).includes(key)",
+      "new": "return !(await read($, offs)).includes(key)"
     }
   ]
 }
