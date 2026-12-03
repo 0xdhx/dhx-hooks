@@ -487,27 +487,19 @@ cat > "$WORK/sock-trap.py" <<'SOCKTRAP'
 # <log> then <label> <socket path> pairs. Binds are relative (chdir first): a long --out path
 # would overflow sun_path's 108 bytes. A created dir is 0700 (tmux refuses any other socket dir).
 # It exits when its parent does, so an interrupted audit leaves no listener behind.
-# One descriptor per trapped socket, and a host can hold over a thousand tmux socket names (a
-# probe killed before its cleanup leaves its socket file; 1,173 on 2026-12-02). So the soft
-# open-file limit is raised to what the binds need (the worker's service runs at 1024), and the
-# loop waits with selectors (epoll), which has no select()'s 1024-descriptor ceiling.
-import os, resource, selectors, socket, sys
+import os, select, socket, sys
 log, pairs = sys.argv[1], sys.argv[2:]
 parent = os.getppid()
-need = len(pairs) // 2 + 64
-soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-if soft != resource.RLIM_INFINITY and soft < need:
-    resource.setrlimit(resource.RLIMIT_NOFILE, (need if hard == resource.RLIM_INFINITY else min(need, hard), hard))
-sel = selectors.DefaultSelector()
+socks = {}
 for label, path in zip(pairs[0::2], pairs[1::2]):
     d = os.path.dirname(path); os.makedirs(d, mode=0o700, exist_ok=True); os.chdir(d)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(os.path.basename(path)); s.listen(64)
-    sel.register(s, selectors.EVENT_READ, label)
+    socks[s] = label
 with open(log, "a", buffering=1) as f:
     open(log + ".ready", "w").close()
     while os.getppid() == parent:
-        for key, _ in sel.select(1):
-            c, _ = key.fileobj.accept(); f.write("DIAL %s\n" % key.data); c.close()
+        for s in select.select(list(socks), [], [], 1)[0]:
+            c, _ = s.accept(); f.write("DIAL %s\n" % socks[s]); c.close()
 SOCKTRAP
 
 # trap_start <w> <pass> — starts the trap under <w>/trap (TRAP_PID) and builds TRAP_MOUNT, the
@@ -530,8 +522,14 @@ trap_start() {
     [ -d "$d" ] || continue
     if [ "$2" != R ]; then case "$d/" in /tmp/*) continue ;; esac; fi
     k=$((k + 1))
-    # every server socket in the dir gets a trap of its name, and `default` always does
-    mapfile -t names < <({ echo default; find "$d" -maxdepth 1 -type s -printf '%f\n' 2>/dev/null; } | sort -u)
+    # every server socket in the dir gets a trap of its name, and `default` always does. A socket
+    # file nothing listens on reaches nothing and needs none: killed runs leave them by the thousand
+    # (1,173 on 2026-12-02, 7 live), and a bind each put the trap past its start window. Told by
+    # /proc/net/unix, never by a connect, which an outer audit's trap would log as a dial. It is per
+    # network namespace: one with no listener at all (a nested audit) says nothing, so every name stays.
+    mapfile -t names < <({ echo default; find "$d" -maxdepth 1 -type s -printf '%f\n' 2>/dev/null; } | sort -u \
+      | awk 'NR == FNR { if ($4 == "00010000" && $8 != "") { sub(/.*\//, "", $8); up[$8] = 1; any = 1 } next }
+             !any || $0 == "default" || ($0 in up)' /proc/net/unix -)
     for n in "${names[@]}"; do a+=(tmux "$t/tmux$k/$n"); done
     TRAP_MOUNT+=(--ro-bind "$t/tmux$k" "$d")
   done <<<"$TMUX_DIRS"
