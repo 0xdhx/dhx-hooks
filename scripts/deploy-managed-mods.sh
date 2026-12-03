@@ -32,7 +32,6 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPT="${DHX_MODS_OPT:-/opt/dhx-mods}"
 ETC="${DHX_MODS_ETC:-/etc/claude-code/managed-settings.d}"
-LAUNCHER="${DHX_MODS_LAUNCHER:-/usr/local/bin/dhx-mods-install}"   # scripts/dhx-mods-install, root-owned
 LOCK="$REPO/config/managed-mods.lock"
 SCAN="$REPO/scripts/lib/mods-scan.js"
 MKT=dhx-mods
@@ -58,7 +57,7 @@ opt_older() {  # <lock document of /opt> → the `opt: OLDER` report and status 
   # a hand edit), 5 main or /opt's lock is unreadable. This half reaches pins to commits older
   # than the installer's ordering check, because it runs from the working tree (2026-10-21: an
   # older pin's installer rolled /opt back).
-  local want h hs m
+  local want h hs
   want=$(jq -S . <<<"$1") || return 5
   # Read before the loop: a failed log inside `for … in $( )` is an empty list, which reads as 4.
   hs=$(git -C "$REPO" log --format=%H main -- config/managed-mods.lock 2>/dev/null) || return 5
@@ -67,9 +66,7 @@ opt_older() {  # <lock document of /opt> → the `opt: OLDER` report and status 
     [[ "$want" == "$(git -C "$REPO" show "$h:config/managed-mods.lock" 2>/dev/null | jq -S . 2>/dev/null)" ]] || continue
     echo "opt: OLDER — $OPT matches ${h:0:12} ($(git -C "$REPO" log -1 --format=%s "$h")); newer mods commits on main:"
     git -C "$REPO" log --format='%h %s' "$h"..main -- mods config/managed-settings.d config/managed-mods.lock | sed 's/^/  /'
-    m=$(git -C "$REPO" rev-parse --short=12 main)
-    if [[ -x "$LAUNCHER" ]]; then echo "  install main: $LAUNCHER $m"
-    else echo "  install main: bash <(git -C $REPO show $m:scripts/install-managed-mods.sh) $m"; fi
+    echo "  install main: S=$(git -C "$REPO" rev-parse --short=12 main); bash <(git -C $REPO show \$S:scripts/install-managed-mods.sh) \$S"
     # One line, not the digest diff: the commit list above is the detail, and the diff ran 18 rows
     # at 72 columns with every plugin changed, pushing the fix command off screen. /opt equals
     # $h's lock, so `git diff $h` (that commit against the working tree) compares exactly what
@@ -124,16 +121,6 @@ case "${1:-}" in
       echo "# Or steps 2-3 as one script, from the same commit (review: git -C $REPO show $short:scripts/install-managed-mods.sh):"
       echo "bash <(git -C $REPO show $short:scripts/install-managed-mods.sh) $short"
     fi
-    # The phone paste (global AGENTS.md: under 70 characters): the root-owned launcher, by its
-    # absolute path, running the same commit's install script.
-    if [[ -x "$LAUNCHER" ]]; then
-      echo
-      echo "# Or the same, short (the launcher runs $short's install script; review that as above):"
-      echo "$LAUNCHER $short"
-    elif git -C "$REPO" cat-file -e "$sha:scripts/dhx-mods-install" 2>/dev/null; then
-      echo
-      echo "# This install puts the launcher at $LAUNCHER; later deploys paste: $LAUNCHER <sha>"
-    fi
     ;;
 
   check)
@@ -182,12 +169,6 @@ case "${1:-}" in
       [[ -f "$f" ]] || continue
       [[ -f "$REPO/config/managed-settings.d/$(basename "$f")" ]] || { echo "etc: $(basename "$f") installed but not in config/managed-settings.d/"; rc=1; }
     done
-    # The launcher the short paste runs. Missing is not drift: the next install puts it there.
-    if [[ ! -e "$LAUNCHER" ]]; then echo "launcher: $LAUNCHER not installed (the next install puts it there)"
-    elif ! cmp -s "$LAUNCHER" "$REPO/scripts/dhx-mods-install"; then echo "launcher: $LAUNCHER DIFFERS from scripts/dhx-mods-install"; rc=1
-    elif [[ "$(stat -c '%u' "$LAUNCHER")" != "${DHX_MODS_LAUNCHER_UID:-0}" ]] || [[ -n "$(find "$LAUNCHER" -perm /022 2>/dev/null)" ]]; then
-      echo "launcher: $LAUNCHER NOT ROOT-ONLY-WRITABLE ($(stat -c '%U %a' "$LAUNCHER"))"; rc=1
-    else echo "launcher: $LAUNCHER matches, root-owned"; fi
     exit $rc
     ;;
 

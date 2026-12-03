@@ -24,13 +24,6 @@
 #   [9] check with /opt from main: "matches the lock", neither OLDER nor DRIFT
 #  [10] a second fixture (m1; m2 added; m2 removed with the marketplace owner renamed): `differs:`
 #       names an added plugin, a removed plugin, and a marketplace-only change
-#  [11] the launcher (scripts/dhx-mods-install), committed on main: print says this install puts it
-#       in place and prints its long form on one line; step 3 installs the commit's bytes 0755 under
-#       sudo, and leaves an identical copy alone with zero sudo calls; print then ends with the short
-#       paste; check reads it as matching, not root-owned, DIFFERS or not installed (only the last
-#       is not drift: the fixture's /opt is not root-owned, so check exits 1 here whatever the
-#       launcher says, and the cell reads the lines); a refusal names the short paste as its
-#       corrective command
 #   [N] NEGATIVE CONTROL: the pre-change installer (f576132f, vendored byte-exact under
 #       tests/probes/fixtures/install-managed-mods/, sha256-pinned) run as cell [1] installs A over
 #       B — the fixture reproduces the 2026-10-21 rollback, so cell [1]'s refusal is the change's.
@@ -80,8 +73,7 @@ printf 'scripts/\n' > "$R/.gitignore"
 
 export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@invalid
 export DHX_HOOKS_REPO="$R" DHX_MODS_OPT="$T/opt/dhx-mods" DHX_MODS_ETC="$T/etc/managed-settings.d" \
-       DHX_MOD_POLICY_ROOT="$T/etc" CLAUDE_CONFIG_DIR="$T/cfg" SUDO_LOG="$T/sudo.log" \
-       DHX_MODS_LAUNCHER="$T/launcher/dhx-mods-install"
+       DHX_MOD_POLICY_ROOT="$T/etc" CLAUDE_CONFIG_DIR="$T/cfg" SUDO_LOG="$T/sudo.log"
 OPT=$DHX_MODS_OPT ETC=$DHX_MODS_ETC
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$SUDO_LOG"\nexec "$@"\n' > "$T/bin/sudo" && chmod 755 "$T/bin/sudo" \
   || { echo "FAIL fixture setup: sudo shim"; exit 1; }
@@ -92,7 +84,7 @@ echo '{"pluginConfigs":{"cc-plugin-sec-default@builtin":{"options":{"allowManage
 # Every seam under $T and the shim first on PATH — checked before any install, and before each.
 seams_ok() {
   local v
-  for v in "$DHX_HOOKS_REPO" "$DHX_MODS_OPT" "$DHX_MODS_ETC" "$DHX_MOD_POLICY_ROOT" "$CLAUDE_CONFIG_DIR" "$DHX_MODS_LAUNCHER"; do
+  for v in "$DHX_HOOKS_REPO" "$DHX_MODS_OPT" "$DHX_MODS_ETC" "$DHX_MOD_POLICY_ROOT" "$CLAUDE_CONFIG_DIR"; do
     case "$v" in "$T"/*) ;; *) return 1 ;; esac
   done
   [ "$(command -v sudo)" = "$T/bin/sudo" ]
@@ -142,7 +134,7 @@ ck "$before" "$(snap)" "[1] /opt and /etc byte-identical"
 has "$out" "REFUSED" "[1] says REFUSED"
 has "$out" "$BH mods: fixture B" "[1] names the missing mods commit B"
 hasnt "$out" "fixture D" "[1] does not list the docs-only commit D"
-has "$out" "install main instead: bash <(git -C $R show ${D:0:12}:scripts/install-managed-mods.sh) ${D:0:12}" "[1] prints the corrective command for main, one line"
+has "$out" "S=${D:0:12}; bash <(git -C $R show \$S:scripts/install-managed-mods.sh) \$S" "[1] prints the corrective command for main"
 hasnt "$out" "step 1:" "[1] reaches no step"
 
 echo "--- [2] install at A --rollback"
@@ -199,7 +191,7 @@ ck 1 "$rc" "[7] exit 1"
 has "$out" "opt: OLDER — $OPT matches ${A:0:12} (mods: fixture A); newer mods commits on main:" "[7] OLDER names A"
 has "$out" "  $BH mods: fixture B" "[7] lists B"
 hasnt "$out" "fixture D" "[7] does not list D"
-has "$out" "install main: bash <(git -C $R show ${D:0:12}:scripts/install-managed-mods.sh) ${D:0:12}" "[7] corrective command for main, one line"
+has "$out" "install main: S=${D:0:12};" "[7] corrective command for main"
 has "$out" "  differs: m1@dhx-mods" "[7] one line names the differing plugin"
 hasnt "$out" "sha256:" "[7] no digest lines under OLDER"
 has "$out" "  full digest diff: git -C $R diff ${A:0:12} -- config/managed-mods.lock" "[7] names the git diff that is the full digest diff"
@@ -279,39 +271,6 @@ rm -rf "$R2/mods/m2"; mkt2 renamed "$P1"; PR=$(cut2 "mods: m2 removed, owner ren
 check2 "$PQ"; has "$out" "  differs: m2@dhx-mods, marketplace.json" "[10] a plugin removed on main is named, with marketplace.json"
 check2 "$PA"; has "$out" "  differs: marketplace.json" "[10] a marketplace-only change names marketplace.json alone"
 has "$out" "opt: OLDER — $OPT matches ${PA:0:12}" "[10] and still reads OLDER"
-
-echo "--- [11] the launcher: installed from the commit, idempotent, reported by check, offered by print"
-L=$DHX_MODS_LAUNCHER; mkdir -p "$(dirname "$L")"
-cp -p "$REAL/scripts/dhx-mods-install" "$R/scripts/dhx-mods-install" \
-  && g add -f scripts/dhx-mods-install && g commit -qm "scripts: the launcher" && LE=$(g rev-parse HEAD) \
-  || { bad "[11] fixture commit with the launcher"; finish; }
-seed D
-out=$(bash "$R/scripts/deploy-managed-mods.sh" print "$LE" 2>&1)
-has "$out" "# This install puts the launcher at $L; later deploys paste: $L <sha>" "[11] print, no launcher yet: says this install puts it there"
-if grep -qxE 'S=[0-9a-f]+' <<<"$out"; then bad "[11] print's long form is one line, no S= line of its own"; else ok "[11] print's long form is one line, no S= line of its own"; fi
-install "$NEW" "$LE"
-has "$out" "step 3: installing $L" "[11] step 3 installs the launcher"
-if cmp -s "$L" "$REAL/scripts/dhx-mods-install"; then ok "[11] the installed launcher is the commit's bytes"; else bad "[11] the installed launcher is the commit's bytes"; fi
-ck 755 "$(stat -c %a "$L")" "[11] mode 755"
-if grep -q "^mv -f .*/\.dhx-mods-install\..* $L\$" "$SUDO_LOG"; then ok "[11] moved into place under sudo"; else bad "[11] moved into place under sudo" "$(cat "$SUDO_LOG")"; fi
-install "$NEW" "$LE"
-has "$out" "step 3: $L already installed, unchanged" "[11] a second install leaves it alone"
-ck 0 "$(sudo_calls)" "[11] with zero sudo calls"
-out=$(bash "$R/scripts/deploy-managed-mods.sh" print "$LE" 2>&1)
-ck "$L ${LE:0:12}" "$(tail -1 <<<"$out")" "[11] print ends with the short paste"
-out=$(DHX_MODS_LAUNCHER_UID=$(id -u) bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
-has "$out" "launcher: $L matches, root-owned" "[11] check: matches (owner seam set to this uid)"
-out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1)
-has "$out" "launcher: $L NOT ROOT-ONLY-WRITABLE" "[11] check: a launcher not owned by root is drift"
-echo '# tampered' >> "$L"
-out=$(DHX_MODS_LAUNCHER_UID=$(id -u) bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
-has "$out" "launcher: $L DIFFERS from scripts/dhx-mods-install" "[11] check: a changed launcher DIFFERS"
-seed B
-install "$NEW" "$A"
-has "$out" "install main instead: $L ${LE:0:12}" "[11] a refusal's corrective command is the short paste once the launcher exists"
-rm -f "$L"
-out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1)
-has "$out" "launcher: $L not installed (the next install puts it there)" "[11] check: missing is reported"
 
 echo "--- [N] negative control: the pre-change installer"
 if [ "$(sha256sum < "$OLD_INSTALLER" 2>/dev/null | cut -d' ' -f1)" != "$OLD_SHA256" ]; then
