@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode. The full-window board (2026-12-02, operator option B): the band's 0 toggles, the board's own 0 closes, full placement over the terminal's background, fixed fold keys and top-level-first letters, +/-, copy and its foot line, the new-row marks, the word cut, the bgjob row, the colour roles, the child indent, the shared-repo ref, kept due/mute/stale text and the right-aligned age.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode. The full-window board (2026-12-02, operator option B): the band's 0 toggles, the board's own 0 closes, full placement over the terminal's background, fixed fold keys and top-level-first letters, +/-, copy and its foot line, the new-row marks, the word cut, the bgjob row, the colour roles, the child indent, the shared-repo ref, kept due/mute/stale text and the right-aligned age. The second board layout (operator, typed, 2026-12-02 after the first device look): letters restarting inside each fold behind its live fold, the key carrying the badge with no action word, the deeper indent, the age before the subject and graded by waiting time, the short due age and trimmed due wording, the title-first cut with its clash rule, (stale) left to the fold line, the phone key line, the centred board and unmarked summary lines.",
   "mutants": [
     {
       "name": "band 0 label never says close",
@@ -581,8 +581,8 @@
     {
       "name": "board s-mode rows lose their row letter",
       "file": "hooks/register.tsx",
-      "old": "const k = pick === 'copy' ? letters.get(a.key) : rowLetter(l)",
-      "new": "const k = pick === 'copy' ? letters.get(a.key) : undefined"
+      "old": "const k = g ? letters.get(g.key) : undefined",
+      "new": "const k = undefined as string | undefined"
     },
     {
       "name": "board open keeps the last mode",
@@ -653,14 +653,14 @@
     {
       "name": "fixed folds take moving letters",
       "file": "hooks/register.tsx",
-      "old": "          if (fixed) letters.set(a.key, fixed)",
-      "new": "          if (false) letters.set(a.key, fixed!)"
+      "old": "const k = fixed ?? (n < ROW_KEYS.length ? ROW_KEYS[n++] : undefined)",
+      "new": "const k = (n < ROW_KEYS.length ? ROW_KEYS[n++] : undefined)"
     },
     {
-      "name": "rows under a fold are lettered before the lines below it",
+      "name": "letters run on across folds instead of restarting in each",
       "file": "hooks/register.tsx",
-      "old": "    for (const child of [false, true]) {\n      for (const l of o.lines) {\n        if (l.child !== child) continue",
-      "new": "    for (const child of [false]) {\n      for (const l of o.lines) {\n        void child"
+      "old": "        if (f) { parent = f.fold!; m = 0 }",
+      "new": "        if (f) { parent = f.fold! }"
     },
     {
       "name": "+ closes instead of opening every fold",
@@ -713,8 +713,8 @@
     {
       "name": "the cut lands mid-word",
       "file": "hooks/parse.ts",
-      "old": "  const kept = s[n - 1] === ' ' ? head : sp > 0 ? head.slice(0, sp) : head",
-      "new": "  const kept = head"
+      "old": "const kept = s[n - 1] === ' ' ? head : sp > 0 && sp >= (n - 1) / 2 ? head.slice(0, sp) : head",
+      "new": "const kept = head"
     },
     {
       "name": "a permission wait reads as input",
@@ -731,8 +731,8 @@
     {
       "name": "a row-level problem's badge is uncoloured",
       "file": "hooks/register.tsx",
-      "old": "color={c.tone === 'warn' ? 'warning' : undefined}",
-      "new": "color={undefined}"
+      "old": "const badge = <Text key=\"b\" color={c.tone === 'warn' ? 'warning' : undefined}",
+      "new": "const badge = <Text key=\"b\" color={undefined}"
     },
     {
       "name": "a low alert is not dim",
@@ -743,8 +743,8 @@
     {
       "name": "child rows not indented under their fold",
       "file": "hooks/register.tsx",
-      "old": "{l.isNew ? '• ' : '  '}{l.child ? '  ' : ''}",
-      "new": "{l.isNew ? '• ' : '  '}"
+      "old": "<Text key={`p-nw-${l.key}`} dimColor>{l.isNew ? '• ' : '  '}{l.child ? ' '.repeat(IND) : ''}</Text>",
+      "new": "<Text key={`p-nw-${l.key}`} dimColor>{l.isNew ? '• ' : '  '}</Text>"
     },
     {
       "name": "a fold's shared repo stays on every ref",
@@ -755,8 +755,8 @@
     {
       "name": "a long due time rides the cut subject",
       "file": "hooks/register.tsx",
-      "old": "      subject: d.title, ...(short ? {} : { keep: ` · ${dt}` }),",
-      "new": "      subject: short ? d.title : `${d.title} · ${dt}`,"
+      "old": "      subject: d.title, ...(short ? {} : { keep: ` · ${dueWords(dt)}` }), age:",
+      "new": "      subject: short ? d.title : `${d.title} · ${dueWords(dt)}`, age:"
     },
     {
       "name": "a hub row's mute and stale marker ride the cut subject",
@@ -767,7 +767,7 @@
     {
       "name": "a fold label is not bold",
       "file": "hooks/register.tsx",
-      "old": "{first.fold ? <Text bold>{first.label}</Text> : first.label}",
+      "old": "{first.fold ? <Text bold underline={first.fold === o.armed}>{first.label}</Text> : first.label}",
       "new": "{first.label}"
     },
     {
@@ -777,10 +777,112 @@
       "new": "{errText ? <Text>{errText}</Text> : null}"
     },
     {
-      "name": "a board's age column is not right-aligned",
+      "name": "the age column is not drawn",
       "file": "hooks/register.tsx",
-      "old": "{AW && c.age ? <Text dimColor>{' '.repeat(AW - c.age.length)}{c.age}</Text> : null}",
-      "new": "{AW && c.age ? <Text dimColor>{c.age}</Text> : null}"
+      "old": "{AW ? <Text {...ageTone(c.waitMs)}>{pad(c.age, AW + 1)}</Text> : null}",
+      "new": "{null}"
+    },
+    {
+      "name": "every open fold's rows answer to their letters",
+      "file": "hooks/register.tsx",
+      "old": "        if (parent === o.armed) live.add(a.key)",
+      "new": "        live.add(a.key)"
+    },
+    {
+      "name": "a fold's key closes an open fold that is not live",
+      "file": "hooks/register.tsx",
+      "old": "      if (open && armed === k) {",
+      "new": "      if (open) {"
+    },
+    {
+      "name": "a fold's key opens it without making it live",
+      "file": "hooks/register.tsx",
+      "old": "        await update($, armAtom, () => k)\n",
+      "new": ""
+    },
+    {
+      "name": "- leaves a fold live",
+      "file": "hooks/register.tsx",
+      "old": "                  await update($, armAtom, () => '')\n",
+      "new": ""
+    },
+    {
+      "name": "the live fold is not marked",
+      "file": "hooks/register.tsx",
+      "old": "underline={first.fold === o.armed}",
+      "new": "underline={false}"
+    },
+    {
+      "name": "ages are not graded",
+      "file": "hooks/register.tsx",
+      "old": "  if (ms === null || ms < DAY) return { dimColor: true }",
+      "new": "  return { dimColor: true }"
+    },
+    {
+      "name": "the key line keeps its lead-in on a phone",
+      "file": "hooks/register.tsx",
+      "old": "{cols >= 100 ? <Text dimColor>a letter runs its row · </Text> : null}",
+      "new": "{<Text dimColor>a letter runs its row · </Text>}"
+    },
+    {
+      "name": "the board is not centred",
+      "file": "hooks/register.tsx",
+      "old": "const centred = e.props.placement !== 'inline' && e.props.placement !== 'widget'",
+      "new": "const centred = false"
+    },
+    {
+      "name": "a summary line is marked new",
+      "file": "hooks/register.tsx",
+      "old": "isNew: data && isNew(key) })",
+      "new": "isNew: isNew(key) })"
+    },
+    {
+      "name": "a muted row repeats its fold's (stale)",
+      "file": "hooks/register.tsx",
+      "old": "${hubStale && !m ? ' (stale)' : ''}",
+      "new": "${hubStale ? ' (stale)' : ''}"
+    },
+    {
+      "name": "a revise row repeats its fold's (stale)",
+      "file": "hooks/register.tsx",
+      "old": "ref: refOf(r.url, reviseShared), subject: r.title, age: '', waitMs: null, tone: 'warn' }, [",
+      "new": "ref: refOf(r.url, reviseShared), subject: r.title, ...(bStale ? { keep: ' (stale)' } : {}), age: '', waitMs: null, tone: 'warn' }, ["
+    },
+    {
+      "name": "a ready row from a failed read still says ready",
+      "file": "hooks/register.tsx",
+      "old": ": pr ? '✔ ready' : '✔ stale'",
+      "new": ": '✔ ready'"
+    },
+    {
+      "name": "the due wording keeps its fired tail",
+      "file": "hooks/register.tsx",
+      "old": "const dueWords = (dt: string) => dt.replace(/\\s*\\(fired [^)]*\\)\\s*$/, '').replace(/^due: due now /, 'due now ')",
+      "new": "const dueWords = (dt: string) => dt"
+    },
+    {
+      "name": "rows whose cut titles draw alike lose their kept text",
+      "file": "hooks/register.tsx",
+      "old": "const keepMax = clash(l) ? room - 1 :",
+      "new": "const keepMax = false ? room - 1 :"
+    },
+    {
+      "name": "kept text comes before the title",
+      "file": "hooks/register.tsx",
+      "old": ": Math.max(Math.min(c.keep?.length ?? 0, 9), room - c.subject.length)",
+      "new": ": room - 1"
+    },
+    {
+      "name": "the due age keeps its long form",
+      "file": "hooks/register.tsx",
+      "old": "age: short ? shortDue(dt) : ''",
+      "new": "age: short ? dt : ''"
+    },
+    {
+      "name": "copy mode keys the held count by the PR fold",
+      "file": "hooks/register.tsx",
+      "old": "`copy ${a.label}` : a.label, k, run)",
+      "new": "`copy ${a.label}` : a.label, letters.get(goOf(l)?.key ?? ''), run)"
     }
   ]
 }
