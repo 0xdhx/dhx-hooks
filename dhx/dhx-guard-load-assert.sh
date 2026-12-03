@@ -29,7 +29,9 @@
 #   session-start/  the manifest's SessionStart beat writer, session-start-schedule.sh, as its
 #                   FIRST action (the "beat"; written by the session-start.sh dispatcher until
 #                   the 2026-10-06 split)
-#   prompt/         dhx-session-registry-prompt.sh, on every UserPromptSubmit
+#   prompt/         dhx-session-registry-prompt.sh, on every UserPromptSubmit. This hook is that
+#                   record's only reader since 2026-12-03, when the /dhx:schedule prompt leg it was
+#                   written to pair with retired; the writer keeps it for this check.
 # A record from either is proof the manifest channel loaded AND CC routed an event into it.
 # Disk state is not proof of that and never was -- correct symlinks, a correct manifest and a
 # green scripts/verify-hooks.sh are all compatible with a registry CC quietly declined
@@ -79,9 +81,9 @@
 # The plugin's prompt writer runs concurrently on the same prompt. Before warning, poll up to
 # 2 s (DHX_GUARD_LOAD_ASSERT_WAIT_MS) for a prompt record from this invocation. So a warning
 # needs two independent misses, never one silent write failure; and a session idle past the
-# schedule GC's 7-day retention (which deletes session-start/ and prompt/ records but never
-# this hook's own tree) is rescued by its current prompt's record instead of by a copied
-# retention constant. Costs a stall ONLY on the about-to-warn path; healthy sessions never
+# schedule GC's retention — 7 days plus a 1-day margin (cross-repo lib BEAT_RETENTION_MS +
+# BEAT_GC_MARGIN_MS), which deletes session-start/ and prompt/ records but never this hook's own
+# tree — is rescued by its current prompt's record instead of by a copied retention constant. Costs a stall ONLY on the about-to-warn path; healthy sessions never
 # reach it. The wait is a second chance, not the primary evidence: state 5's verdict is
 # pinned to the earlier prompt, and the probe proves it without the same-prompt record.
 #

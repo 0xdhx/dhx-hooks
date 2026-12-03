@@ -21,8 +21,9 @@
 # forwarded values (below), which the renderer and its require-failure breadcrumb rely on when the
 # child's own stdin copy is unreadable. docs/decisions.md 2026-10-06 row.
 #
-# Silent on the clean path: empty stdout on startup and clear (the renderer withholds the list —
-# the prompt leg delivers it), and whenever nothing is due.
+# Silent on the clean path: empty stdout whenever nothing is due. Startup and clear render the list
+# like resume and compact since the per-prompt leg retired on 2026-12-03 (it delivered the list with
+# the first prompt, which is why those two sources were withheld until then).
 #
 # THE ONE SIGNAL THIS HOOK ANSWERS (operator ruling 2026-10-28, cross-repo design note
 # 2026-08-23-dhx-schedule-beat-record-layout-and-gc-design.md § 4d; docs/decisions.md 2026-11-01

@@ -7,7 +7,17 @@
 #
 # Exercises the /dhx:schedule DELIVERY-LEG wiring (cross-repo phase 40):
 #
-#   A. UserPromptSubmit leg — dhx/dhx-schedule-prompt.sh, registered in the plugin manifest.
+#   A. UserPromptSubmit leg — RETIRED 2026-12-03. dhx/dhx-schedule-prompt.sh is an inert stub,
+#                             off the plugin manifest (rulings record reports/2026-12-02-presteer-
+#                             retire-schedule-prompt-leg-evidence/discussion-rulings.md #9). [A1]
+#                             asserts the manifest no longer registers it, with the registry hook's
+#                             registration as the positive control; [S1] runs the stub and requires
+#                             no output, exit 0 and no renderer start, and [S1:control] runs the
+#                             pre-retirement shim (fixtures/schedule-prompt-shim/) through the same
+#                             check, which must fail it. Every arm that ran only the shim, or paired it
+#                             with the registry record, retired with it; the registry hook's own
+#                             halves stay, because its per-prompt reference record has a reader:
+#                             dhx/dhx-guard-load-assert.sh, the plugin-load check.
 #   B. SessionStart leg     — dhx/dhx-schedule-context.sh, invoked as the CHILD of
 #                             dhx-plugin/.../hooks/session-start-schedule.sh, which is its own
 #                             registered SessionStart hook beside the advisory dispatcher
@@ -47,7 +57,8 @@
 # that Claude Code RENDERS it. See HP-055's "Why this is an observation" for the standing note.
 #
 # Backs docs/decisions.md 2026-08-22 "/dhx:schedule delivery legs wired" row.
-# B9-B11 back the 2026-08-22 "One digest-tool policy at every /dhx:schedule computing site" row.
+# B9-B10 back the 2026-08-22 "One digest-tool policy at every /dhx:schedule computing site" row.
+# A1 and S1 back the 2026-12-03 "per-prompt schedule leg retired" row.
 # A10-A11, A13, B6, B7b, B12-B14 back the 2026-08-23 "reference writers emit per-occurrence
 # records (schema_version 2)" row. A4 (repinned) + B15 back the 2026-09-14 "schedule child runs
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
@@ -56,7 +67,7 @@
 # termination cell back the 2026-11-01 "session-start termination record" row; B24j-s the same
 # date's "occurrence stamp" row. The `kind:"undigested"` arm is NOT behaviourally reachable
 # from a probe: both keys share one digest chain, so with no digest tool the session key is
-# empty and the guarded block is skipped before the arm is reached (B9-B11 cover the chain).
+# empty and the guarded block is skipped before the arm is reached (B9-B10 cover the chain).
 # Run: bash tests/probes/probe-schedule-wiring.sh
 
 set -uo pipefail
@@ -70,7 +81,7 @@ DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 # The SessionStart PAIR hook: reference record, then the schedule child, then its list — split out
 # of DISPATCHER on 2026-10-06. Override seam so a mutant copy can be driven as a negative control.
 SCHED_HOOK="${DHX_PROBE_SCHED_HOOK_OVERRIDE:-$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start-schedule.sh}"
-# DHX_PROBE_*_OVERRIDE: the hook-path seam, so [B16] can be driven against a pre-fix copy.
+# DHX_PROBE_*_OVERRIDE: the hook-path seam, so [B16] or [S1] can be driven against another copy.
 PROMPT_SHIM="${DHX_PROBE_PROMPT_SHIM_OVERRIDE:-$REPO_ROOT/dhx/dhx-schedule-prompt.sh}"
 CTX_SHIM="$REPO_ROOT/dhx/dhx-schedule-context.sh"
 REGISTRY_HOOK="${DHX_PROBE_REGISTRY_HOOK_OVERRIDE:-$REPO_ROOT/dhx/dhx-session-registry-prompt.sh}"
@@ -80,20 +91,20 @@ check(){ if [ "$2" = ok ]; then echo "OK   $1"; PASS=$((PASS+1)); else echo "FAI
 
 echo "=== A. Wiring (in-repo source) ==="
 
-# A1 — manifest registration. Position is deliberately NOT asserted (see header).
+# A1 — the retired prompt shim is registered on NO event, and the registry hook — its old neighbour,
+# whose per-prompt record the plugin-load check reads — still is, exactly once. That positive
+# control is what makes the zero mean something: a manifest jq could not read, or a renamed event
+# key, would also count zero shim entries. Why lasting (ruling 9): a re-registered shim against a
+# renderer without `prompt` mode is silent (unknown mode → exit 0, no output) yet still costs a Node
+# start per prompt, and no health row watches it any more. Position is NOT asserted (see header).
 if command -v jq >/dev/null 2>&1 && [ -f "$HOOKS_JSON" ]; then
-  jq -e '[.hooks.UserPromptSubmit[].hooks[]
-          | select(.command | test("dhx-schedule-prompt\\.sh"))] | length == 1' \
-     "$HOOKS_JSON" >/dev/null 2>&1 \
-    && check "[A1] hooks.json registers dhx-schedule-prompt.sh under UserPromptSubmit (exactly once)" ok \
-    || check "[A1] hooks.json registers dhx-schedule-prompt.sh under UserPromptSubmit (exactly once)" fail
-
-  jq -e '[.hooks.UserPromptSubmit[].hooks[]
-          | select(.command | test("dhx-schedule-prompt\\.sh"))
-          | select(.timeout == 5)] | length == 1' \
-     "$HOOKS_JSON" >/dev/null 2>&1 \
-    && check "[A2] that entry carries \"timeout\": 5 (parity with its neighbours)" ok \
-    || check "[A2] that entry carries \"timeout\": 5" fail
+  A1_SHIM=$(jq '[.hooks[][]?.hooks[]? | select(.command | test("dhx-schedule-prompt\\.sh"))] | length' "$HOOKS_JSON" 2>/dev/null)
+  A1_REG=$(jq '[.hooks.UserPromptSubmit[]?.hooks[]? | select(.command | test("dhx-session-registry-prompt\\.sh"))] | length' "$HOOKS_JSON" 2>/dev/null)
+  if [ "$A1_SHIM" = 0 ] && [ "$A1_REG" = 1 ]; then
+    check "[A1] hooks.json registers dhx-schedule-prompt.sh on no event; control: dhx-session-registry-prompt.sh under UserPromptSubmit exactly once" ok
+  else
+    check "[A1] hooks.json registers dhx-schedule-prompt.sh on no event (registry hook exactly once)" fail "shim-entries=${A1_SHIM:-?} registry-entries=${A1_REG:-?}"
+  fi
 
   # The context leg is session-start-schedule.sh's CHILD. A registration would run it twice.
   jq -e '[.hooks.SessionStart[]?.hooks[]?
@@ -140,8 +151,9 @@ else
   check "[A3c] session-start.sh runs neither the schedule child nor the reference record (the pair lives in session-start-schedule.sh)" ok
 fi
 
-# A5-A6 — both shims are structurally unable to break their event.
-for pair in "PROMPT_SHIM:dhx-schedule-prompt.sh" "CTX_SHIM:dhx-schedule-context.sh"; do
+# A5-A8 — the context shim is structurally unable to break its event. (The prompt shim's half
+# retired with it, 2026-12-03: [S1] runs the stub instead.)
+for pair in "CTX_SHIM:dhx-schedule-context.sh"; do
   var="${pair%%:*}"; name="${pair##*:}"; f="${!var}"
   [ -f "$f" ] && [ -x "$f" ] \
     && check "[A5:$name] present and executable" ok \
@@ -185,14 +197,14 @@ for pair in "A10:REGISTRY_HOOK:dhx-session-registry-prompt.sh" "A11:SCHED_HOOK:s
     check "[$id] $name writes the v2 record shape via _dhx_sch_record" fail
   fi
 done
-# A13 — eligibility parity: the registry writer applies the shim's predicate (skip on a
-# non-empty agent_id / empty session_id). This used to ALSO grep for the literal
+# A13 — eligibility: the registry writer applies the predicate the retired prompt shim shared
+# (skip on a non-empty agent_id / empty session_id). This used to ALSO grep for the literal
 # `@tsv` extraction line — a spelling assertion that pinned the field-collapse defect in place
 # (docs/decisions.md 2026-09-25 row). The extraction is now asserted by BEHAVIOUR, [B16].
 if grep -q '\[ -z "\${_SCH_AGENT:-}" \] && \[ -n "\${_SCH_SID:-}" \]' "$REGISTRY_HOOK"; then
-  check "[A13] registry writer gates its record on the shim's eligibility predicate (agent_id empty, session_id non-empty)" ok
+  check "[A13] registry writer gates its record on its eligibility predicate (agent_id empty, session_id non-empty)" ok
 else
-  check "[A13] registry writer gates its record on the shim's eligibility predicate" fail
+  check "[A13] registry writer gates its record on its eligibility predicate" fail
 fi
 
 # A12 — the never-emit-JSON rule for the context child. Its parent prints the captured text as
@@ -210,7 +222,7 @@ SB=$(mktemp -d); trap 'rm -rf "$SB"' EXIT
 PAYLOAD='{"session_id":"probe-sched-0001","transcript_path":"/probe/probe-sched-0001.jsonl","cwd":"/probe","prompt":"probe"}'
 ABSENT="$SB/definitely-not-provisioned.cjs"
 
-for pair in "PROMPT_SHIM:dhx-schedule-prompt.sh" "CTX_SHIM:dhx-schedule-context.sh"; do
+for pair in "CTX_SHIM:dhx-schedule-context.sh"; do
   var="${pair%%:*}"; name="${pair##*:}"; f="${!var}"
   OUT="$SB/out-$name"
   printf '%s' "$PAYLOAD" | env DHX_SCHEDULE_CACHE_DIR="$SB/cache" DHX_SCHEDULE_RENDERER="$ABSENT" \
@@ -224,56 +236,58 @@ for pair in "PROMPT_SHIM:dhx-schedule-prompt.sh" "CTX_SHIM:dhx-schedule-context.
     || check "[B2:$name] emits nothing with an absent renderer" fail "non-empty stdout"
 done
 
-# B3 — the prompt shim must never slow a subagent turn (half of the eligibility symmetry rule).
-SUB='{"session_id":"probe-sched-0001","transcript_path":"/probe/subagents/x.jsonl","agent_id":"agent-9","prompt":"p"}'
-OUT="$SB/out-subagent"
-printf '%s' "$SUB" | env DHX_SCHEDULE_CACHE_DIR="$SB/cache" DHX_SCHEDULE_RENDERER="$ABSENT" \
-  bash "$PROMPT_SHIM" >"$OUT" 2>/dev/null
-RC=$?
-if [ "$RC" -eq 0 ] && [ ! -s "$OUT" ]; then
-  check "[B3] prompt shim exits 0 + silent on a non-empty agent_id (subagent guard)" ok
+# S1 — THE RETIRED PROMPT SHIM IS INERT (2026-12-03, ruling 9 step 1). Sessions started before the
+# retirement keep invoking the path until they exit (HP-012), so the stub must answer a VALID,
+# eligible payload — the one the old shim rendered for — with exit 0, empty stdout and stderr, and
+# no renderer start. The renderer seam points at a stub that touches a marker, so "no start" is
+# observed, not inferred from silence. S1:control runs the PRE-RETIREMENT shim, byte for byte
+# (fixtures/schedule-prompt-shim/dhx-schedule-prompt.7adc88a7f.sh), through the same check: it must FAIL it, or
+# the check cannot tell the stub from the shim it replaced.
+s1run() {  # s1run <shim> <label> → S1_WHY: why it failed; rc 0 when the shim stayed inert
+  local d="$SB/s1-$2"; S1_WHY=""; mkdir -p "$d/h/.claude"
+  printf '%s\n' "require('fs').writeFileSync(process.env.S1_MARK, 'started');" > "$d/render.cjs"
+  printf '%s' "$PAYLOAD" | env -u DHX_SKIP_SCHEDULE_PROMPT -u QW_CELL HOME="$d/h" S1_MARK="$d/mark" \
+    CLAUDE_CODE_SESSION_ID=probe-sched-0001 DHX_SCHEDULE_CACHE_DIR="$d/sc" DHX_SCHEDULE_RENDERER="$d/render.cjs" \
+    timeout "$_T60" bash "$1" >"$d/out" 2>"$d/err"
+  local rc=$? why=""
+  [ "$rc" -eq 0 ] || why="rc=$rc"
+  [ -s "$d/out" ] && why="${why:+$why; }stdout=$(head -c 80 "$d/out")"
+  [ -s "$d/err" ] && why="${why:+$why; }stderr=$(head -c 80 "$d/err")"
+  [ -e "$d/mark" ] && why="${why:+$why; }renderer started"
+  S1_WHY="$why"
+  [ -z "$why" ]
+}
+S1_OLD="$REPO_ROOT/tests/probes/fixtures/schedule-prompt-shim/dhx-schedule-prompt.7adc88a7f.sh"
+if command -v node >/dev/null 2>&1; then
+  if s1run "$PROMPT_SHIM" stub; then
+    check "[S1] retired prompt shim on a valid payload: exit 0, no output, no renderer start" ok
+  else
+    check "[S1] retired prompt shim stays inert on a valid payload" fail "$S1_WHY"
+  fi
+  if [ ! -r "$S1_OLD" ]; then
+    check "[S1:control] the pre-retirement shim fails the same check" fail "fixture absent: $S1_OLD"
+  elif ! command -v jq >/dev/null 2>&1; then
+    echo "SKIP [S1:control] the pre-retirement shim needs jq to reach its renderer"
+  elif s1run "$S1_OLD" control; then
+    check "[S1:control] the pre-retirement shim fails the same check" fail "the old shim PASSED — the check cannot fail"
+  else
+    check "[S1:control] the pre-retirement shim fails the same check ($S1_WHY)" ok
+  fi
 else
-  check "[B3] prompt shim exits 0 + silent on a non-empty agent_id" fail "rc=$RC"
+  echo "SKIP [S1] retired-stub check — node absent"
 fi
 
-# B4 — malformed stdin must never break a prompt.
-OUT="$SB/out-malformed"
-printf '%s' 'not json at all {{{' | env DHX_SCHEDULE_CACHE_DIR="$SB/cache" DHX_SCHEDULE_RENDERER="$ABSENT" \
-  bash "$PROMPT_SHIM" >"$OUT" 2>/dev/null
-RC=$?
-if [ "$RC" -eq 0 ] && [ ! -s "$OUT" ]; then
-  check "[B4] prompt shim exits 0 + silent on unparseable stdin" ok
-else
-  check "[B4] prompt shim exits 0 + silent on unparseable stdin" fail "rc=$RC"
-fi
-
-# B5 — the correlation property itself: both legs, handed the SAME bytes, independently
-# derive the SAME digest. This is what makes the liveness comparison possible without any
-# inter-hook communication. Driven against a fake $HOME so no live cache is touched.
+# B6 — the registry hook's reference record, per prompt. Driven against a fake $HOME so no live
+# cache is touched. (Until 2026-12-03 this block opened with [B5], the prompt shim's half of the
+# shared event digest; it retired with the shim.)
 if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   FH="$SB/home"; mkdir -p "$FH/.claude"
-  REC="$SB/rec.txt"; : > "$REC"
-  cat > "$SB/render.cjs" <<'JSEOF'
-const a=process.argv.slice(2);
-const i=a.indexOf('--event-hash');
-require('fs').appendFileSync(process.env.REC,(i>=0?a[i+1]:'<none>')+'\n');
-JSEOF
   if command -v node >/dev/null 2>&1; then
-    printf '%s' "$PAYLOAD" | env HOME="$FH" REC="$REC" DHX_SCHEDULE_RENDERER="$SB/render.cjs" \
-      bash "$PROMPT_SHIM" >/dev/null 2>&1
     # A REAL FIRE carries its own session id in the environment too; without it the live-root
     # hand-run gate ([B25]) withholds the record, which is not what this cell measures.
     printf '%s' "$PAYLOAD" | env HOME="$FH" CLAUDE_CODE_SESSION_ID=probe-sched-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     printf '%s' "$PAYLOAD" | env HOME="$FH" CLAUDE_CODE_SESSION_ID=probe-sched-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
-    A=$(head -1 "$REC" 2>/dev/null)
     SESS_DIR=$(ls -d "$FH"/.cache/dhx/hooks/prompt/*/ 2>/dev/null | head -1)
-    BEAT=$(ls "$SESS_DIR"*.json 2>/dev/null | head -1)
-    B=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$BEAT" 2>/dev/null)
-    if [ -n "$A" ] && [ "$A" = "$B" ]; then
-      check "[B5] both legs derive the SAME event digest from identical stdin ($A)" ok
-    else
-      check "[B5] both legs derive the same event digest" fail "shim=${A:-none} beat=${B:-none}"
-    fi
     # Runtime companion to [A9], and THE REPEATED-EVENT CASE: two byte-identical prompts must
     # yield two DISTINCT record files in one session directory, both named by the same
     # <event16>, no flat `<session16>.json` beside the directory.
@@ -309,9 +323,10 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     else
       echo "SKIP [B12] validateRecord cross-check — cross-repo store absent on this host"
     fi
-    # B13 — ELIGIBILITY PARITY (design §1): a non-empty agent_id must produce NO reference
-    # record, exactly as the shim writes nothing; likewise an empty session_id. Anything else
-    # is one unpaired occurrence that the multiset reader scores DEAD.
+    # B13 — ELIGIBILITY (design §1): a non-empty agent_id must produce NO reference record;
+    # likewise an empty session_id. The predicate was the retired prompt shim's too (parity, so an
+    # occurrence was never unpaired); it stays because the plugin-load check reads these records
+    # and must not see a subagent's id or an empty key.
     FH5="$SB/home5"; mkdir -p "$FH5/.claude"
     SUBP='{"session_id":"probe-sched-0001","transcript_path":"/probe/x.jsonl","agent_id":"agent-9","cwd":"/probe","prompt":"p"}'
     # Real-fire environment ids, so the predicate, not the [B25] hand-run gate, is what withholds.
@@ -320,14 +335,14 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     printf '%s' "$NOSID" | env HOME="$FH5" CLAUDE_CODE_SESSION_ID=probe-sched-0002 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     SUBN=$(find "$FH5/.cache/dhx/hooks" -type f 2>/dev/null | wc -l | tr -d ' ')
     if [ "${SUBN:-0}" -eq 0 ]; then
-      check "[B13] registry writer emits NO record on a non-empty agent_id or an empty session_id (parity with the shim)" ok
+      check "[B13] registry writer emits NO record on a non-empty agent_id or an empty session_id" ok
     else
       check "[B13] registry writer emits NO record on a non-empty agent_id / empty session_id" fail "records=$SUBN"
     fi
     # B13b — QW_CELL=1 (a measured quota cell's client session, 2026-09-23, N9 B R-B12): nothing
     # any of these hooks prints reaches the cell's cached prompt, and every record stays true.
-    # The prompt shim prints nothing and the registry writes no prompt-leg beat (the pair stays
-    # whole: neither side). The dispatcher AND the schedule pair hook print NOTHING, yet the pair
+    # The registry writes no prompt-leg beat (the retired prompt shim's half of this cell went with
+    # it, 2026-12-03). The dispatcher AND the schedule pair hook print NOTHING, yet the pair
     # hook still writes its session-start reference beat — the settings-channel observer
     # dhx-guard-load-assert.sh keys on that beat, and the first version of this guard (in the
     # dispatcher, before the 2026-10-06 split) exited before it, so the observer injected "the dhx
@@ -337,7 +352,6 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     FH6="$SB/home6"; mkdir -p "$FH6/.claude"; CC6="$SB/cache6"
     GLA="$REPO_ROOT/dhx/dhx-guard-load-assert.sh"
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$REGISTRY_HOOK" >"$SB/b13b-reg.out" 2>&1
-    printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$PROMPT_SHIM" >"$SB/b13b-shim.out" 2>/dev/null
     # The dispatcher's mods-scan child reads CC's debug log for this session id and, finding none, would
     # leave a detached 15 s --log-pass behind the probe: no live debug-log dir, and a 1 ms log wait.
     printf '{"session_id":"probe-sched-0001","source":"startup"}' | env -u CLAUDE_CODE_DEBUG_LOGS_DIR HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 DHX_MODS_LOG_WAIT_MS=1 timeout "$_T120" bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
@@ -345,11 +359,11 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$GLA" >"$SB/b13b-gla.out" 2>&1
     NPROMPT=$(find "$CC6/prompt" -type f 2>/dev/null | wc -l | tr -d ' ')
     NSS=$(find "$CC6/session-start" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-    O13B=$(cat "$SB/b13b-reg.out" "$SB/b13b-shim.out" "$SB/b13b-disp.out" "$SB/b13b-sched.out" "$SB/b13b-gla.out" | wc -c | tr -d ' ')
+    O13B=$(cat "$SB/b13b-reg.out" "$SB/b13b-disp.out" "$SB/b13b-sched.out" "$SB/b13b-gla.out" | wc -c | tr -d ' ')
     CC7="$SB/cache7"; printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC7" bash "$REGISTRY_HOOK" >/dev/null 2>&1
     P13B=$(find "$CC7" -type f 2>/dev/null | wc -l | tr -d ' ')
     if [ "${NPROMPT:-1}" -eq 0 ] && [ "${NSS:-0}" -ge 1 ] && [ "${O13B:-1}" -eq 0 ] && [ "${P13B:-0}" -ge 1 ]; then
-      check "[B13b] QW_CELL=1: shim / registry / dispatcher / schedule pair hook / guard-load observer print 0 bytes; no prompt-leg record; the pair hook's beat still written ($NSS); unset control writes $P13B" ok
+      check "[B13b] QW_CELL=1: registry / dispatcher / schedule pair hook / guard-load observer print 0 bytes; no prompt-leg record; the pair hook's beat still written ($NSS); unset control writes $P13B" ok
     else
       check "[B13b] QW_CELL=1 silences the prompt, keeps the pair hook's beat, observer silent" fail "prompt-records=${NPROMPT:-?} session-start-records=${NSS:-?} bytes=${O13B:-?} control=${P13B:-?} gla='$(head -c 120 "$SB/b13b-gla.out")'"
     fi
@@ -383,8 +397,9 @@ fi
 
 # B7 — THE CONTEXT LEG'S DIGEST, END TO END, THROUGH THE REAL PAIR HOOK (session-start-schedule.sh;
 # the session-start.sh dispatcher until 2026-10-06).
-# This is the assertion whose absence let the leg ship inert: [B5] above exercises the PROMPT
-# pair only, so a context leg that passed no digest at all stayed green for a full phase.
+# This is the assertion whose absence let the leg ship inert: [B5] (retired 2026-12-03 with the
+# prompt shim) exercised the PROMPT pair only, so a context leg that passed no digest at all stayed
+# green for a full phase.
 #
 # It is deliberately BEHAVIOURAL, not a source-level re-derivation. Re-implementing the hash in
 # the probe would only prove the probe agrees with itself; what matters is that the value the
@@ -1040,7 +1055,7 @@ else
   echo "SKIP [B7-B8,B12-B13,B15,B24] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"
 fi
 
-# B9-B11 — DIGEST-TOOL PORTABILITY (cross-repo brief 2026-08-23 "schedule digest tool policy").
+# B9-B10 — DIGEST-TOOL PORTABILITY (cross-repo brief 2026-08-23 "schedule digest tool policy").
 # Policy: every computing site runs ONE chain, `sha256sum` then `shasum -a 256`, for BOTH the
 # session key and the event key (the dhx/dhx-poll-guard.sh SESSION_HASH precedent). Before this,
 # a shasum-only host (macOS) produced NO reference beat at all — the guarded block was skipped
@@ -1079,7 +1094,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1 \
   # are unchanged. Dir order is preserved, so shadowing precedence is too.
   NS=$(IFS=:; printf '%s' "${_NSPATH[*]}")
   if env PATH="$NS" sh -c 'command -v sha256sum' >/dev/null 2>&1; then
-    echo "SKIP [B9-B11] could not build a sha256sum-less PATH"
+    echo "SKIP [B9-B10] could not build a sha256sum-less PATH"
   else
     P3='{"session_id":"probe-nosha-0001","transcript_path":"/probe/probe-nosha-0001.jsonl","cwd":"/probe","prompt":"100% - cafe"}'
     EXP_EV=$(printf '%s' "$P3" | sha256sum | cut -c1-16)
@@ -1123,54 +1138,40 @@ FB4EOF
       check "[B10] pair-hook reference beat written via shasum fallback with sha256sum-identical keys" fail \
         "beat=$( [ -n "$B10F" ] && [ -f "$B10F" ] && echo present || echo ABSENT ) event=${B10E:-none} want=$EXP_EV"
     fi
-    # B11 — prompt shim (already had the fallback; pinned so the chain stays symmetric)
-    : > "$REC4"
-    printf '%s' "$P3" | env PATH="$NS" HOME="$FH4" REC="$REC4" DHX_SCHEDULE_RENDERER="$SB/render4.cjs" \
-      DHX_SCHEDULE_CACHE_DIR="$SB/cache4" bash "$PROMPT_SHIM" >/dev/null 2>&1
-    B11=$(head -1 "$REC4" 2>/dev/null)
-    if [ "$B11" = "$EXP_EV" ]; then
-      check "[B11] prompt shim event digest via shasum fallback identical to sha256sum's" ok
-    else
-      check "[B11] prompt shim event digest via shasum fallback identical to sha256sum's" fail "got=${B11:-none} want=$EXP_EV"
-    fi
   fi
 else
-  echo "SKIP [B9-B11] digest-tool portability — sha256sum/shasum/jq/node absent"
+  echo "SKIP [B9-B10] digest-tool portability — sha256sum/shasum/jq/node absent"
 fi
 
-# B16 — ELIGIBILITY PARITY, BY BEHAVIOUR, INCLUDING EMPTY LEADING/MIDDLE FIELDS (2026-09-25).
-# Both legs must agree, payload by payload, on whether this prompt is eligible: the shim
-# "fires" when it reaches its renderer, the registry "fires" when it writes a prompt record.
-# The two collapse cases are the teeth: `@tsv` + `IFS=$'\t' read` collapsed an EMPTY
-# session_id (registry: agent id became the session key and a record was written) and an
-# EMPTY transcript_path (shim: agent_id shifted into TRANSCRIPT, the subagent ran as a main
-# session). Each is RED against the c76e949b copies via the *_OVERRIDE seam above.
+# B16 — ELIGIBILITY, BY BEHAVIOUR, INCLUDING EMPTY LEADING/MIDDLE FIELDS (2026-09-25). The registry
+# writer must judge each payload's eligibility from its own NUL-framed parse: it "fires" when it
+# writes a prompt record. The collapse case is the tooth: `@tsv` + `IFS=$'\t' read` collapsed an
+# EMPTY session_id (the agent id became the session key and a record was written). RED against the
+# c76e949b copy via the *_OVERRIDE seam above. Until 2026-12-03 every row also ran the prompt shim
+# and required the two legs to agree; that half retired with the shim, and the registry's own
+# verdicts stay, because the plugin-load check reads what it writes.
 if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
-  printf '%s\n' "require('fs').appendFileSync(process.env.REC,'x\\n');" > "$SB/render16.cjs"
   b16() {  # b16 <label> <expect-eligible yes|no> <payload>
-    local d="$SB/b16-$1"; mkdir -p "$d/h/.claude"; : > "$d/rec"
-    printf '%s' "$3" | env HOME="$d/h" REC="$d/rec" DHX_SCHEDULE_CACHE_DIR="$d/sc" \
-      DHX_SCHEDULE_RENDERER="$SB/render16.cjs" bash "$PROMPT_SHIM" >/dev/null 2>&1
+    local d="$SB/b16-$1"; mkdir -p "$d/h/.claude"
     printf '%s' "$3" | env HOME="$d/h" DHX_HOOKS_CACHE_DIR="$d/hc" DHX_REGISTRY_SKIP_PANE_BACKFILL=1 \
       bash "$REGISTRY_HOOK" >/dev/null 2>&1
-    local shim=no reg=no
-    [ -s "$d/rec" ] && shim=yes
+    local reg=no
     [ -n "$(ls "$d/hc/prompt" 2>/dev/null)" ] && reg=yes
-    if [ "$shim" = "$2" ] && [ "$reg" = "$2" ]; then
-      check "[B16:$1] shim=$shim registry=$reg (expected eligible=$2)" ok
+    if [ "$reg" = "$2" ]; then
+      check "[B16:$1] registry=$reg (expected eligible=$2)" ok
     else
-      check "[B16:$1] shim and registry both eligible=$2" fail "shim=$shim registry=$reg"
+      check "[B16:$1] registry eligible=$2" fail "registry=$reg"
     fi
   }
-  # Positive control first: a dead harness (no renderer call, no record) would satisfy every
-  # "no" row below, so the "yes" row proves both legs RAN before the others are believed.
+  # Positive control first: a dead harness (no record) would satisfy every "no" row below, so the
+  # "yes" row proves the writer RAN before the others are believed.
   b16 main yes '{"session_id":"s16","transcript_path":"/p/s16.jsonl","cwd":"/p","prompt":"x"}'
   b16 subagent no '{"session_id":"s16","transcript_path":"/p/s16.jsonl","agent_id":"a16","cwd":"/p","prompt":"x"}'
   b16 no-session-id no '{"agent_id":"a16","transcript_path":"/p/s16.jsonl","cwd":"/p","prompt":"x"}'
   b16 no-transcript no '{"session_id":"s16","agent_id":"a16","cwd":"/p","prompt":"x"}'
   b16 empty-session-id no '{"session_id":"","transcript_path":"/p/s16.jsonl","cwd":"/p","prompt":"x"}'
 else
-  echo "SKIP [B16] eligibility parity — sha256sum/jq/node absent"
+  echo "SKIP [B16] registry eligibility — sha256sum/jq/node absent"
 fi
 
 # B17 — ONE CACHE-ROOT RULE ACROSS THE TWO ROOTS (2026-09-25). DHX_HOOKS_CACHE_DIR and
@@ -1179,19 +1180,20 @@ fi
 # the temp root and its schedule records to the LIVE schedule root — the `dryrun-xyz` phantom
 # health reported on 2026-09-20. Rule (cross-repo store.resolveCacheDir): schedule override,
 # else `$DHX_HOOKS_CACHE_DIR/.schedule`, else ~/.cache/dhx/schedule.
-#   B17a  the half-redirected pair hook AND prompt shim, real renderer, fake HOME: nothing
-#         reaches the unredirected root (HOME's default), and — the POSITIVE control that makes
-#         the zero mean something — records DO land under the derived root.
-#   B17b  parity: both shims export the directory store.resolveCacheDir() resolves, for all
+#   B17a  the half-redirected pair hook, real renderer, fake HOME: nothing reaches the
+#         unredirected root (HOME's default), and — the POSITIVE control that makes the zero mean
+#         something — its records DO land under the derived root. (The prompt shim's half retired
+#         with it, 2026-12-03.)
+#   B17b  parity: the context shim exports the directory store.resolveCacheDir() resolves, for all
 #         four set/unset combinations. The store is the cross-repo checkout's (B12's precedent).
 #         The pair hook is a third site of the rule (2026-11-01): its termination record lands in
 #         the directory the store resolves, for the same four combinations.
-# The renderer is pinned explicitly: under a fake HOME the shims' default renderer path is
+# The renderer is pinned explicitly: under a fake HOME the shim's default renderer path is
 # absent, the shim exits before writing, and a leak check would pass vacuously.
 # DHX_PROBE_XR_ROOT points B17 at a cross-repo LANE instead of the primary, so a
-# renderer change can be proven against the real shims before it lands (2026-10-08). B17a is
+# renderer change can be proven against the real shim before it lands (2026-10-08). B17a is
 # the end-to-end leg of the hook-origin marker: a renderer that requires it writes nothing
-# unless the real shims supply it.
+# unless the real shim supplies it.
 XR17="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
 R17="$XR17/scripts/schedule/dhx-schedule-render.cjs"
 S17="$XR17/scripts/schedule/dhx-schedule-store.cjs"
@@ -1201,17 +1203,13 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   printf '{"session_id":"probe-sched-b17","source":"startup"}' \
     | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
       timeout "$_T120" bash "$SCHED_HOOK" >/dev/null 2>&1
-  printf '{"session_id":"probe-sched-b17","transcript_path":"/p/b17.jsonl","cwd":"/p","prompt":"x"}' \
-    | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
-      bash "$PROMPT_SHIM" >/dev/null 2>&1
   LEAK17=$(find "$FH17/.cache/dhx/schedule" -type f 2>/dev/null | wc -l | tr -d ' ')
   DSS17=$(find "$HC17/.schedule/health/session-start" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-  DPR17=$(find "$HC17/.schedule/health/prompt" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-  if [ "${LEAK17:-1}" -eq 0 ] && [ "${DSS17:-0}" -ge 1 ] && [ "${DPR17:-0}" -ge 1 ]; then
-    check "[B17a] hooks-only redirection: 0 files under HOME's schedule root; session-start ($DSS17) and prompt ($DPR17) records under \$DHX_HOOKS_CACHE_DIR/.schedule" ok
+  if [ "${LEAK17:-1}" -eq 0 ] && [ "${DSS17:-0}" -ge 1 ]; then
+    check "[B17a] hooks-only redirection: 0 files under HOME's schedule root; session-start records ($DSS17) under \$DHX_HOOKS_CACHE_DIR/.schedule" ok
   else
     check "[B17a] hooks-only redirection writes nothing under the unredirected schedule root" fail \
-      "leaked=${LEAK17:-?} derived-session-start=${DSS17:-?} derived-prompt=${DPR17:-?} leaked-files='$(find "$FH17/.cache/dhx/schedule" -type f 2>/dev/null | head -2 | tr '\n' ' ')'"
+      "leaked=${LEAK17:-?} derived-session-start=${DSS17:-?} leaked-files='$(find "$FH17/.cache/dhx/schedule" -type f 2>/dev/null | head -2 | tr '\n' ' ')'"
   fi
 
   printf '%s\n' "require('fs').writeFileSync(process.env.OUT17, process.env.DHX_SCHEDULE_CACHE_DIR || '<unset>');" > "$SB/render17.cjs"
@@ -1220,29 +1218,22 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   printf '%s\n' "process.kill(0,'SIGTERM');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);" > "$SB/render17t.cjs"
   FH17B="$SB/home17b"; mkdir -p "$FH17B/.claude"
   b17() {  # b17 <label> <schedule-root|-> <hooks-root|->
-    local label="$1" sc="$2" hc="$3" shim out want got envs=()
+    local label="$1" sc="$2" hc="$3" out want got envs=()
     [ "$sc" != - ] && envs+=("DHX_SCHEDULE_CACHE_DIR=$sc")
     [ "$hc" != - ] && envs+=("DHX_HOOKS_CACHE_DIR=$hc")
     want=$(env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR HOME="$FH17B" "${envs[@]}" \
       node -e 'process.stdout.write(require(process.argv[1]).resolveCacheDir())' "$S17" 2>/dev/null)
-    for shim in context prompt; do
-      out="$SB/b17-$label-$shim.out"; rm -f "$out"
-      if [ "$shim" = context ]; then
-        printf '{"session_id":"s17","source":"startup"}' | env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR \
-          HOME="$FH17B" OUT17="$out" DHX_SCHEDULE_RENDERER="$SB/render17.cjs" "${envs[@]}" bash "$CTX_SHIM" >/dev/null 2>&1
-      else
-        printf '{"session_id":"s17","transcript_path":"/p/s17.jsonl","cwd":"/p","prompt":"x"}' | env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR \
-          HOME="$FH17B" OUT17="$out" DHX_SCHEDULE_RENDERER="$SB/render17.cjs" "${envs[@]}" bash "$PROMPT_SHIM" >/dev/null 2>&1
-      fi
-      got=$(cat "$out" 2>/dev/null)
-      # The shim exports the value as written; the store path.resolve()s it. Compare resolved.
-      got=$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "${got:-<none>}")
-      if [ -n "$want" ] && [ "$got" = "$want" ]; then
-        check "[B17b:$label] $shim shim exports the root store.resolveCacheDir() resolves" ok
-      else
-        check "[B17b:$label] $shim shim and store.resolveCacheDir() agree" fail "shim=$got store=${want:-<store failed>}"
-      fi
-    done
+    out="$SB/b17-$label-context.out"; rm -f "$out"
+    printf '{"session_id":"s17","source":"startup"}' | env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR \
+      HOME="$FH17B" OUT17="$out" DHX_SCHEDULE_RENDERER="$SB/render17.cjs" "${envs[@]}" bash "$CTX_SHIM" >/dev/null 2>&1
+    got=$(cat "$out" 2>/dev/null)
+    # The shim exports the value as written; the store path.resolve()s it. Compare resolved.
+    got=$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "${got:-<none>}")
+    if [ -n "$want" ] && [ "$got" = "$want" ]; then
+      check "[B17b:$label] context shim exports the root store.resolveCacheDir() resolves" ok
+    else
+      check "[B17b:$label] context shim and store.resolveCacheDir() agree" fail "shim=$got store=${want:-<store failed>}"
+    fi
     local tkey tdir tn
     tkey=$(printf '%s' "s17t-$label" | sha256sum | cut -c1-16)
     tdir="$want/health/session-start/$tkey"
@@ -1272,9 +1263,10 @@ fi
 # `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else ~/.cache/dhx/hooks — applied by both reference writers,
 # store.resolveHooksCacheDir(), and dhx-guard-load-assert.sh, which reads the same beats as its
 # proof the plugin loaded (moving the writers without it injects a false SECURITY warning).
-#   B20a  schedule-only, fake HOME, both writers + both shims (REAL renderer) + the guard:
+#   B20a  schedule-only, fake HOME, both writers (REAL renderer under the pair hook) + the guard:
 #         ZERO files anywhere under HOME's hooks root; positive controls — both beats, the
-#         guard's birth stamp and both schedule records land under the redirect; the guard
+#         guard's birth stamp and the session-start schedule record land under the redirect (the
+#         prompt shim's schedule record retired with it, 2026-12-03); the guard
 #         stays silent; and a beat-less negative control under the same env DOES warn, so the
 #         silence means something.
 #   B20b  parity, four combinations, a fresh HOME and session per cell: the directory each
@@ -1299,20 +1291,18 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   b20ss "$SID20" | b20env "${E20[@]}" bash "$GUARD20" >/dev/null 2>&1
   b20ss "$SID20" | b20env "${E20[@]}" timeout "$_T120" bash "$SCHED_HOOK" >/dev/null 2>&1
   b20up "$SID20" | b20env "${E20[@]}" bash "$REGISTRY_HOOK" >/dev/null 2>&1
-  b20up "$SID20" | b20env "${E20[@]}" bash "$PROMPT_SHIM" >/dev/null 2>&1
   G20=$(b20up "$SID20" | b20env "${E20[@]}" bash "$GUARD20" 2>/dev/null)
   LEAK20=$(find "$FH20/.cache/dhx/hooks" -type f 2>/dev/null | wc -l | tr -d ' ')
   RSS20=$(find "$SC20/.hooks/session-start/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   RPR20=$(find "$SC20/.hooks/prompt/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   BIRTH20=0; [ -s "$SC20/.hooks/guard-load-assert-state/$K20/birth" ] && BIRTH20=1
   SSS20=$(find "$SC20/health/session-start/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-  SPR20=$(find "$SC20/health/prompt/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   if [ "${LEAK20:-1}" -eq 0 ] && [ "${RSS20:-0}" -ge 1 ] && [ "${RPR20:-0}" -ge 1 ] && [ "$BIRTH20" -eq 1 ] \
-     && [ "${SSS20:-0}" -ge 1 ] && [ "${SPR20:-0}" -ge 1 ] && [ -z "$G20" ]; then
-    check "[B20a] schedule-only redirection: 0 files under HOME's hooks root; beats (session-start $RSS20, prompt $RPR20), guard birth and schedule records ($SSS20/$SPR20) under \$DHX_SCHEDULE_CACHE_DIR; guard silent" ok
+     && [ "${SSS20:-0}" -ge 1 ] && [ -z "$G20" ]; then
+    check "[B20a] schedule-only redirection: 0 files under HOME's hooks root; beats (session-start $RSS20, prompt $RPR20), guard birth and the session-start schedule record ($SSS20) under \$DHX_SCHEDULE_CACHE_DIR; guard silent" ok
   else
     check "[B20a] schedule-only redirection writes nothing under the unredirected hooks root" fail \
-      "leaked=${LEAK20:-?} ref-ss=${RSS20:-?} ref-prompt=${RPR20:-?} birth=$BIRTH20 sched-ss=${SSS20:-?} sched-prompt=${SPR20:-?} guard-out=${G20:0:60} leaked-files='$(find "$FH20/.cache/dhx/hooks" -type f 2>/dev/null | sed "s|$FH20||" | head -3 | tr '\n' ' ')'"
+      "leaked=${LEAK20:-?} ref-ss=${RSS20:-?} ref-prompt=${RPR20:-?} birth=$BIRTH20 sched-ss=${SSS20:-?} guard-out=${G20:0:60} leaked-files='$(find "$FH20/.cache/dhx/hooks" -type f 2>/dev/null | sed "s|$FH20||" | head -3 | tr '\n' ' ')'"
   fi
   # Negative control: same env, no writers — the guard must warn, or its silence above is vacuous.
   SIDN20=probe-sched-b20a-nobeat
@@ -1430,32 +1420,26 @@ fi
 
 # B21 — THE HOOK-ORIGIN MARKER (2026-10-08, cross-repo brief "digested hand run blames the reference
 # hook"). The renderer writes a health record only when DHX_SCHEDULE_HOOK_ORIGIN=1 is in its
-# environment, so both shims must set it — a shim that dropped it would make every real session
-# read DEAD. B21a: a stub renderer reports the variable each shim handed it, and the caller's own
-# environment is scrubbed of it first, so only the shim can be the source. Positive control: the
-# stub must have RUN for both shims (a missing report is a fail, never a pass).
+# environment, so the context shim must set it — a shim that dropped it would make every real
+# session read DEAD. B21a: a stub renderer reports the variable the shim handed it, and the caller's
+# own environment is scrubbed of it first, so only the shim can be the source. Positive control: the
+# stub must have RUN (a missing report is a fail, never a pass). The prompt shim's half retired with
+# it, 2026-12-03.
 if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
   printf '%s\n' "require('fs').writeFileSync(process.env.OUT21, process.env.DHX_SCHEDULE_HOOK_ORIGIN || '<unset>');" > "$SB/render21.cjs"
   FH21="$SB/home21"; mkdir -p "$FH21/.claude"
-  for shim21 in prompt context; do
-    out21="$SB/b21-$shim21.out"; rm -f "$out21"
-    if [ "$shim21" = context ]; then
-      printf '{"session_id":"s21","source":"resume"}' | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$FH21" OUT21="$out21" \
-        DHX_SCHEDULE_CACHE_DIR="$SB/sc21" DHX_SCHEDULE_RENDERER="$SB/render21.cjs" bash "$CTX_SHIM" >/dev/null 2>&1
-    else
-      printf '{"session_id":"s21","transcript_path":"/p/s21.jsonl","cwd":"/p","prompt":"x"}' | env -u DHX_SCHEDULE_HOOK_ORIGIN \
-        HOME="$FH21" OUT21="$out21" DHX_SCHEDULE_CACHE_DIR="$SB/sc21" DHX_SCHEDULE_RENDERER="$SB/render21.cjs" bash "$PROMPT_SHIM" >/dev/null 2>&1
-    fi
-    got21=$(cat "$out21" 2>/dev/null || echo '<renderer-not-run>')
-    if [ "$got21" = 1 ]; then
-      check "[B21a:$shim21] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" ok
-    else
-      check "[B21a:$shim21] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" fail "renderer saw '$got21'"
-    fi
-  done
+  out21="$SB/b21-context.out"; rm -f "$out21"
+  printf '{"session_id":"s21","source":"resume"}' | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$FH21" OUT21="$out21" \
+    DHX_SCHEDULE_CACHE_DIR="$SB/sc21" DHX_SCHEDULE_RENDERER="$SB/render21.cjs" bash "$CTX_SHIM" >/dev/null 2>&1
+  got21=$(cat "$out21" 2>/dev/null || echo '<renderer-not-run>')
+  if [ "$got21" = 1 ]; then
+    check "[B21a:context] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" ok
+  else
+    check "[B21a:context] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" fail "renderer saw '$got21'"
+  fi
   # B21a': the marker is set for the renderer invocation only — never exported into the shim's
   # own environment, where a child the shim might later gain would inherit it.
-  if grep -qE '^export DHX_SCHEDULE_HOOK_ORIGIN' "$PROMPT_SHIM" "$CTX_SHIM"; then
+  if grep -qE '^export DHX_SCHEDULE_HOOK_ORIGIN' "$CTX_SHIM"; then
     check "[B21a'] marker is a per-invocation prefix, not exported" fail "export found"
   else
     check "[B21a'] marker is a per-invocation prefix, not exported" ok
@@ -1464,111 +1448,25 @@ else
   echo "SKIP [B21a] hook-origin marker — jq/node absent"
 fi
 
-# [B22] THE TRANSCRIPT PATH AND OFFSET REACH THE RENDERER (2026-10-13, HP-089). The renderer's
-# prompt-marker delivery check needs the payload's transcript_path and the shim's own measurement
-# of the transcript's size (cross-repo render.cjs step 6a and EARLY_TRANSCRIPT_SIZE). A stub
-# renderer records its argv as JSON; a checker asserts the exact flags per scenario, and requires
-# the stub to have RUN (the shim swallows its child's failures, so a missing record is a fail,
-# never a pass). STANDING MUTANTS: three scratch copies of the shim — forwarding dropped, the flag
-# passed on an empty path, the path unquoted — must each FAIL the same checks; each mutation
-# asserts its anchor matched exactly once, so a renamed line cannot turn a mutant into a no-op.
-if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
-  printf '%s\n' "require('fs').writeFileSync(process.env.OUT22, JSON.stringify(process.argv.slice(2)));" > "$SB/render22.cjs"
-  cat > "$SB/check22.cjs" <<'C22EOF'
-// argv: <scenario> <out-file> <expected path> <expected size>; exit 0 = holds, else prints why.
-const fs = require('fs');
-const [scen, out, p, size] = process.argv.slice(2);
-let a;
-try { a = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (_) { console.log('renderer-not-run'); process.exit(1); }
-const count = (f) => a.filter((x) => x === f).length;
-const after = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : '<absent>');
-const why = [];
-// Every scenario's payload carries cwd "/p"; since 45.1-15 the shim appends `--cwd <cwd>` last, on
-// every call ([B23] owns its semantics), so each argc below counts that pair.
-if (count('--cwd') !== 1 || a[a.length - 2] !== '--cwd' || a[a.length - 1] !== '/p') why.push('cwd pair ' + JSON.stringify(a.slice(-2)));
-if (a[0] !== 'prompt' || a[1] !== '--session-id' || a[2] !== 's22' || a[3] !== '--event-hash') why.push('base argv ' + JSON.stringify(a.slice(0, 4)));
-if (scen === 'full') {
-  if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
-  if (count('--transcript-offset') !== 1 || after('--transcript-offset') !== size) why.push('offset ' + JSON.stringify(after('--transcript-offset')));
-  if (a.length !== 11) why.push('argc ' + a.length);
-} else if (scen === 'missing') {
-  if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
-  if (count('--transcript-offset') !== 0) why.push('offset passed for a missing file');
-  if (a.length !== 9) why.push('argc ' + a.length);
-} else {
-  if (count('--transcript-path') !== 0 || count('--transcript-offset') !== 0) why.push('flag passed with no path');
-  if (a.length !== 7) why.push('argc ' + a.length);
-}
-if (why.length) { console.log(why.join('; ')); process.exit(1); }
-C22EOF
-  mkdir -p "$SB/tx dir22" "$SB/home22/.claude"
-  TX22="$SB/tx dir22/it's a
-path.jsonl"
-  printf '%s\n' '{"type":"user"}' '{"type":"assistant"}' > "$TX22"
-  SZ22=$(wc -c < "$TX22" | tr -d ' ')
-  b22payload() {
-    case "$1" in
-      full)    jq -cn --arg p "$TX22" '{session_id:"s22",transcript_path:$p,cwd:"/p",prompt:"x"}' ;;
-      missing) jq -cn --arg p "$SB/tx dir22/absent.jsonl" '{session_id:"s22",transcript_path:$p,cwd:"/p",prompt:"x"}' ;;
-      empty)   printf '%s' '{"session_id":"s22","transcript_path":"","cwd":"/p","prompt":"x"}' ;;
-      omitted) printf '%s' '{"session_id":"s22","cwd":"/p","prompt":"x"}' ;;
-    esac
-  }
-  # b22 <shim> <scenario> → stdout: checker's reason on failure; rc 0 when the scenario holds.
-  b22() {
-    local out="$SB/b22-$2.out" expect="$TX22"
-    [ "$2" = missing ] && expect="$SB/tx dir22/absent.jsonl"
-    rm -f "$out"
-    b22payload "$2" | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$SB/home22" OUT22="$out" DHX_SCHEDULE_CACHE_DIR="$SB/sc22" \
-      DHX_SCHEDULE_RENDERER="$SB/render22.cjs" bash "$1" >/dev/null 2>&1
-    node "$SB/check22.cjs" "$2" "$out" "$expect" "$SZ22"
-  }
-  for scen22 in full missing empty omitted; do
-    why22=$(b22 "$PROMPT_SHIM" "$scen22") && check "[B22:$scen22] renderer argv carries exactly the transcript flags (case: $scen22)" ok \
-      || check "[B22:$scen22] renderer argv carries exactly the transcript flags (case: $scen22)" fail "$why22"
-  done
-  # The standing mutants. mutate22 <name> <from> <to>: a copy of the shim with ONE exact edit.
-  mutate22() {
-    node -e '
-      const fs = require("fs"); const [src, dst, from, to] = process.argv.slice(1);
-      const s = fs.readFileSync(src, "utf8"); const n = s.split(from).length - 1;
-      if (n !== 1) { console.log("anchor matched " + n + " times"); process.exit(1); }
-      fs.writeFileSync(dst, s.replace(from, to));' "$PROMPT_SHIM" "$SB/mut22-$1.sh" "$2" "$3"
-  }
-  mut22() { # <name> <scenario that must fail> <from> <to>
-    local why
-    if ! why=$(mutate22 "$1" "$3" "$4"); then
-      check "[B22m:$1] mutant fails the $2 check" fail "mutation not applied: $why"
-    elif b22 "$SB/mut22-$1.sh" "$2" >/dev/null; then
-      check "[B22m:$1] mutant fails the $2 check" fail "the broken shim PASSED — the check cannot fail"
-    else
-      check "[B22m:$1] mutant fails the $2 check" ok
-    fi
-  }
-  mut22 no-forward full '  RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")
-' ''
-  mut22 empty-flag empty 'if [ -n "${TRANSCRIPT:-}" ]; then
-  RENDER_ARGS+=' 'if true; then
-  RENDER_ARGS+='
-  mut22 unquoted full 'RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")' 'RENDER_ARGS+=(--transcript-path $TRANSCRIPT)'
-else
-  echo "SKIP [B22] transcript flags — jq/node absent"
-fi
+# [B22] (the prompt shim's transcript path and offset, HP-089) retired with the shim, 2026-12-03:
+# only that shim forwarded them.
 
-# [B23] THE SESSION'S cwd REACHES THE RENDERER FROM BOTH MODEL-FACING LEGS, ON EVERY CALL
+# [B23] THE SESSION'S cwd REACHES THE RENDERER FROM THE CONTEXT LEG, ON EVERY CALL
 # (cross-repo 45.1-15; D-02, D-51). The renderer (45.1-07) keys its mode on the flag's PRESENCE: no
 # `--cwd` is the legacy list of every repository's due items; `--cwd` with any value, the empty
 # string included, is the block scoped to the session's repository, and an unresolvable value fails
 # closed to the count line plus `session repo unknown`. So a shim that sent the flag only when the
-# payload had a cwd would hand a cwd-less payload every repository's items.
+# payload had a cwd would hand a cwd-less payload every repository's items. Leg A (the prompt shim)
+# retired with it, 2026-12-03; leg B, the context shim, is what remains.
 #   B23a  argv through a stub renderer: `--cwd` exactly once, last, carrying the payload's value byte
 #         for byte (spaces, a quote, non-ASCII); `--cwd ''` for a payload with no cwd key.
 #   B23b  end to end through the REAL cross-repo renderer (DHX_PROBE_XR_ROOT, B17's seam) over a
 #         fixture store: a cwd inside the own repository lists only its claude/either items under
 #         one count line; no cwd lists no item and says `session repo unknown`.
-#   B23c  legacy control: the renderer called with NO flag lists every item, so B23b's filtering is
-#         the flag's doing, not the fixture's.
-#   B23m  standing mutants: a copy of each shim that omits the flag on an empty value must FAIL
+#   B23c  legacy control: the renderer's `context` mode called with NO flag lists every item, so
+#         B23b's filtering is the flag's doing, not the fixture's. (It called `prompt` mode until
+#         2026-12-03; the two modes share the scope rule, sessionScope.)
+#   B23m  standing mutant: a copy of the shim that omits the flag on an empty value must FAIL
 #         B23a's no-cwd check; each mutation asserts its anchor matched exactly once.
 if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
   printf '%s\n' "require('fs').writeFileSync(process.env.OUT23, JSON.stringify(process.argv.slice(2)));" > "$SB/render23.cjs"
@@ -1578,10 +1476,9 @@ if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
   mkdir -p "$RS23/home23/.claude" "$OWN23/.git" "$OTHER23/.git" "$CWD23"
   ST23="$RS23/schedule23.json"
   # b23payload <leg> <case>: `with` carries CWD23, `without` has no cwd key at all. The context leg
-  # is a resume (startup and clear withhold the list), the prompt leg carries a prompt.
+  # is a resume (startup and clear withhold the list).
   b23payload() {
-    local base='{session_id:"s23",prompt:"x"}'
-    [ "$1" = context ] && base='{session_id:"s23",source:"resume"}'
+    local base='{session_id:"s23",source:"resume"}'
     case "$2" in
       with)    jq -cn --arg c "$CWD23" "$base + {cwd:\$c}" ;;
       without) jq -cn "$base" ;;
@@ -1627,9 +1524,8 @@ if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
       check "[B23m:$2] a $2 shim that omits --cwd on an empty value fails the no-cwd check" ok
     fi
   }
-  # b23text <leg> <shim stdout> → the model-facing text: the prompt leg's additionalContext, the
-  # context leg's plain text as printed.
-  b23text() { if [ "$1" = prompt ]; then printf '%s' "$2" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; else printf '%s' "$2"; fi; }
+  # b23text <leg> <shim stdout> → the model-facing text: the context leg's plain text as printed.
+  b23text() { printf '%s' "$2"; }
   b23lists() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 
   XR23="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
@@ -1681,23 +1577,6 @@ N23EOF
     fi
   }
 
-  # Leg A — the prompt shim.
-  for c23 in with without; do
-    why23=$(b23a "$PROMPT_SHIM" prompt "$c23") && check "[B23a:prompt:$c23] the prompt shim passes --cwd once, last, byte for byte (case: $c23)" ok \
-      || check "[B23a:prompt:$c23] the prompt shim passes --cwd once, last, byte for byte (case: $c23)" fail "$why23"
-  done
-  mut23 "$PROMPT_SHIM" prompt 'RENDER_ARGS+=(--cwd "${CWD:-}")' '[ -n "${CWD:-}" ] && RENDER_ARGS+=(--cwd "${CWD:-}")'
-  if [ "$B23E2E" = 1 ]; then
-    b23e2e "$PROMPT_SHIM" prompt
-    t23=$(env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$RS23/home23" DHX_SCHEDULE_STORE="$ST23" DHX_SCHEDULE_CACHE_DIR="$RS23/sc23c" \
-      node "$R23" prompt --session-id s23c --event-hash 0123456789abcdef 2>/dev/null </dev/null | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
-    if b23lists "$t23" 'B23 own claude item' && b23lists "$t23" 'B23 own either item' \
-       && b23lists "$t23" 'B23 own human item' && b23lists "$t23" 'B23 other claude item'; then
-      check "[B23c] legacy control: the renderer with no --cwd flag lists all four fixture items" ok
-    else
-      check "[B23c] legacy control: the renderer with no --cwd flag lists all four fixture items" fail "$(printf '%s' "$t23" | head -c 300)"
-    fi
-  fi
   # Leg B — the context shim, driven directly as session-start-schedule.sh's child would run it.
   for c23 in with without; do
     why23=$(b23a "$CTX_SHIM" context "$c23") && check "[B23a:context:$c23] the context shim passes --cwd once, last, byte for byte (case: $c23)" ok \
@@ -1706,6 +1585,14 @@ N23EOF
   mut23 "$CTX_SHIM" context '--source "$SOURCE" --cwd "$CWD"' '--source "$SOURCE" ${CWD:+--cwd "$CWD"}'
   if [ "$B23E2E" = 1 ]; then
     b23e2e "$CTX_SHIM" context
+    t23=$(env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$RS23/home23" DHX_SCHEDULE_STORE="$ST23" DHX_SCHEDULE_CACHE_DIR="$RS23/sc23c" \
+      node "$R23" context --session-id s23c --event-hash 0123456789abcdef --session-key fedcba9876543210 --source resume 2>/dev/null </dev/null)
+    if b23lists "$t23" 'B23 own claude item' && b23lists "$t23" 'B23 own either item' \
+       && b23lists "$t23" 'B23 own human item' && b23lists "$t23" 'B23 other claude item'; then
+      check "[B23c] legacy control: the renderer's context mode with no --cwd flag lists all four fixture items" ok
+    else
+      check "[B23c] legacy control: the renderer's context mode with no --cwd flag lists all four fixture items" fail "$(printf '%s' "$t23" | head -c 300)"
+    fi
     for s23 in startup clear; do
       t23=$(b23run "$CTX_SHIM" context "$s23" "$R23" /dev/null "$RS23/sc23b-context-$s23")
       [ -z "$t23" ] && check "[B23b:context:$s23] a $s23 payload carrying a cwd is still withheld (empty output)" ok \
@@ -1727,7 +1614,10 @@ fi
 # its 120 s dispatch grace window so an unpaired record is scored instead of held PENDING.
 # B25a/B25b are RED against the pre-fix writers (ec8f7104 copies via the *_OVERRIDE seams above):
 # records land and health names the hand-run sessions DEAD. B25c/B25d are the controls: a real-fire
-# environment still writes, and the same health read DOES see an unpaired prompt record as DEAD.
+# environment still writes, and the same health read DOES see an unpaired session-start record as
+# DEAD. Health has no prompt row since 2026-12-03 (cross-repo removed `leg-prompt` with the prompt
+# leg), so B25b reads the session-start row alone and B25d's DEAD control moved to it; B25a still
+# covers the registry writer's hand runs, whose records the plugin-load check reads.
 XR25="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
 R25="$XR25/scripts/schedule/dhx-schedule-render.cjs"; D25="$XR25/scripts/schedule/dhx-schedule-driver.cjs"
 if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
@@ -1760,13 +1650,12 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
     check "[B25a] hand runs of both writers write nothing into the unredirected roots" fail \
       "reference=${REF25:-?} schedule=${SCH25:-?} files='$(find "$H25/.cache/dhx" -type f -name '*.json' 2>/dev/null | sed "s|$H25/||" | head -3 | tr '\n' ' ')'"
   fi
-  HP25=$(health25 "$H25" prompt); HS25=$(health25 "$H25" session-start)
-  case "$HP25
-$HS25" in *': DEAD '*|*': MISSING-REFERENCE '*) DEAD25=1 ;; *) DEAD25=0 ;; esac
-  if [ "$HP25" != ERR ] && [ "$HS25" != ERR ] && [ "$DEAD25" -eq 0 ]; then
-    check "[B25b] the health verb, past its grace window, scores no hand-run session DEAD or MISSING-REFERENCE on either leg" ok
+  HS25=$(health25 "$H25" session-start)
+  case "$HS25" in *': DEAD '*|*': MISSING-REFERENCE '*) DEAD25=1 ;; *) DEAD25=0 ;; esac
+  if [ "$HS25" != ERR ] && [ "$DEAD25" -eq 0 ]; then
+    check "[B25b] the health verb, past its grace window, scores no hand-run session DEAD or MISSING-REFERENCE on the session-start leg" ok
   else
-    check "[B25b] health scores no hand-run session DEAD" fail "prompt='$(printf '%s' "$HP25" | head -c 160)' session-start='$(printf '%s' "$HS25" | head -c 160)'"
+    check "[B25b] health scores no hand-run session DEAD" fail "session-start='$(printf '%s' "$HS25" | head -c 160)'"
   fi
   # --- the controls: a real fire (env id == stdin id) under the same unredirected fixture
   C25="$SB/home25c"; home25 "$C25"
@@ -1781,10 +1670,16 @@ $HS25" in *': DEAD '*|*': MISSING-REFERENCE '*) DEAD25=1 ;; *) DEAD25=0 ;; esac
   else
     check "[B25c] control: a real fire still writes its reference record" fail "prompt=${CP25:-?} session-start=${CS25:-?}"
   fi
-  CHP25=$(health25 "$C25" prompt)
-  case "$CHP25" in
-    *"session $KP25: DEAD"*) check "[B25d] control: the same health read scores an unpaired real-fire prompt record DEAD (B25b is not vacuous)" ok ;;
-    *) check "[B25d] control: health scores an unpaired prompt record DEAD" fail "prompt='$(printf '%s' "$CHP25" | head -c 200)'" ;;
+  # B25d: a real fire of the pair hook with its renderer ABSENT leaves a reference record with no
+  # schedule partner, which the session-start row must score DEAD — so B25b's clean read is not a
+  # row that cannot say DEAD at all.
+  ss25 probe-b25-s-dead | e25 HOME="$C25" CLAUDE_CODE_SESSION_ID=probe-b25-s-dead DHX_SCHEDULE_RENDERER="$SB/absent-renderer-25.cjs" \
+    timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
+  KD25=$(k25 probe-b25-s-dead)
+  CHS25=$(health25 "$C25" session-start)
+  case "$CHS25" in
+    *"session $KD25: DEAD"*) check "[B25d] control: the same health read scores an unpaired real-fire session-start record DEAD (B25b is not vacuous)" ok ;;
+    *) check "[B25d] control: health scores an unpaired session-start record DEAD" fail "session-start='$(printf '%s' "$CHS25" | head -c 200)'" ;;
   esac
 else
   echo "SKIP [B25] hand-run gate — sha256sum/jq/node or the cross-repo renderer/driver absent on this host"

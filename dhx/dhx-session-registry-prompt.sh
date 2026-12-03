@@ -72,11 +72,17 @@ fi
 [ -n "$UUID" ] || exit 0
 [ -n "$CWD" ] || CWD="$PWD"
 
-# --- /dhx:schedule liveness reference beat (cross-repo phase 40, D-03/D-22/D-28) ----------
-# ABOVE the idempotency exit below, deliberately: this must fire on EVERY prompt, not once
-# per session, or the per-session comparison reports the schedule leg dead in every long
-# session. Warning sign that this got moved: a session's record directory never holds more
-# than one file however many prompts it takes.
+# --- per-prompt reference record: the plugin-load check's witness --------------------------
+# Born as the /dhx:schedule liveness reference beat (cross-repo phase 40, D-03/D-22/D-28). Its
+# schedule partner, dhx-schedule-prompt.sh, retired on 2026-12-03 and the health verb's prompt row
+# went with it; the record stays because dhx/dhx-guard-load-assert.sh reads it as its proof that
+# the plugin channel loaded (its states 4 and 5: a fork or a resume-mint, which get no SessionStart).
+# ABOVE the idempotency exit below, deliberately: this must fire on EVERY prompt, not once per
+# session, because that check scopes its evidence to the current invocation and the previous
+# prompt; a once-per-session record leaves every later invocation of a long-lived id without a
+# witness. Warning sign that this got moved: a session's record directory never holds more than
+# one file however many prompts it takes. Retention: the schedule GC deletes these records
+# 7 days plus a 1-day margin after they are written.
 # One ~200-byte write; no lock, no directory scan; every failure path silent.
 # Root = DHX_HOOKS_CACHE_DIR, else `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else the literal default —
 # the cross-repo reader's store.resolveHooksCacheDir() rule, case for case. The middle case
@@ -88,18 +94,17 @@ if [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_HOOKS_CACHE_DIR"
 elif [ -n "${DHX_SCHEDULE_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_SCHEDULE_CACHE_DIR/.hooks"
 else _SCH_HB_ROOT="$HOME/.cache/dhx/hooks"; fi
 _SCH_HB_DIR="$_SCH_HB_ROOT/prompt"
-# ELIGIBILITY PARITY with dhx/dhx-schedule-prompt.sh: that shim exits on a non-empty
-# `.agent_id` and on an empty `.session_id` before it writes anything. Per-occurrence counting
-# would turn ONE such asymmetric fire into a reference record with no schedule counterpart —
-# DEAD for an otherwise healthy session — so this writer applies the SAME predicate, from the
-# SAME jq extraction, before writing. The session key is therefore digested from `.session_id`
-# alone (never the transcript-basename fallback $UUID carries), exactly as the shim keys it.
+# ELIGIBILITY: no record on a non-empty `.agent_id` or an empty `.session_id`. The retired prompt
+# shim applied the same predicate, so the two legs paired one for one; the plugin-load check now
+# relies on it — it treats a subagent payload as no witness (its residuals) and keys on the same
+# session digest. The session key is therefore digested from `.session_id` alone (never the
+# transcript-basename fallback $UUID carries), as dhx-guard-load-assert.sh keys it.
 # The block still sits ABOVE the `case "$TRANSCRIPT"` subagent guard and the idempotency exit
 # below: only the predicate moved here; the position did not and must not.
 # NUL-framed, NOT `@tsv` + `IFS=$'\t' read`: TAB is IFS whitespace, so an EMPTY session_id
 # collapsed and the agent id became the session key — a record written for a key that must
 # not exist (docs/decisions.md 2026-09-25 row). A field carrying NUL makes jq error -> both
-# empty -> no beat, the shim's own outcome for that payload.
+# empty -> no beat.
 { IFS= read -r -d '' _SCH_SID; IFS= read -r -d '' _SCH_AGENT; } < <(printf '%s' "$INPUT" | jq -j '
   def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL in field") else . end;
   (.session_id | f), "\u0000", (.agent_id | f), "\u0000"' 2>/dev/null) || { _SCH_SID=""; _SCH_AGENT=""; }
@@ -115,8 +120,9 @@ _dhx_digest16() {
   fi
 }
 _SCH_HB_KEY=""
-# QW_CELL=1 (a measured quota cell's client, 2026-09-23): the shim exits silent on it, so the
-# reference beat is skipped on it too — the same parity, one more term.
+# QW_CELL=1 (a measured quota cell's client, 2026-09-23): no record either. The term began as
+# parity with the prompt shim's silent exit; the plugin-load check lists it among the shapes where
+# this witness does not testify.
 if [ -z "${_SCH_AGENT:-}" ] && [ -n "${_SCH_SID:-}" ] && [ "${QW_CELL:-}" != "1" ]; then
   _SCH_HB_KEY=$(_dhx_digest16 "$_SCH_SID") || _SCH_HB_KEY=""
 fi
@@ -128,18 +134,20 @@ _SCH_ENV_KEY=""
 # when CLAUDE_CODE_SESSION_ID is non-empty and its digest equals the stdin session digest. Every real
 # fire agrees (every live reference record on disk, measured 2026-11-11: HP-109, the observation
 # cross-repo XR-40 D-28 asked for); a hand run does not (a fresh stdin id under a CC Bash tool, or no env id in a plain
-# terminal). Its schedule partner is a separately registered hook a hand run never invokes, so an
-# ungated hand run left a reference record health scored DEAD in the live cache. A redirected run
+# terminal). While the prompt shim was live (until 2026-12-03) its schedule partner was a separately
+# registered hook a hand run never invokes, so an ungated hand run left a reference record health
+# scored DEAD in the live cache; today it would leave a stray witness for a session id that never
+# loaded the plugin. A redirected run
 # (fixtures, probes) is not gated: it writes where it was pointed. Probe: probe-schedule-wiring.sh [B25].
 if [ -n "$_SCH_HB_KEY" ] && [ -z "${DHX_HOOKS_CACHE_DIR:-}" ] && [ -z "${DHX_SCHEDULE_CACHE_DIR:-}" ] \
    && { [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] || [ "$_SCH_ENV_KEY" != "$_SCH_HB_KEY" ]; }; then
   _SCH_HB_KEY=""
 fi
 # The EVENT digest: the RAW payload this hook already holds. `$(cat)` above already stripped
-# trailing newlines — that is the canonicalisation, and the Node side strips identically. The
-# two sides therefore agree WITHOUT any inter-hook communication, which the execution model
-# forbids. Never compare beat timestamps: hooks on one event run concurrently, so a healthy
-# leg's beat can legitimately be older than this one.
+# trailing newlines — that is the canonicalisation, and the Node side strips identically. It paired
+# this record with the retired prompt shim's schedule record WITHOUT any inter-hook communication,
+# which the execution model forbids; the record keeps it because cross-repo `validateRecord` (the
+# schema the collector reads) requires the field.
 _SCH_EV_KEY=$(_dhx_digest16 "$INPUT") || _SCH_EV_KEY=""
 # RECORD LAYOUT (schema_version 2 — cross-repo docs/research/2026-08-23-dhx-schedule-beat-record-
 # layout-and-gc-design.md §1-§2): one directory per session, one IMMUTABLE file per occurrence,
