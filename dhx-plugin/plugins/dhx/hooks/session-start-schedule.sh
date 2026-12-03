@@ -11,7 +11,7 @@
 # the list shared one attachment with every advisory child, and a long advisory run hid it behind
 # the preview — on a resume or compact the model then had no copy until the next prompt (cross-repo
 # .planning/backlog/2026-10-06-schedule-sessionstart-output-own-hook-attachment.md). Alone, this
-# attachment is the list (RENDER_MAX_CHARS, 4,000) or nothing.
+# attachment is the list (the compact form's 2,000-character backstop) or nothing.
 #
 # WHY THE PAIR MOVED TOGETHER, NOT THE SHIM ALONE: the health verb pairs the reference record with
 # the renderer's schedule record per session DIRECTORY key and per event digest, and its grace

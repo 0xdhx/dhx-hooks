@@ -14,7 +14,7 @@
 # WHY IT WAS RETIRED. This was the per-prompt delivery leg of /dhx:schedule: it ran the
 # cross-repo renderer's `prompt` mode on every UserPromptSubmit (a Node start per prompt,
 # 380-590 ms hand-timed) to re-send the due list when it changed. The operator retired it
-# (rulings 1, 9 and 10 of the record above): the due list now arrives once per session at
+# (rulings 1, 9 and 10 of the record above): the due list now arrives at every
 # SessionStart, on all four sources, capped, through dhx-schedule-context.sh. The reference
 # record dhx-session-registry-prompt.sh writes per prompt stays: the plugin-load check
 # dhx-guard-load-assert.sh reads it. The last implementation is kept byte for byte as the
