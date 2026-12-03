@@ -11,6 +11,10 @@
 #   git -C ~/repos/hooks show $S:scripts/install-managed-mods.sh    # review, with git show $S
 #   bash <(git -C ~/repos/hooks show $S:scripts/install-managed-mods.sh) $S
 #
+# Once installed, the short form runs the same commit's bytes: `/usr/local/bin/dhx-mods-install <sha>`
+# (scripts/dhx-mods-install, which step 3 below installs root-owned; under 70 characters for a phone
+# paste, a fixed PATH and its own `sudo`). Always by its absolute path.
+#
 # Run as yourself: it calls sudo for each step and refuses to start as root. What root installs
 # comes from <sha> only: /opt/dhx-mods from `git archive <sha> mods`, each drop-in from
 # `git show <sha>:config/managed-settings.d/<name>`. The checks run unprivileged from the working
@@ -33,7 +37,10 @@
 #      validated as a JSON object, installed 0644, removed again if the policy stops reading 'on'.
 #      A drop-in already identical is left alone; one installed but absent from <sha> is reported by
 #      check, never removed.
-#   3. deploy-managed-mods.sh check.
+#   3. The launcher: <sha>'s scripts/dhx-mods-install copied to /usr/local/bin/dhx-mods-install,
+#      root-owned 0755, staged beside it and moved into place, when missing or different. A commit
+#      without the file leaves an installed one alone (check reports it).
+#   4. deploy-managed-mods.sh check.
 #
 # Exit 0 installed and check clean · 1 refused (step 0 included), a step failed, or check reports
 # drift · 2 usage.
@@ -43,6 +50,7 @@ REPO="${DHX_HOOKS_REPO:-$HOME/repos/hooks}"
 OPT="${DHX_MODS_OPT:-/opt/dhx-mods}"
 P="$(dirname "$OPT")/.$(basename "$OPT")"   # staging + previous copy sit beside $OPT
 ETC="${DHX_MODS_ETC:-/etc/claude-code/managed-settings.d}"
+LAUNCHER="${DHX_MODS_LAUNCHER:-/usr/local/bin/dhx-mods-install}"
 DEPLOY="$REPO/scripts/deploy-managed-mods.sh"
 
 [ "$(id -u)" -ne 0 ] || { echo "install: run as yourself, not root; it calls sudo per step" >&2; exit 2; }
@@ -67,7 +75,11 @@ else
   if [ -n "$newer" ]; then
     m=$(git -C "$REPO" rev-parse --short=12 main)
     { echo "install: REFUSED — local main carries mods commits that ${sha:0:12} lacks:"; sed 's/^/  /' <<<"$newer"
-      echo "  install main instead: S=$m; bash <(git -C $REPO show \$S:scripts/install-managed-mods.sh) \$S"
+      if git -C "$REPO" cat-file -e "$m:scripts/dhx-mods-install" 2>/dev/null && [ -x "$LAUNCHER" ]; then
+        echo "  install main instead: $LAUNCHER $m"
+      else
+        echo "  install main instead: bash <(git -C $REPO show $m:scripts/install-managed-mods.sh) $m"
+      fi
       echo "  to install ${sha:0:12} on purpose (a downgrade), append --rollback"; } >&2
     exit 1
   fi
@@ -128,8 +140,22 @@ for f in $(git -C "$REPO" ls-tree --name-only "$sha" config/managed-settings.d/ 
   fi
 done
 
-# 3. End state.
-echo "step 3: deploy-managed-mods.sh check"
+# 3. The launcher, from the same commit, staged beside it so the move into place is atomic.
+if git -C "$REPO" cat-file -e "$sha:scripts/dhx-mods-install" 2>/dev/null; then
+  if [ -f "$LAUNCHER" ] && cmp -s "$LAUNCHER" <(git -C "$REPO" show "$sha:scripts/dhx-mods-install"); then
+    echo "step 3: $LAUNCHER already installed, unchanged"
+  else
+    echo "step 3: installing $LAUNCHER"
+    L=$(sudo mktemp "$(dirname "$LAUNCHER")/.dhx-mods-install.XXXXXX") \
+      && git -C "$REPO" show "$sha:scripts/dhx-mods-install" | sudo tee "$L" >/dev/null \
+      && sudo chmod 755 "$L" \
+      && sudo mv -f "$L" "$LAUNCHER" \
+      || { echo "install: $LAUNCHER failed to install" >&2; [ -z "${L:-}" ] || sudo rm -f "$L"; fail=1; }
+  fi
+fi
+
+# 4. End state.
+echo "step 4: deploy-managed-mods.sh check"
 bash "$DEPLOY" check || fail=1
 [ "$fail" -eq 0 ] && echo "install: done. Run /reload-plugins in open sessions; new sessions load the mods at start."
 exit "$fail"
