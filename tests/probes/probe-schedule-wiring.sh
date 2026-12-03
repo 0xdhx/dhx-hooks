@@ -502,19 +502,20 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
     check "[B12] context leg: the renderer's session key matches the reference beat's directory" fail \
       "renderer=${CTX_SK:-none} reference-dir=${REF_DIR:-none}"
   fi
-  # B18 — THE SessionStart `source`, END TO END (2026-10-02). The renderer withholds the due list
-  # on source=startup and source=clear (cross-repo 3a0f92624 / 4191b2a6e) but can only do so if
-  # this shim forwards the payload's `source` as `--source`; before that it ignored the flag and
-  # every startup got the list twice. Reads the B7 pair-hook run above (P2 carries "startup").
+  # B18 — THE SessionStart `source`, END TO END (2026-10-02). The shim forwards the payload's
+  # `source` as `--source`, and the renderer records it on the beat so health counts each source.
+  # It renders the same list on every source since 2026-12-03 (operator ruling 4); from 2026-10-02
+  # until then it withheld startup and clear on this value (cross-repo 3a0f92624 / 4191b2a6e), which
+  # is why the forwarding exists. Reads the B7 pair-hook run above (P2 carries "startup").
   CTX_SRC=$(head -1 "$REC2SRC" 2>/dev/null)
   if [ "$CTX_SRC" = startup ]; then
     check "[B18] context leg: the payload's source reaches the renderer as --source (startup)" ok
   else
     check "[B18] context leg: the payload's source reaches the renderer as --source startup" fail "renderer=${CTX_SRC:-none}"
   fi
-  # B18b — the second withheld source, and the fail-open floor: a value that is not lowercase
-  # letters only (here `CLEAR`) and an absent `source` both reach the renderer as an EMPTY
-  # --source, which renders. Withholding on a value the renderer does not know would be a loss.
+  # B18b — a second source, and the fail-open floor: a value that is not lowercase letters only
+  # (here `CLEAR`) and an absent `source` both reach the renderer as an EMPTY --source, which
+  # renders. The floor outlived the withholding it guarded (2026-12-03): an empty source still renders.
   SRC_SEEN=""
   for _p in '{"session_id":"probe-ctx-0001","source":"clear"}' \
             '{"session_id":"probe-ctx-0001","source":"CLEAR"}' \
@@ -1475,8 +1476,9 @@ if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
   OWN23="$RS23/b23 own"; OTHER23="$RS23/b23 other"; CWD23="$OWN23/it's a dïr ✓"
   mkdir -p "$RS23/home23/.claude" "$OWN23/.git" "$OTHER23/.git" "$CWD23"
   ST23="$RS23/schedule23.json"
-  # b23payload <leg> <case>: `with` carries CWD23, `without` has no cwd key at all. The context leg
-  # is a resume (startup and clear withhold the list).
+  # b23payload <leg> <case>: `with` carries CWD23, `without` has no cwd key at all; both are a
+  # resume. `startup` and `clear` carry CWD23 under that source, and render the same scoped list
+  # since 2026-12-03 (operator ruling 4; [B23b:context:startup|clear]).
   b23payload() {
     local base='{session_id:"s23",source:"resume"}'
     case "$2" in
@@ -1555,13 +1557,18 @@ N23EOF
     echo "SKIP [B23b/B23c] end-to-end cells — cross-repo renderer absent at $XR23"
   fi
   # b23e2e <shim> <leg>: the scoped and the fail-closed render, through the real renderer.
+  # b23scoped <text>: rc 0 when the text is the own-repo scoped list — its claude/either items, no
+  # human or other-repo item, one count line. Shared by `with` and the startup/clear cells.
+  b23scoped() {
+    b23lists "$1" 'B23 own claude item' && b23lists "$1" 'B23 own either item' \
+      && ! b23lists "$1" 'B23 own human item' && ! b23lists "$1" 'B23 other claude item' \
+      && [ "$(printf '%s\n' "$1" | /usr/bin/grep -c "left out of this session's list")" = 1 ] \
+      && b23lists "$1" "2 scheduled items left out of this session's list (1 other repo, 1 human)"
+  }
   b23e2e() {
     local t
     t=$(b23text "$2" "$(b23run "$1" "$2" with "$R23" /dev/null "$RS23/sc23b-$2-with")")
-    if b23lists "$t" 'B23 own claude item' && b23lists "$t" 'B23 own either item' \
-       && ! b23lists "$t" 'B23 own human item' && ! b23lists "$t" 'B23 other claude item' \
-       && [ "$(printf '%s\n' "$t" | /usr/bin/grep -c "left out of this session's list")" = 1 ] \
-       && b23lists "$t" "2 scheduled items left out of this session's list (1 other repo, 1 human)"; then
+    if b23scoped "$t"; then
       check "[B23b:$2:with] a cwd inside the own repo lists only its claude/either items under one count line" ok
     else
       check "[B23b:$2:with] a cwd inside the own repo lists only its claude/either items under one count line" fail "$(printf '%s' "$t" | head -c 300)"
@@ -1595,8 +1602,8 @@ N23EOF
     fi
     for s23 in startup clear; do
       t23=$(b23run "$CTX_SHIM" context "$s23" "$R23" /dev/null "$RS23/sc23b-context-$s23")
-      [ -z "$t23" ] && check "[B23b:context:$s23] a $s23 payload carrying a cwd is still withheld (empty output)" ok \
-        || check "[B23b:context:$s23] a $s23 payload carrying a cwd is still withheld (empty output)" fail "$(printf '%s' "$t23" | head -c 200)"
+      b23scoped "$t23" && check "[B23b:context:$s23] a $s23 payload carrying a cwd lists only its own repo's claude/either items under one count line" ok \
+        || check "[B23b:context:$s23] a $s23 payload carrying a cwd lists only its own repo's claude/either items under one count line" fail "$(printf '%s' "$t23" | head -c 300)"
     done
   fi
 else
