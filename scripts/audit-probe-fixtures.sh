@@ -487,19 +487,27 @@ cat > "$WORK/sock-trap.py" <<'SOCKTRAP'
 # <log> then <label> <socket path> pairs. Binds are relative (chdir first): a long --out path
 # would overflow sun_path's 108 bytes. A created dir is 0700 (tmux refuses any other socket dir).
 # It exits when its parent does, so an interrupted audit leaves no listener behind.
-import os, select, socket, sys
+# One descriptor per trapped socket, and a host can hold over a thousand tmux socket names (a
+# probe killed before its cleanup leaves its socket file; 1,173 on 2026-12-02). So the soft
+# open-file limit is raised to what the binds need (the worker's service runs at 1024), and the
+# loop waits with selectors (epoll), which has no select()'s 1024-descriptor ceiling.
+import os, resource, selectors, socket, sys
 log, pairs = sys.argv[1], sys.argv[2:]
 parent = os.getppid()
-socks = {}
+need = len(pairs) // 2 + 64
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft != resource.RLIM_INFINITY and soft < need:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (need if hard == resource.RLIM_INFINITY else min(need, hard), hard))
+sel = selectors.DefaultSelector()
 for label, path in zip(pairs[0::2], pairs[1::2]):
     d = os.path.dirname(path); os.makedirs(d, mode=0o700, exist_ok=True); os.chdir(d)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(os.path.basename(path)); s.listen(64)
-    socks[s] = label
+    sel.register(s, selectors.EVENT_READ, label)
 with open(log, "a", buffering=1) as f:
     open(log + ".ready", "w").close()
     while os.getppid() == parent:
-        for s in select.select(list(socks), [], [], 1)[0]:
-            c, _ = s.accept(); f.write("DIAL %s\n" % socks[s]); c.close()
+        for key, _ in sel.select(1):
+            c, _ = key.fileobj.accept(); f.write("DIAL %s\n" % key.data); c.close()
 SOCKTRAP
 
 # trap_start <w> <pass> — starts the trap under <w>/trap (TRAP_PID) and builds TRAP_MOUNT, the
