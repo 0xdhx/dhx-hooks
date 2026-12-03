@@ -52,7 +52,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=$(cat)
 [[ -n "$INPUT" ]] || exit 0
-# NUL-framed parse (a TAB-split read collapses an empty field; see dhx-schedule-prompt.sh).
+# NUL-framed parse (a TAB-split read collapses an empty field; see dhx-session-registry-prompt.sh).
 { IFS= read -r -d '' SESSION; IFS= read -r -d '' AGENT_ID; IFS= read -r -d '' EVENT; IFS= read -r -d '' TRANSCRIPT; } < <(printf '%s' "$INPUT" | jq -j '
   def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL") else . end;
   (.session_id | f), "\u0000", (.agent_id | f), "\u0000", (.hook_event_name | f), "\u0000", (.transcript_path | f), "\u0000"' 2>/dev/null) || exit 0

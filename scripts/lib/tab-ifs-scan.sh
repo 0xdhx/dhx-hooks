@@ -22,7 +22,7 @@
 # Whole-line comments are skipped (the converted sites document the defect in comments).
 #
 # THE CORRECT IDIOMS: NUL framing — `jq -j` with "\u0000" after every field, read by
-# `IFS= read -r -d ''` per field (dhx/dhx-schedule-prompt.sh); a delimiter split —
+# `IFS= read -r -d ''` per field (dhx/dhx-session-registry-prompt.sh); a delimiter split —
 # `mapfile -t -d $'\t'` or a first-TAB parameter split (dhx/dhx-duplicate-launch.sh `_split_tab`);
 # or a non-whitespace separator whose byte no field can carry (unit separator, \x1f).
 #

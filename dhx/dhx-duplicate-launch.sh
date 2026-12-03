@@ -137,7 +137,7 @@ INPUT=$(cat)
 case "$INPUT" in *docs/prompts/*) ;; *) exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || exit 0
 
-# One parse for the scalar fields, NUL-framed (the dhx-schedule-prompt.sh shape). NOT `@tsv` +
+# One parse for the scalar fields, NUL-framed (the dhx-session-registry-prompt.sh shape). NOT `@tsv` +
 # `IFS=$'\t' read`: TAB is IFS whitespace, so an EMPTY transcript_path collapsed and every later
 # field shifted left — agent_id landed in CWD and a subagent payload ran as a main session
 # (docs/decisions.md 2026-09-25 row). A field carrying NUL makes jq error; a failed parse exits.
@@ -145,7 +145,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 { IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' TRANSCRIPT; IFS= read -r -d '' CWD; IFS= read -r -d '' AGENT_ID; } < <(printf '%s' "$INPUT" | jq -j '
   def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL in field") else . end;
   (.session_id | f), "\u0000", (.transcript_path | f), "\u0000", (.cwd | f), "\u0000", (.agent_id | f), "\u0000"' 2>/dev/null) || exit 0
-# Subagents fire no UserPromptSubmit (dhx-schedule-prompt.sh, defense in depth). Never slow one.
+# Subagents fire no UserPromptSubmit (defense in depth). Never slow one.
 [ -n "$AGENT_ID" ] && exit 0
 PROMPT=$(printf '%s' "$INPUT" | jq -r '.prompt // ""' 2>/dev/null) || exit 0
 
