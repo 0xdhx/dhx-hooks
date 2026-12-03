@@ -961,6 +961,36 @@
       "file": "hooks/copy-name.ts",
       "old": "{ text: name, surface: 'terminal' }",
       "new": "{ text: name }"
+    },
+    {
+      "name": "no tmux client reads as a failed phone push",
+      "file": "hooks/copy-name.ts",
+      "old": "phone.why === 'not-remote' || phone.why === 'no-tmux'",
+      "new": "phone.why === 'not-remote'"
+    },
+    {
+      "name": "a phone push that went is not mentioned",
+      "file": "hooks/copy-name.ts",
+      "old": "phone.sent ? `copied: ${name} · sent to phone` : skipped",
+      "new": "phone.sent ? `copied: ${name}` : skipped"
+    },
+    {
+      "name": "the phone push is asked unconditionally",
+      "file": "hooks/copy-name.ts",
+      "old": "'--if-phone', '--title'",
+      "new": "'--title'"
+    },
+    {
+      "name": "a helper that could not run reads as a skip",
+      "file": "hooks/copy-name.ts",
+      "old": "catch { return { sent: false, why: 'not-run' } }",
+      "new": "catch { return { sent: false, why: 'not-remote' } }"
+    },
+    {
+      "name": "a PC copy refused hides a phone push that went",
+      "file": "hooks/copy-name.ts",
+      "old": "return phone.sent ? `sent to phone: ${name} · PC copy failed (${pc.reason})` : `copy failed (${pc.reason})`",
+      "new": "return `copy failed (${pc.reason})`"
     }
   ]
 }
