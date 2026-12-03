@@ -901,6 +901,66 @@
       "file": "hooks/register.tsx",
       "old": "tone: d.priority === 'urgent' ? 'warn' : d.priority === 'low' ? 'dim' : null }, [",
       "new": "tone: d.priority === 'urgent' ? 'warn' : null }, ["
+    },
+    {
+      "name": "9 taken even with text in the prompt",
+      "file": "hooks/copy-name.ts",
+      "old": "  if ((await $.prompt.read()).text !== '') return next(e)\n",
+      "new": ""
+    },
+    {
+      "name": "9 taken with ctrl or meta held",
+      "file": "hooks/copy-name.ts",
+      "old": "if (!live || e.ctrl || e.meta) return next(e)",
+      "new": "if (!live) return next(e)"
+    },
+    {
+      "name": "9 taken in a session the band is not live in",
+      "file": "hooks/copy-name.ts",
+      "old": "if (!live || e.ctrl || e.meta) return next(e)",
+      "new": "if (e.ctrl || e.meta) return next(e)"
+    },
+    {
+      "name": "the generated name wins over a /rename",
+      "file": "hooks/parse.ts",
+      "old": "return t.custom ?? t.ai",
+      "new": "return t.ai ?? t.custom"
+    },
+    {
+      "name": "every press rereads the transcript from the start",
+      "file": "hooks/copy-name.ts",
+      "old": "if (!nameScan || nameScan.path !== path)",
+      "new": "if (true)"
+    },
+    {
+      "name": "a two-byte character counts as one byte",
+      "file": "hooks/parse.ts",
+      "old": "c < 0x800 ? 2",
+      "new": "c < 0x800 ? 1"
+    },
+    {
+      "name": "a row still being written is skipped whole",
+      "file": "hooks/parse.ts",
+      "old": "  if (utf8Bytes(text) < length) return { lines: '', bytes: 0 }\n",
+      "new": ""
+    },
+    {
+      "name": "a character a full read cut is skipped with the row",
+      "file": "hooks/parse.ts",
+      "old": "utf8Bytes(text.replace(/\\uFFFD+$/, ''))",
+      "new": "utf8Bytes(text)"
+    },
+    {
+      "name": "the copy toast stays its default time",
+      "file": "hooks/copy-name.ts",
+      "old": "$.ui.toast(msg, { timeoutMs: 3000 })",
+      "new": "$.ui.toast(msg)"
+    },
+    {
+      "name": "the copy names no surface",
+      "file": "hooks/copy-name.ts",
+      "old": "{ text: name, surface: 'terminal' }",
+      "new": "{ text: name }"
     }
   ]
 }
