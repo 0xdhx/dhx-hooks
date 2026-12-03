@@ -889,6 +889,18 @@
       "file": "hooks/parse.ts",
       "old": "(d.field !== 'due_on' && d.field !== 'due_at')",
       "new": "(d.field !== 'due_on')"
+    },
+    {
+      "name": "an urgent due item is uncoloured",
+      "file": "hooks/register.tsx",
+      "old": "tone: d.priority === 'urgent' ? 'warn' : d.priority === 'low' ? 'dim' : null }, [",
+      "new": "tone: d.priority === 'low' ? 'dim' : null }, ["
+    },
+    {
+      "name": "a low due item is not dim",
+      "file": "hooks/register.tsx",
+      "old": "tone: d.priority === 'urgent' ? 'warn' : d.priority === 'low' ? 'dim' : null }, [",
+      "new": "tone: d.priority === 'urgent' ? 'warn' : null }, ["
     }
   ]
 }
