@@ -883,6 +883,12 @@
       "file": "hooks/register.tsx",
       "old": "`copy ${a.label}` : a.label, k, run)",
       "new": "`copy ${a.label}` : a.label, letters.get(goOf(l)?.key ?? ''), run)"
+    },
+    {
+      "name": "an item due at a time of day is ungraded",
+      "file": "hooks/parse.ts",
+      "old": "(d.field !== 'due_on' && d.field !== 'due_at')",
+      "new": "(d.field !== 'due_on')"
     }
   ]
 }
