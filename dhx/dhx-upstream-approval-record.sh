@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-upstream-approval-record.sh — PostToolUse hook (AskUserQuestion matcher)
-# Patterns: HP-009, HP-090
+# Patterns: HP-009, HP-090, HP-116
 #
 # Turns the operator's answer to a /dhx:upstream approval question into the record
 # the upstream writers require before they send anything. The question's text is

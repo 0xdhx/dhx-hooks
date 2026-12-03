@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dhx-upstream-approval-record.py — analyzer behind dhx-upstream-approval-record.sh (PostToolUse:AskUserQuestion).
-Patterns: HP-009, HP-090
+Patterns: HP-009, HP-090, HP-116
 
 Writes one answer record per approval-line question into the host-wide packet store that skills
 `scripts/lib/upstream_packet.py` owns. That module's docstring (STORE, APPROVAL SOURCES) is the contract; its `claim`
