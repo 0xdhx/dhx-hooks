@@ -320,41 +320,44 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # the backlog briefs whose trigger_when keys on a CC version change (cross-repo
 # 2026-08-23-cc-version-bump-has-no-trigger-firing-path: 2.1.235 -> 2.1.241 across five
 # days, six patch bumps, nothing fired — including a /dhx:vet pass auditing those exact
-# triggers). This one is loud exactly once per CHANGE, naming those briefs. Cross-repo-
+# triggers). This one reports exactly once per CHANGE, naming those briefs. Cross-repo-
 # owned (scripts/fleet/cc-version-observer.sh), provisioned into ~/.claude/dhx-tools/ by
 # cross-repo's install-dhx-tools.sh — hence the [ -e ] guard. Filesystem-only (< /dev/null). Fail-open (the observer's own `set +e` + trailing
-# || true). stdout is PRESERVED and is the deliverable — under SessionStart the notice
-# lands in session context; _dhx_child captures stderr only, so wrapping costs it nothing.
-# Silent on no-change and on first-run baseline init; the stamp
-# (~/.local/state/dhx/cc-version-seen) is written only AFTER the notice emits, so a change
-# is announced once rather than once per session. That stamp is machine-wide: the first
-# lane to start after a bump consumes the notice and the others stay silent — accepted,
-# see .planning/backlog/2026-09-17-cc-version-observer-notice-reaches-one-lane-only.md.
-# See docs/decisions.md 2026-09-17 cc-version-observer wiring row.
+# || true). Since 2026-12-04 it hands the transition to the hub (producer `observers`) in
+# ANY session mode, and the hub reaches the operator; its stdout is EMPTY unless the
+# handoff fails, when it prints ONE line saying so. That line is the session-visible
+# fallback, so stdout must NOT be redirected; _dhx_child captures stderr only.
+# Silent on no-change and on first-run baseline init; the machine-wide stamp
+# (~/.local/state/dhx/cc-version-seen) advances only AFTER the hub accepts the record, so a
+# change is handed off once rather than once per session, and a failed handoff retries at
+# the next start. Probe: tests/probes/probe-cc-version-observer-wiring.sh. See
+# docs/decisions.md 2026-09-17 cc-version-observer wiring row and the 2026-12-04 hub-handoff row.
 [ -e ~/.claude/dhx-tools/cc-version-observer.sh ] && _dhx_child cc-version-observer bash ~/.claude/dhx-tools/cc-version-observer.sh < /dev/null || true
 # Host git version-CHANGE observer (2026-10-19). The cc-version-observer's sibling for the
 # host's git: the fleet reftxn guard keys on git lock behaviour git does not document, so
 # every host git upgrade owes a positive-control self-test, and the upgrade is an operator
-# apt action that nothing followed up. Once per change, in the first attended session, it
-# prints the self-test command and names every fleet brief whose trigger_when keys on a git
-# upgrade. Cross-repo-owned (scripts/fleet/git-version-observer.sh), provisioned into
+# apt action that nothing followed up. Once per change, in any session mode, it hands the hub
+# a notice giving the self-test command and naming every fleet brief whose trigger_when keys
+# on a git upgrade. Cross-repo-owned (scripts/fleet/git-version-observer.sh), provisioned into
 # ~/.claude/dhx-tools/ by cross-repo's install-dhx-tools.sh — [ -e ] guard, same shape as the
-# line above. stdout is the deliverable and must NOT be redirected; _dhx_child captures
-# stderr only. Probe: tests/probes/probe-git-version-observer-wiring.sh (runs THIS dispatcher
-# in bwrap). See docs/decisions.md 2026-10-19 git-version-observer wiring row.
+# line above. stdout is empty unless the hub handoff fails; that one line must reach the
+# session, so stdout must NOT be redirected; _dhx_child captures stderr only. Probe:
+# tests/probes/probe-git-version-observer-wiring.sh (runs THIS dispatcher in bwrap). See
+# docs/decisions.md 2026-10-19 git-version-observer wiring row and the 2026-12-04 hub-handoff row.
 [ -e ~/.claude/dhx-tools/git-version-observer.sh ] && _dhx_child git-version-observer bash ~/.claude/dhx-tools/git-version-observer.sh < /dev/null || true
 # Recovery-net observer (2026-10-20, operator decision S5). cross-repo's Layer 2 snapshots
 # uncommitted work into refs/wip from a core.fsmonitor trigger that never fails a git command, so
 # its failures are silent by design. This observer reads them from outside: fail events per wired
 # repo over 7 days, and wiring faults on every enrolled repo (a non-local core.fsmonitor /
 # core.hooksPath, extensions.worktreeConfig left set, a trigger not root-owned or off its manifest
-# digest). Once per change for the worse, in an attended session, it prints a notice; every run
-# rewrites ~/.cache/dhx/recovery-net.json, which the statusline's `rnet:` tokens read. At most once
-# a day it launches the snapshot pruner detached. Cross-repo-owned
-# (scripts/fleet/recovery-net-observer.sh), provisioned into ~/.claude/dhx-tools/ — [ -e ] guard,
-# same shape as the line above; stdout is the deliverable and must NOT be redirected. Probe:
-# tests/probes/probe-recovery-net-observer-wiring.sh (runs THIS dispatcher in bwrap). See
-# docs/decisions.md 2026-10-20 recovery-net observer row.
+# digest). On a change for the worse, in any session mode, it fires a hub alert (`rnet:<hash>`)
+# and closes it once the net is clear; every run rewrites ~/.cache/dhx/recovery-net.json, which
+# the statusline's `rnet:` tokens read. At most once a day it launches the snapshot pruner
+# detached. Cross-repo-owned (scripts/fleet/recovery-net-observer.sh), provisioned into
+# ~/.claude/dhx-tools/ — [ -e ] guard, same shape as the line above; stdout is empty unless a
+# hub call fails, and that one line must reach the session, so stdout must NOT be redirected.
+# Probe: tests/probes/probe-recovery-net-observer-wiring.sh (runs THIS dispatcher in bwrap). See
+# docs/decisions.md 2026-10-20 recovery-net observer row and the 2026-12-04 hub-handoff row.
 [ -e ~/.claude/dhx-tools/recovery-net-observer.sh ] && _dhx_child recovery-net-observer bash ~/.claude/dhx-tools/recovery-net-observer.sh < /dev/null || true
 # CC permission circuit-breaker DRIFT MONITOR (2026-09-04). Sibling to the version observers
 # above: they report WHICH build runs; this one asserts that the build's bypass-immune
