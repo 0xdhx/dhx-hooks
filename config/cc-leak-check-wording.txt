@@ -4,7 +4,7 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.334
+# baseline-build: 2.1.336
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
@@ -47,6 +47,7 @@ lit agent-notification-builder "\"overage\""
 lit agent-notification-builder "\"parent\""
 lit agent-notification-builder "\"running\""
 lit agent-notification-builder "\"task-not-in-registry\""
+lit agent-notification-builder "\"task-notification\""
 lit agent-notification-builder "\"user\""
 lit agent-notification-builder "\"warn\""
 lit agent-notification-builder "\"was stopped by Claude\""
@@ -104,12 +105,13 @@ lit async-agent-launch-result "`\nworktreeBranch: ${}`"
 lit async-agent-launch-result "`\nworktreePath: ${}${}`"
 lit bash-background-renderer "\" \""
 lit bash-background-renderer "\"If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that \\u2014 so do not end your turn to wait for it; if you need its result, wait for it before giving your final response.\""
-lit bash-background-renderer "\"If it exits while you are still working you will be notified. After your reply you may not hear of it until the user writes again, and it will likely be stopped a few minutes later, so if you need its result, wait for it before you reply.\""
 lit bash-background-renderer "\"No output had been read from it when it was moved. A program that buffers its output, or a pipe into one such as tail, can keep the output file empty until the command finishes.\""
 lit bash-background-renderer "\"You will be notified when it completes \\u2014 do not poll that file or sleep while waiting.\""
 lit bash-background-renderer "\"You will be notified when it completes, even after your final response, unless this session goes idle first, so if you need its result, wait for it before you reply.\""
 lit bash-background-renderer "\"You will be notified when it completes. Until then it has not finished, whatever its output shows, so do not start a step that needs its result.\""
 lit bash-background-renderer "\"You will be notified when it completes.\""
+lit bash-background-renderer "\"\""
+lit bash-background-renderer "\"it must finish or \""
 lit bash-background-renderer "\"tengu_modular_pearl\""
 lit bash-background-renderer "`${} the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`"
 lit bash-background-renderer "`Command did not complete within its ${}s timeout and was moved to the background (ID: ${}). Output is being written to: ${}.`"
@@ -117,6 +119,7 @@ lit bash-background-renderer "`Command running in background with ID: ${}. Outpu
 lit bash-background-renderer "`Command was manually backgrounded by user with ID: ${}. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) after running for ${}s. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: ${}.`"
+lit bash-background-renderer "`If it exits while you are still working you will be notified. After your reply you may not hear of it until the user writes again, and it will likely be stopped a few minutes later, so if ${}you need its result, wait for it before you reply.`"
 lit bash-background-renderer "`It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with ${}.`"
 lit bash-background-renderer "`To check interim output, use ${} on that file path.`"
 lit notification-serializer "\"&lt;\""
@@ -366,7 +369,7 @@ lit sendmessage-resume "`\ne.g. {\"to\": \"${}\", ...}`"
 site origin-merge "_(_)??(_===\"task-notification\"?{kind:\"task-notification\"}:void 0)" 08617bae0575fb83/68
 site origin-merge "var _=(_)=>_.mode===\"task-notification\"?{kind:\"task-notification\"}:void 0" 75940058dfa18933/21
 site origin-session-task "!0,origin:{kind:\"task-notification\",producer:\"session-task\"}" 8b31cdcc2af1837c/103
-site origin-session-task ")_.origin??={kind:\"task-notification\",producer:\"session-task\"}" 73f1a6053f7152f3/548
-site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" 06aa50b8550161f4/430
+site origin-session-task ")_.origin??={kind:\"task-notification\",producer:\"session-task\"}" 57f7fe20fa702d7e/569
+site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" 0d6c0287888ca858/441
 site origin-session-task "?.kind===\"task-notification\"?{..._,producer:\"session-task\"}" 5473161cc2fc1672/22
 site origin-session-task "\"task-notification\"},_={kind:\"task-notification\",producer:\"session-task\"}" 6ee40eb4c53d1ecd/14
