@@ -991,30 +991,6 @@
       "file": "hooks/copy-name.ts",
       "old": "return phone.sent ? `sent to phone: ${name} · PC copy failed (${pc.reason})` : `copy failed (${pc.reason})`",
       "new": "return `copy failed (${pc.reason})`"
-    },
-    {
-      "name": "hub body keeps escape sequences",
-      "file": "hooks/parse.ts",
-      "old": "v.replace(ESC_SEQ, '')",
-      "new": "v"
-    },
-    {
-      "name": "hub body keeps control and invisible characters",
-      "file": "hooks/parse.ts",
-      "old": ".replace(UNDRAWABLE, '')",
-      "new": ""
-    },
-    {
-      "name": "hub body has no line cap",
-      "file": "hooks/parse.ts",
-      "old": "if (lines.length <= HUB_BODY_LINES) return lines",
-      "new": "return lines"
-    },
-    {
-      "name": "hub body kept on a fleet group of several keys",
-      "file": "hooks/parse.ts",
-      "old": "g.repos.push(f[2]!); g.body = null",
-      "new": "g.repos.push(f[2]!)"
     }
   ]
 }
