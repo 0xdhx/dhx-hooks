@@ -768,8 +768,10 @@ function resolveAutoCompact(modelWindow, projectDir, env = process.env, modelId)
 // count (input + cache creation + cache read of the last turn); the percentage
 // is taken against the compaction threshold, or the model window when
 // compaction is off. A payload without token fields falls back to CC's own
-// model-window percentage, unscaled — re-scaling a rounded percentage is the
-// defect this replaced.
+// percentage, unscaled — re-scaling a rounded percentage is the defect this
+// replaced. Since CC 2.1.336 that percentage counts against the auto-compact
+// WINDOW (650k here), not the threshold (617k), so near compaction it reads up
+// to ~4 points lower than the main path; CC's field cannot replace this one.
 function contextMeter(cw, projectDir, env = process.env, modelId) {
   if (!cw) return null;
   const u = cw.current_usage;
