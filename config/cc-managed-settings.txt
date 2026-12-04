@@ -1,4 +1,4 @@
-# baseline-build: 2.1.334
+# baseline-build: 2.1.336
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -165,9 +165,8 @@ filetier function _0(_1){
 filetier if(_1.diskless)return{
 filetier settings:null,errors:[],documentHasPolicyContent:!1,loadState:"absent"}
 filetier ;
-filetier if(_2(_1))return _3(_1.parentManaged??{
-filetier }
-filetier ,_4);
+filetier let _2=_3(_1);
+filetier if(_2!==void 0)return _4(_2,"Claude Desktop's managed settings for this session");
 filetier let _5,_6=new _7,_8=(_9,_10)=>{
 filetier if(_9===_11)return!0;
 filetier if(_5??=_1.asksOrganization?.()===!0,!_5||!_9())return!1;
@@ -197,41 +196,40 @@ filetier ,errors:[]}
 filetier ;
 filetier let _22=_30(_9,_9.settings,_10);
 filetier for(let _31 of _21)if(_9.settings[_31]!==void 0&&_22.settings?.[_31]===void 0)_17.add(_31);
-filetier return _27.set(_10,_32.keys(_22.settings??{
+filetier if(_32(_9.settings)!==void 0&&_32(_22.settings)===void 0)_17.add("forceLoginOrgUUID");
+filetier return _27.set(_10,_33.keys(_22.settings??{
 filetier }
 filetier )),_28.set(_10,_22.errors.slice(_9.errors.length)),_22}
-filetier ),_33=new _7([..._28.values()].flat()),_34=_29.errors.filter((_9)=>_35(_9)&&!_33.has(_9)&&!_18.errors.some((_10)=>_35(_10)&&_10.file===_9.file));
-filetier if(_34.length>0)_21.forEach((_9)=>_17.add(_9));
-filetier let _36=_26([..._18.errors,..._23(_34),..._33],_6,_1.store),_37=_38(_39(_18),_39(_29)),_40=_18.settings??{
+filetier ),_34=new _7([..._28.values()].flat()),_35=_29.errors.filter((_9)=>_36(_9)&&!_34.has(_9)&&!_18.errors.some((_10)=>_36(_10)&&_10.file===_9.file));
+filetier if(_35.length>0)_21.forEach((_9)=>_17.add(_9));
+filetier let _37=_26([..._18.errors,..._23(_35),..._34],_6,_1.store),_38=_39(_40(_18),_40(_29)),_41=_18.settings??{
 filetier }
-filetier ,_41=_29.settings??{
+filetier ,_42=_29.settings??{
 filetier }
-filetier ,_42=!_43({
-filetier ..._18,settings:_40}
+filetier ,_43=!_44({
+filetier ..._18,settings:_41}
 filetier )&&{
 filetier heldOnly:!0}
 filetier ;
-filetier if(_32.keys(_41).length===0)return{
-filetier ..._18,errors:_36,loadState:_37,..._42,lostSignInPins:[..._17]}
+filetier if(_33.keys(_42).length===0)return{
+filetier ..._18,errors:_37,loadState:_38,..._43,lostSignInPins:[..._17]}
 filetier ;
-filetier let _44=_32.keys(_40).length===0,_45=_32.assign({
+filetier let _45=_33.keys(_41).length===0,_46=_33.assign({
 filetier }
-filetier ,..._15.values()),_46={
-filetier ..._44?_41:_47(_48([_40,_41],"merge",!1,0).admin,"parentSettingsBehavior"),..._24(_40,"parentSettingsBehavior"),..._45}
-filetier ,_49=_46,_50=_40;
-filetier for(let[_9,_10]of _27)for(let _20 of _10)if(_20 in _50&&_51(_49[_20],_50[_20]))_36.push({
-filetier file:_9,path:_52(_20),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_52 ( _20 )}" was ignored in ${_52 ( _9 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
+filetier ,..._15.values()),_47={
+filetier ..._45?_42:_48(_49([_41,_42],"merge",!1,0).admin,"parentSettingsBehavior"),..._24(_41,"parentSettingsBehavior"),..._46}
+filetier ,_50=_47,_51=_41;
+filetier for(let[_9,_10]of _27)for(let _20 of _10)if(_20 in _51&&_52(_50[_20],_51[_20]))_37.push({
+filetier file:_9,path:_53(_20),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_53 ( _20 )}" was ignored in ${_53 ( _9 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
 filetier );
 filetier return{
-filetier ..._44?_29:_18,settings:_46,errors:_36,loadState:_37,..._42,lostSignInPins:[..._17],...!_53(_40)&&{
+filetier ..._45?_29:_18,settings:_47,errors:_37,loadState:_38,..._43,lostSignInPins:[..._17],...!_54(_41)&&{
 filetier onlyHeldContent:!0}
-filetier ,settingsNotHeld:_40,heldOffPlugins:_32.keys(_41.enabledPlugins??{
+filetier ,settingsNotHeld:_41,heldOffPlugins:_33.keys(_42.enabledPlugins??{
 filetier }
-filetier ).filter((_9)=>_40.enabledPlugins?.[_9]===void 0),heldAllowLists:_54.filter((_9)=>_41[_9]!==void 0&&_40[_9]===void 0)}
+filetier ).filter((_9)=>_41.enabledPlugins?.[_9]===void 0),heldAllowLists:_55.filter((_9)=>_42[_9]!==void 0&&_41[_9]===void 0)}
 filetier }
-filetier function _0(_1){
-filetier return!1}
-filetier site ,file:()=><inline> x2
+filetier site ,file:()=><inline> x3
 filetier site .file=()=><filetier>( x2
 filetier site .file=()=><inline> x1
 filetier site .file?.()??<filetier>( x7
@@ -381,7 +379,7 @@ heldselect function _0(){
 heldselect if(_1())return _2;
 heldselect return _3().mdm}
 heldselect function _0(){
-heldselect return!1}
+heldselect return _1()!==void 0}
 heldselect function _0(){
 heldselect let _1=_2();
 heldselect {
