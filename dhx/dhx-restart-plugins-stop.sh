@@ -54,8 +54,31 @@ esac
 # `<command-name>/X</command-name>` inside the user-message content (see
 # HP-027 for the verification probe). Anchor on the exact tag form so
 # unrelated mentions in tool results / prose don't false-match.
+#
+# CC 2.1.337+ also reloads without the slash command: a plugin installed while
+# the session is open raises "Turn on the plugin …? … This reloads your
+# plugins, as /reload-plugins does.", and "Turn it on" records one entry
+# {"type":"system","subtype":"informational","content":"Plugins: <ids>
+# installed and active."} and no <command-name> tag (HP-027 2.1.337 addendum).
+# Same window. A cheap grep gates the jq parse so the common Stop stays
+# grep-only; the jq match anchors on type + subtype + the whole content, so
+# the held answer ("<ids>: /reload-plugins to activate.") and the text quoted
+# in any other entry do not fire. `fromjson?` skips a torn last line.
+FIRE=0
 if grep -q '<command-name>/\(reload-plugins\|restart-plugins\)</command-name>' \
        <(tail -n 50 "$TRANSCRIPT" 2>/dev/null); then
+  FIRE=1
+elif grep -q 'installed and active\.' <(tail -n 50 "$TRANSCRIPT" 2>/dev/null) \
+  && jq -e -n -R '[inputs | fromjson? | select(type == "object"
+                     and .type == "system" and .subtype == "informational"
+                     and (.content | type) == "string"
+                     and (.content | test("^Plugins: .+ installed and active\\.$")))]
+                   | length > 0' \
+       < <(tail -n 50 "$TRANSCRIPT" 2>/dev/null) >/dev/null 2>&1; then
+  FIRE=1
+fi
+
+if [[ "$FIRE" == 1 ]]; then
   CACHE_DIR="${HOME}/.cache/dhx"
   mkdir -p "$CACHE_DIR" 2>/dev/null || exit 0
   MARKER="${CACHE_DIR}/plugins-rebaseline-${SESSION_ID}.marker"

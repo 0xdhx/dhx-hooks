@@ -17,12 +17,15 @@
 #   9. backslash session_id rejected
 #  10. empty session_id rejected
 #  11. malformed stdin (non-JSON) → exit 0, no marker (graceful degrade)
+#  13. CC 2.1.337 plugin turn-on (system/informational "Plugins: <ids> installed and active.") → marker
+#  14-16. near-misses: held answer "…: /reload-plugins to activate.", the text in a user/tool_result
+#      entry, the text not at the start of the content → no marker
 #
 # Run: bash tests/probes/probe-restart-plugins-stop-hook.sh
 #
 # Backs:
 #   - docs/decisions.md — restart-plugins Stop-trigger swap row
-#   - docs/hook-patterns.md — HP-026, HP-027
+#   - docs/hook-patterns.md — HP-026, HP-027 (and its 2.1.337 addendum: cases 13-16)
 #   - docs/statusline-wrapper.md — Drift Detection § Marker-driven rebaseline
 
 # SAFE_FOR_LIVE: yes   (mktemp + HOME=$TMP per scenario; transcript fixtures synthesized in $TMP)
@@ -209,6 +212,40 @@ reset_cache
 } > "$TMP/transcript.jsonl"
 run_hook "{\"transcript_path\":\"$TMP/transcript.jsonl\",\"session_id\":\"sess-sigpipe\"}"
 assert_marker_present "[12] post-match pipe-buffer overflow does not lose marker (SIGPIPE+pipefail regression)" "sess-sigpipe"
+
+# [13]-[16] CC 2.1.337's in-session plugin turn-on. A plugin installed while a
+# session is open raises "Turn on the plugin …? … This reloads your plugins, as
+# /reload-plugins does."; "Turn it on" reloads with NO <command-name> tag and
+# records one system/informational line instead. [13] is that line as CC wrote
+# it (reports/2026-12-04-cc-2.1.337-version-triggers/, user-scope cell; only
+# cwd shortened). The near-misses pin the anchor: the held answer ("Not now"
+# → "<ids>: /reload-plugins to activate."), the same text outside a system
+# entry, and the text not at the start of the content.
+reset_cache
+{
+  echo '{"type":"user","message":{"role":"user","content":"say hi"}}'
+  echo '{"parentUuid":"3b5bbdcd-fc7e-45f5-aa75-20b7cf89b2bd","isSidechain":false,"type":"system","subtype":"informational","content":"Plugins: hotload-marker@hotload-mkt installed and active.","isMeta":false,"timestamp":"2026-12-05T03:29:21.366Z","uuid":"f988ba46-f50e-42d4-bbca-2ba917ee7400","level":"notice","userType":"external","entrypoint":"cli","cwd":"/home/u/proj","sessionId":"e45cc3d6-dff8-48ec-adb8-6e422ed2bd64","version":"2.1.337","gitBranch":"HEAD"}'
+  echo '{"type":"user","message":{"role":"user","content":"run the bash command true"}}'
+} > "$TMP/transcript.jsonl"
+run_hook "{\"transcript_path\":\"$TMP/transcript.jsonl\",\"session_id\":\"sess-turnon\"}"
+rc=$?
+[ $rc -eq 0 ] || { echo "FAIL [13] hook exit=$rc"; FAIL=$((FAIL + 1)); }
+assert_marker_present "[13] 2.1.337 plugin turn-on line (system/informational \"Plugins: … installed and active.\") fires" "sess-turnon"
+
+reset_cache
+write_transcript '{"type":"system","subtype":"informational","content":"Plugins: hotload-marker@hotload-mkt: /reload-plugins to activate.","level":"notice","version":"2.1.337"}'
+run_hook "{\"transcript_path\":\"$TMP/transcript.jsonl\",\"session_id\":\"sess-held\"}"
+assert_marker_absent "[14] held answer (\"…: /reload-plugins to activate.\") does not fire"
+
+reset_cache
+write_transcript '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Plugins: hotload-marker@hotload-mkt installed and active."}]}}'
+run_hook "{\"transcript_path\":\"$TMP/transcript.jsonl\",\"session_id\":\"sess-quoted\"}"
+assert_marker_absent "[15] turn-on text inside a user/tool_result entry does not fire"
+
+reset_cache
+write_transcript '{"type":"system","subtype":"informational","content":"Note: Plugins: hotload-marker@hotload-mkt installed and active.","level":"notice"}'
+run_hook "{\"transcript_path\":\"$TMP/transcript.jsonl\",\"session_id\":\"sess-unanchored\"}"
+assert_marker_absent "[16] turn-on text not at the start of the content does not fire"
 
 echo
 echo "$PASS passed, $FAIL failed"
