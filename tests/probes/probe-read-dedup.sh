@@ -114,6 +114,11 @@
 #
 # SAFE_FOR_LIVE: yes   (mktemp cache+data via DHX_READ_DEDUP_STATE_DIR + DHX_READ_DEDUP_DATA_DIR;
 #                       all writes contained in $SBX — both roots are mktemp subdirs)
+# SUITE_TIMEOUT: 90  (172 cells; 2026-12-05: 50.8 s wall / 20.8 CPU-s standalone at load 48 on
+#                     32 cores, and 32-35 s in the validation worker at load ~13. On the 30 s default
+#                     it timed out whenever the load was too low for the runner to extend the budget:
+#                     three of the seven worker attempts that ran it on 2026-12-05, none of which
+#                     touched read-dedup)
 set -uo pipefail
 
 HOOK="${DHX_PROBE_HOOK:-/home/dhx/repos/hooks/dhx/dhx-read-dedup.sh}"
