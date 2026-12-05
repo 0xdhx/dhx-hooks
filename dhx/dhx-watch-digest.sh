@@ -21,8 +21,11 @@
 #                                (write-failed | run-id-mismatch | drift) on an ok/stale view
 #     rows:   [ { block: "action"|"pr", id, url, tag, labels[≤3], subject_key, origin_report,
 #                 polled (ISO, UTC) | null, overdue, action } ],
-#     health: { timer_stale: {fire_at, threshold_hours} | null, polls_degraded, failing_items[],
-#               drift_count, audit_pending },
+#     health: { refresh_stale: {state, at} | null, timer_stale: {fire_at, threshold_hours} | null,
+#               polls_degraded, failing_items[], drift_count, audit_pending },
+#     (refresh_stale, 2026-12-05: non-null when the health cache's last refresh was not ok — the
+#     refresh wrapper kept the previous verdict. timer_stale, polls_degraded and failing_items are
+#     then withheld, so without it a timed-out cache read exactly like a healthy one.)
 #     board:  { status, generated_at (ISO, UTC, seconds) | null, revise: [row], activity: [row + {event}] } }
 #
 # THE BOARD KEY (2026-11-24, cross-repo shape A; steer-point rulings F1/F2 of
@@ -75,6 +78,7 @@
 # probe-watch-health-render.js (health lines), probe-watch-digest-scan.sh (no history, no cursor, the
 # stdin envelope).
 # Emitted lines, in D-11 order (lead token · trigger):
+#   [!] watch health stale · …         refresh_stale          (health cache; last refresh not ok)
 #   [!] watch checker stale · …        timer_stale verdict    (health cache)
 #   [!] watch polls degraded · …       polls_degraded verdict (health cache)
 #   ⚠ N watch item(s) failing: …       failing_items verdict  (health cache)
@@ -257,7 +261,10 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
          then ($hc.computed_at | iso_ts) else null end) as $hct
       | ($hct != null and (now - $hct) >= 0 and (now - $hct) < 3600
          and (($hc.refresh // "ok") == "ok")) as $fresh
-      | { timer_stale: (if $fresh and $hc.timer_stale == true
+      | { refresh_stale: (if ($hc | obj) and ($hc.schema_version == 1 or $hc.schema_version == "1")
+                             and ($hc.refresh | str) != null and $hc.refresh != "ok"
+                          then {state: $hc.refresh, at: ($hc.refresh_at | str)} else null end),
+          timer_stale: (if $fresh and $hc.timer_stale == true
                         then {fire_at: ($hc.timer_fire_at // "never"), threshold_hours: ($hc.timer_stale_threshold_hours // "?")}
                         else null end),
           polls_degraded: ($fresh and $hc.polls_degraded == true),
@@ -346,7 +353,11 @@ RENDER='
   .health as $h
   | ([.rows[] | select(.block == "action")]) as $act
   | ([.rows[] | select(.block == "pr")]) as $pr
-  | (if $h.timer_stale != null then
+  | (if $h.refresh_stale != null then
+       "[!] watch health stale · last refresh \($h.refresh_stale.state)" + (if $h.refresh_stale.at != null then " at \($h.refresh_stale.at)" else "" end)
+       + " — the watch checks below are hidden until a refresh succeeds."
+     else empty end),
+    (if $h.timer_stale != null then
        "[!] watch checker stale · last timer fire \($h.timer_stale.fire_at) (>\($h.timer_stale.threshold_hours)h threshold) — the watch checker may be dead."
      else empty end),
     (if $h.polls_degraded then

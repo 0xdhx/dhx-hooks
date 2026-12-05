@@ -2,7 +2,7 @@
 // probe-watch-health-render.js — exercises the watch-health CACHE CONSUMERS
 // (cross-repo D-08 CONTRACT-01 producer: scripts/watch/dhx-watch-health.cjs) on
 // BOTH hooks-repo render surfaces against fixtured ~/.cache/dhx/dhx-watch-health.json:
-//   - dhx/dhx-watch-digest.sh        — the SessionStart banner (timer_stale /
+//   - dhx/dhx-watch-digest.sh        — the watch board (refresh_stale / timer_stale /
 //                                       polls_degraded / failing-items sections)
 //   - dhx/statusline-wrapper.js      — the front-stack tokens (watch:stale /
 //                                       watch:${N}fail) via readWatchHealth()
@@ -33,6 +33,7 @@ const { makeFakeHome } = require('./_make-fake-home');
 // Banner section markers (unique substrings, schema-stable).
 const BANNER_TIMER_STALE = 'watch checker stale';
 const BANNER_FAILING = 'watch item(s) failing';
+const BANNER_REFRESH_STALE = 'watch health stale';
 // Statusline token markers (no other segment emits `watch:`).
 const TOKEN_STALE = 'watch:stale';
 const WATCH_SIGIL = '⚠ watch?'; // the forbidden render — fail-silent must never produce it
@@ -77,6 +78,23 @@ function runBoth(cache) {
       bannerStatus: bannerRes.status,
       statusline: slRes.stdout || '',
     };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// Run the digest's --json mode against `cache` (null → absent) under a fake $HOME; parsed doc or null.
+function bannerJson(cache) {
+  const tmp = makeFakeHome('dhx-watch-health-probe-');
+  try {
+    if (cache !== null) fs.writeFileSync(path.join(tmp, '.cache', 'dhx', 'dhx-watch-health.json'), cache);
+    const res = spawnSync('bash', [BANNER, '--json'], {
+      input: '',
+      env: { ...process.env, HOME: tmp, DHX_WATCH_DIR: path.join(tmp, 'no-watch-dir') },
+      encoding: 'utf8',
+      timeout: _T5000,
+    });
+    try { return JSON.parse(res.stdout || ''); } catch { return null; }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -164,7 +182,7 @@ function check(name, cond, detail) {
   check('(d) no ⚠ watch? sigil', !r.statusline.includes(WATCH_SIGIL));
 }
 
-// ── (d2) fresh computed_at but the last refresh timed out → banner silent; statusline keeps the
+// ── (d2) fresh computed_at but the last refresh timed out → banner withholds the faults and says why; statusline keeps the
 // last-known faults AND adds watch:? (2026-11-21: scripts/watch-health-refresh.sh keeps
 // the previous verdict with refresh != "ok"; no reader may show it as current) ──
 {
@@ -173,7 +191,7 @@ function check(name, cond, detail) {
     timer_stale: true, polls_degraded: true,
     failing_items: [{ url: 'u', last_failure_reason: 'x', consecutive_failures: 9 }],
   }));
-  check('(d2) banner silent when the last refresh timed out',
+  check('(d2) banner withholds the last-known fault lines when the last refresh timed out',
     !r.banner.includes(BANNER_TIMER_STALE) && !r.banner.includes(BANNER_FAILING)
       && !r.banner.includes('polls degraded'),
     `banner=${JSON.stringify(r.banner)}`);
@@ -181,10 +199,36 @@ function check(name, cond, detail) {
     r.statusline.includes('watch:stale') && r.statusline.includes('watch:1fail') && r.statusline.includes('watch:?')
       && !r.statusline.includes(WATCH_SIGIL),
     `sl=${JSON.stringify(r.statusline)}`);
+  // 2026-12-05 (close review round 1 of the SessionStart latency brief, AC-6): the digest no longer
+  // hides a timed-out refresh behind silence. Text mode prints one stale line; --json carries
+  // health.refresh_stale, so a timed-out cache's document is no longer identical to a healthy one.
+  check('(d2) banner prints the refresh-stale line naming the state',
+    r.banner.includes(BANNER_REFRESH_STALE) && r.banner.includes('last refresh timeout'),
+    `banner=${JSON.stringify(r.banner)}`);
   const ok = runBoth(j({ schema_version: 1, computed_at: FRESH(), refresh: 'ok', timer_stale: true, failing_items: [] }));
   check('(d2) control: refresh ok + fresh → banner shows timer_stale, statusline has no watch:?',
     ok.banner.includes(BANNER_TIMER_STALE) && !ok.statusline.includes('watch:?'),
     `banner=${JSON.stringify(ok.banner)} sl=${JSON.stringify(ok.statusline)}`);
+  check('(d2) control: refresh ok → no refresh-stale line',
+    !ok.banner.includes(BANNER_REFRESH_STALE), `banner=${JSON.stringify(ok.banner)}`);
+  // --json: the stale state is in the document, and healthy differs from timed out.
+  const at = FRESH();
+  const healthy = bannerJson(j({ schema_version: 1, computed_at: at, refresh: 'ok', refresh_at: at, failing_items: [] }));
+  const timedOut = bannerJson(j({ schema_version: 1, computed_at: at, refresh: 'timeout', refresh_at: at, failing_items: [] }));
+  check('(d2) --json: healthy cache → health.refresh_stale null',
+    healthy && healthy.health && healthy.health.refresh_stale === null, `doc=${JSON.stringify(healthy && healthy.health)}`);
+  check('(d2) --json: timed-out cache → health.refresh_stale {state: timeout, at}',
+    timedOut && timedOut.health && timedOut.health.refresh_stale
+      && timedOut.health.refresh_stale.state === 'timeout' && timedOut.health.refresh_stale.at === at,
+    `doc=${JSON.stringify(timedOut && timedOut.health)}`);
+  // The wrapper's no-previous-verdict record: schema_version + refresh only, no computed_at.
+  const bare = runBoth(j({ schema_version: 1, refresh: 'error', refresh_at: at }));
+  check('(d2) no previous verdict (refresh error, no computed_at) → refresh-stale line still prints',
+    bare.banner.includes(BANNER_REFRESH_STALE) && bare.banner.includes('last refresh error'),
+    `banner=${JSON.stringify(bare.banner)}`);
+  const missing = bannerJson(null);
+  check('(d2) --json: no cache → health.refresh_stale null',
+    missing && missing.health && missing.health.refresh_stale === null, `doc=${JSON.stringify(missing && missing.health)}`);
 }
 
 // ── (e) missing / malformed → BOTH silent, neither throws ──
