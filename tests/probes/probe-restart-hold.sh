@@ -11,9 +11,11 @@
 #      UserPromptSubmit and Stop; `# Patterns:` header names HP-117.
 #   B. ARMING: SessionStart resume past MIN_GAP arms; under it disarms; `startup` writes nothing.
 #   C. FRESH SPAWN: a SubagentStart carrying prompt_id passes at once, even armed.
-#   D. HOLD → RELEASE: a restart (no prompt_id) is held; a `<task-notification>` prompt and its
-#      Stop release nothing; a typed prompt lists the held agent by id and marks `prompted`; that
-#      turn's Stop releases, and the hold returns rc 0 within 3 s with its held file gone.
+#   D. HOLD → RELEASE: a restart (no prompt_id) is held; a prompt that OPENS with
+#      `<task-notification>` (leading whitespace allowed) and its Stop release nothing; a typed
+#      prompt lists the held agent by id and marks `prompted` even when it quotes
+#      `<task-notification>` mid-text (RH-1, 2026-12-05); that turn's Stop releases, and the hold
+#      returns rc 0 within 3 s with its held file gone.
 #   E. NOT ARMED: a restart after a short gap passes at once.
 #   F. CANCEL: SIGTERM (TaskStop, the manifest timeout) ends a hold, rc 0, held file removed.
 #   G. CAP: DHX_RESTART_HOLD_MAX ends a hold.
@@ -86,13 +88,13 @@ s=$(date +%s%N); run "$(sub afresh p-123)"; e=$(( ($(date +%s%N) - s) / 1000000 
 # D. hold → notification turn releases nothing → typed prompt → Stop releases
 bghold arestart1; sleep 1.5
 kill -0 "$HP" 2>/dev/null && [ -f "$DIR/held/arestart1" ] && ok "D restart held" || bad "D restart not held"
-run "$(ups '<task-notification><summary>x finished</summary></task-notification>')"
+run "$(ups $'\n<task-notification><summary>x finished</summary></task-notification>')"
 [ -z "$OUT" ] && [ ! -e "$DIR/prompted" ] && ok "D notification prompt: no context, not prompted" || bad "D notification prompt out=$OUT"
 run "$STOPJ"; sleep 1.2
 [ ! -e "$DIR/released" ] && kill -0 "$HP" 2>/dev/null && ok "D notification turn's Stop releases nothing" || bad "D released by a notification turn"
-run "$(ups 'where were we?')"
+run "$(ups 'where were we? and why did the <task-notification> for x say waiting?')"
 ctx=$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
-case "$ctx" in *arestart1*TaskStop*) ok "D typed prompt lists the held agent and TaskStop";; *) bad "D typed prompt context: $OUT";; esac
+case "$ctx" in *arestart1*TaskStop*) ok "D typed prompt quoting <task-notification> mid-text lists the held agent and TaskStop (RH-1)";; *) bad "D typed prompt context (RH-1: a quoted tag read as a notification?): $OUT";; esac
 [ -e "$DIR/prompted" ] && kill -0 "$HP" 2>/dev/null && ok "D still held during the operator's turn" || bad "D not held during the turn"
 run "$STOPJ"
 if waitgone "$HP" 15; then wait "$HP"; hr=$?; [ "$hr" = 0 ] && [ ! -e "$DIR/held/arestart1" ] && [ ! -s "$TMP/hold-arestart1.out" ] && ok "D Stop releases: rc 0, held file gone, silent" || bad "D release rc=$hr out=$(cat "$TMP/hold-arestart1.out")"; else bad "D hold did not return within 3 s of release"; fi

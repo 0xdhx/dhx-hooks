@@ -32,7 +32,7 @@
 #                 this process's decision (SessionStart is not awaited and runs concurrently,
 #                 finding 7), then holds while armed and not released: polling every second, up to
 #                 MAX seconds. SIGTERM/SIGINT (TaskStop, the manifest timeout) end the hold cleanly.
-#   UserPromptSubmit  a typed prompt (no `<task-notification>`, HP-100) while agents are held marks
+#   UserPromptSubmit  a typed prompt (one not opening with `<task-notification>`, HP-100) while agents are held marks
 #                 `prompted` and tells the model which agents are held, by id, and how to cancel.
 #   Stop          the turn that `prompted` opened has ended: write `released`.
 #
@@ -105,7 +105,9 @@ case "$EVENT" in
   UserPromptSubmit)
     armed || exit 0
     [ -e "$DIR/released" ] && exit 0
-    printf '%s' "$INPUT" | jq -e '(.prompt // "") | contains("<task-notification>")' >/dev/null 2>&1 && exit 0
+    # A completion notice OPENS with the tag (10,670 of 10,670 origin task-notification records, 2026-12-05);
+    # a typed prompt may quote it mid-text and is still the operator steering (RH-1).
+    printf '%s' "$INPUT" | jq -e '(.prompt // "") | test("^\\s*<task-notification>")' >/dev/null 2>&1 && exit 0
     held=$(cd "$DIR/held" 2>/dev/null && for f in *; do [ -f "$f" ] && printf '%s (%s)\n' "$f" "$(cat "$f")"; done)
     [ -n "$held" ] || exit 0
     : > "$DIR/prompted"
