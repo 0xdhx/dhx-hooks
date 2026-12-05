@@ -52,6 +52,13 @@
 #       red; refuses a revision not on main and one behind current (ruling F3)
 #   [U] pending_since: a newer record never resets the oldest unactivated change's clock (ruling F7);
 #       rollback refuses a revision that was never live
+#   [W] first activation on a fresh host (scripts/first-activation.sh, operator ruling A 2026-12-05): from
+#       an empty DHX_GUARDS_HOME and ~/.claude/hooks every deploy verb refuses naming the procedure, and
+#       so does deliver before stage and stage on a dirty checkout (the reordered-step negative
+#       controls); stage smoke-probes the checkout and links every hook into it; deliver runs the tier
+#       while current is still absent, then ends with the worker timer enabled (a stateful systemctl
+#       stub; no real user manager), the trigger linked, every link through current and check exiting
+#       0; stage then refuses, and a commit is recorded by the installed trigger
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -89,6 +96,9 @@ mkdir -p "$R/dhx" "$R/config" "$R/scripts/lib" "$R/scripts/hooks" "$R/dhx-plugin
          "$H/.claude/hooks" "$T/elsewhere" || { echo "FAIL fixture setup: mkdir"; exit 1; }
 echo '{}' > "$H/.claude/settings.json" || { echo "FAIL fixture setup: settings"; exit 1; }
 export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_DEPLOY_PROBE_JOBS=9
+# The deployer reads XDG_CONFIG_HOME (worker-environ, the units): an inherited one points [V] at the
+# caller's files (2026-12-05: [V3] and [V7] red under a scratch-HOME run that exported it).
+unset XDG_CONFIG_HOME XDG_STATE_HOME
 # The worker: started detached by the deployer (as systemd does live), its tier stubbed by a verdict file.
 # An inherited worker seam would point the worker under test at someone else's state (2026-11-01: run inside
 # a worker started with DHX_WORKER_ENVIRON, [V3] and [V7] read that file instead of the fixture).
@@ -100,7 +110,8 @@ printf "probe-fixture.sh\t%s\t0\n" "$k" > "$3/results.tsv"; printf "%s\n" "$v" >
 export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@invalid
 
 cp -p "$REAL/scripts/deploy-dhx-hooks.sh" "$R/scripts/" && cp -p "$REAL/scripts/lib/dhx-delivery.sh" "$R/scripts/lib/" \
-  && cp -p "$REAL/scripts/hooks/dhx-deploy-trigger.sh" "$R/scripts/hooks/" || { echo "FAIL fixture setup: copying the code under test"; exit 1; }
+  && cp -p "$REAL/scripts/hooks/dhx-deploy-trigger.sh" "$R/scripts/hooks/" && cp -p "$REAL/scripts/first-activation.sh" "$R/scripts/" \
+  || { echo "FAIL fixture setup: copying the code under test"; exit 1; }
 
 # The guard ends in an if-block, so cutting its last 12 bytes ("fi\nexit 0\n") leaves it unparseable.
 guard_sh() { printf '#!/usr/bin/env bash\n# fixture guard\ncat >/dev/null 2>&1\nif true; then\n  echo "guard-sh %s"\nfi\nexit 0\n' "$1" > "$R/dhx/dhx-guard.sh"; }
@@ -573,5 +584,79 @@ D record --repo "$R" >/dev/null 2>&1; wait_for 60 has_verdict "$NV_SHA" blocked;
 ck "runner-error:1" "$(verdict "$NV_SHA" kinds)" "[V10] a tier that leaves no verdict blocks as one runner-error, named in kinds"
 export DHX_WORKER_TIER_CMD="$OLD_TIER"; echo '{}' > "$H/.claude/settings.json"; rm -f "$H/.config/dhx-guards/worker-environ"
 D install-trigger --repo "$R" >/dev/null 2>&1
+
+# [W] -----------------------------------------------------------------------------------------
+# A host that has never had a `current`: its own HOME, delivery folder, XDG config and a clean clone of
+# the fixture, and a systemctl stub that keeps unit state in a file (start refuses until the unit file
+# exists), so install-worker and check's unit line run for real against no real user manager.
+echo "=== [W] first activation on a fresh host ==="
+H2="$T/w-home" S2="$T/w-home/.local/share/dhx-guards" R2="$T/w-repo"
+mkdir -p "$H2/.claude" "$T/w-bin" || { echo "FAIL fixture setup: [W] dirs"; exit 1; }
+echo '{}' > "$H2/.claude/settings.json" && git clone -q "$R" "$R2" || { echo "FAIL fixture setup: [W] clone"; exit 1; }
+cat > "$T/w-bin/systemctl" <<'STUB' || { echo "FAIL fixture setup: [W] systemctl stub"; exit 1; }
+#!/usr/bin/env bash
+d="${W_SYSTEMD:?}"; mkdir -p "$d"; echo "$*" >> "$d/calls.log"
+a=("$@"); [[ "${a[0]}" == --user ]] && a=("${a[@]:1}")
+u="${XDG_CONFIG_HOME:?}/systemd/user"
+case "${a[0]}" in
+  enable) [[ -f "$u/${a[-1]}" ]] && touch "$d/enabled.${a[-1]}" ;;
+  is-enabled) [[ -f "$d/enabled.${a[-1]}" ]] ;;
+  start) [[ -f "$u/${a[-1]}" ]] ;;
+  *) exit 0 ;;
+esac
+STUB
+chmod +x "$T/w-bin/systemctl"
+# The tier stub records whether current existed while it ran (criterion 3: validation before current).
+W_TIER='[ -e "$DHX_GUARDS_HOME/current" ] && echo present > "$4.current" || echo absent > "$4.current"
+printf "probe-fixture.sh\tpass\t0\n" > "$3/results.tsv"; echo green > "$3/verdict"'
+W() { ( cd "$R2" && env -u DHX_WORKER_NO_SYSTEMD HOME="$H2" CLAUDE_CONFIG_DIR="$H2/.claude" DHX_GUARDS_HOME="$S2" \
+        XDG_CONFIG_HOME="$H2/.config" DHX_WORKER_STATE="$T/w-wstate" W_SYSTEMD="$T/w-systemd" PATH="$T/w-bin:$PATH" \
+        DHX_WORKER_TIER_CMD="$W_TIER" "$@" ); }
+WD() { W bash "$R2/scripts/deploy-dhx-hooks.sh" "$@"; }
+WF() { W bash "$R2/scripts/first-activation.sh" "$@"; }
+names_fa() { [[ $1 -eq $2 ]] && grep -q 'first-activation.sh' "$3"; }
+WD install-worker >"$T/w1.out" 2>&1; rc=$?
+names_fa "$rc" 2 "$T/w1.out" && ok "[W1] install-worker from empty refuses, naming first-activation.sh" || bad "[W1] install-worker refusal" "rc=$rc $(head -c 300 "$T/w1.out")"
+WD install-trigger >"$T/w2.out" 2>&1; rc=$?
+names_fa "$rc" 2 "$T/w2.out" && ok "[W2] install-trigger from empty refuses, naming first-activation.sh" || bad "[W2] install-trigger refusal" "rc=$rc $(head -c 300 "$T/w2.out")"
+WD check >"$T/w3.out" 2>&1; rc=$?
+names_fa "$rc" 1 "$T/w3.out" && ok "[W3] check from empty exits 1, naming first-activation.sh" || bad "[W3] check from empty" "rc=$rc $(head -c 300 "$T/w3.out")"
+WD deploy >"$T/w4.out" 2>&1; rc=$?
+names_fa "$rc" 1 "$T/w4.out" && ok "[W4] deploy from empty records but says the procedure, not 'install-worker'" || bad "[W4] deploy from empty" "rc=$rc $(head -c 300 "$T/w4.out")"
+rm -rf "$S2"   # back to empty: deploy above wrote desired/records
+WF deliver >"$T/w5.out" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q 'run stage first' "$T/w5.out" && ok "[W5] deliver before stage refuses (rc 2): links not staged" || bad "[W5] deliver before stage" "rc=$rc $(head -c 300 "$T/w5.out")"
+echo dirty >> "$R2/dhx/dhx-guard.sh"
+WF stage >"$T/w6.out" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q 'uncommitted' "$T/w6.out" && [ -z "$(ls -A "$H2/.claude/hooks" 2>/dev/null)" ] \
+  && ok "[W6] stage refuses a dirty checkout and links nothing" || bad "[W6] stage on a dirty checkout" "rc=$rc $(head -c 300 "$T/w6.out")"
+git -C "$R2" checkout -q -- dhx/dhx-guard.sh
+WF stage >"$T/w7.out" 2>&1; ck 0 "$?" "[W7] stage exits 0$( [ -s "$T/w7.out" ] && grep -q 'probe: PASS' "$T/w7.out" || printf ' (no probe PASS: %s)' "$(head -c 200 "$T/w7.out")")"
+n_want=0 n_staged=0
+for f in "$R2"/dhx/*.sh "$R2"/dhx/*.js "$R2"/dhx-plugin/plugins/dhx/hooks/*.sh; do
+  [[ -f "$f" ]] || continue; n_want=$((n_want + 1))
+  [[ "$(readlink "$H2/.claude/hooks/${f##*/}")" == "$f" ]] && n_staged=$((n_staged + 1))
+done
+[[ $n_want -gt 0 && $n_staged -eq $n_want ]] && ok "[W8] every hook file is linked into the checkout ($n_staged)" || bad "[W8] staged links" "$n_staged of $n_want"
+WF deliver >"$T/w9.out" 2>&1; rc=$?
+ck 0 "$rc" "[W9] deliver exits 0$( [ $rc -ne 0 ] && printf ' — %s' "$(tail -c 400 "$T/w9.out")")"
+W2SHA=$(git -C "$R2" rev-parse refs/heads/main)
+ck "$W2SHA" "$(readlink "$S2/current")" "[W10] current names the clone's main"
+w_at=$(cat "$T"/w-wstate/attempts/*/progress.current 2>/dev/null | head -n1)
+[[ "$w_at" == absent && "$(sed -n 's/^via=//p' "$S2/verdicts/$W2SHA")" == tier ]] \
+  && ok "[W11] the tier ran before current existed, and its verdict set current (via=tier)" || bad "[W11] validated before current" "tier saw current: ${w_at:-<no run>}"
+[[ -f "$H2/.config/systemd/user/dhx-guards-validate.service" && -f "$T/w-systemd/enabled.dhx-guards-validate.timer" ]] \
+  && ok "[W12] the worker units are written and the timer enabled" || bad "[W12] units" "$(cat "$T/w-systemd/calls.log" 2>/dev/null | tr '\n' ';')"
+ck "$S2/current/scripts/hooks/dhx-deploy-trigger.sh" "$(readlink "$R2/.git/hooks/reference-transaction")" "[W13] the trigger links the deployed trigger"
+w_bad=0; for l in "$H2"/.claude/hooks/*; do [[ "$(readlink "$l")" == "$S2/current/"* && -e "$l" ]] || w_bad=$((w_bad + 1)); done
+ck 0 "$w_bad" "[W14] every hook link resolves through current"
+WD check >"$T/w15.out" 2>&1; rc=$?
+[[ $rc -eq 0 ]] && grep -q 'dhx-guards-validate.timer enabled' "$T/w15.out" \
+  && ok "[W15] check exits 0 with the unit enabled" || bad "[W15] check after deliver" "rc=$rc $(grep -E '^(FAULT|current|unit|links|trigger|plugin)' "$T/w15.out" | head -c 400)"
+WF stage >"$T/w16.out" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q 'has had a first activation' "$T/w16.out" && ok "[W16] stage refuses once current exists" || bad "[W16] stage after delivery" "rc=$rc $(head -c 200 "$T/w16.out")"
+echo '{"k": 2}' > "$R2/config/fixture.json"; W git commit -q -am w-after
+w_recorded() { [[ "$(sed -n 's/^sha=//p' "$S2/desired" 2>/dev/null)" == "$(git -C "$R2" rev-parse refs/heads/main)" ]]; }
+wait_for 20 w_recorded && ok "[W17] a commit after delivery is recorded by the installed trigger" || bad "[W17] trigger records" "desired=$(sed -n 's/^sha=//p' "$S2/desired" 2>/dev/null)"
 
 finish

@@ -44,6 +44,8 @@
 #                       cutover.tsv row. Refuses while <file> is still in current (else the repo),
 #                       and a link that is not <that root>/<file>. Safe to re-run.
 #   probe <dir>         run the pre-swap probe against any extracted tree; prints the verdict.
+#   A host that has never had a `current` (fresh install, rebuild) cannot start from these verbs alone:
+#   run scripts/first-activation.sh (docs/scripts-reference.md § First activation on a fresh host).
 #   Options: --repo <dir> (default: the stamp's repo for a deployed copy, else this checkout's
 #   primary). Env: DHX_GUARDS_HOME (state root), DHX_WORKER_STATE (attempt logs, default
 #   ~/.local/state/dhx-guards-worker), DHX_WORKER_JOBS (probes at a time, default 8),
@@ -70,6 +72,8 @@ SELF_ROOT=$(cd "$(dirname "$SELF")/.." && pwd -P)
 
 HOOKS_DIR="${HOME:?}/.claude/hooks"
 TRIGGER_REL=scripts/hooks/dhx-deploy-trigger.sh
+# Where every fresh-host dead end points (no `current` yet): the two-phase first activation.
+first_activation() { echo "no validated copy exists yet — on a fresh host, first activation: bash $REPO/scripts/first-activation.sh stage, then deliver (docs/scripts-reference.md § First activation on a fresh host)"; }
 JOBS="${DHX_DEPLOY_PROBE_JOBS:-6}"
 KEEP="${DHX_DEPLOY_KEEP:-8}"
 case "$JOBS" in ''|*[!0-9]*|0) JOBS=6 ;; esac
@@ -821,7 +825,7 @@ cmd_install_worker() {
   done
   resolve_repo
   local d="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" exe="$DD_HOME/current/scripts/deploy-dhx-hooks.sh"
-  [[ -f "$exe" ]] || die "install-worker: $exe is not there — deploy first"
+  [[ -f "$exe" ]] || die "install-worker: $exe is not there: $(first_activation)"
   mkdir -p "$d" || die "install-worker: cannot create $d"
   # The installing session's PATH and LANG, for worker_env (the settings env is read live instead).
   local ed="${XDG_CONFIG_HOME:-$HOME/.config}/dhx-guards"
@@ -907,7 +911,11 @@ cmd_deploy() {
   NO_START=1 cmd_record
   NO_START=""
   [[ "$sha" != "$(dd_kv "$DD_HOME/desired" sha)" ]] && kv_write "$DD_HOME/nominated" "sha=$sha" "at=$(now)"
-  start_worker || { echo "$TAG: the worker is not installed: bash $SELF install-worker" >&2; return 1; }
+  if ! start_worker; then
+    if [[ -z "$cur" ]]; then echo "$TAG: ${sha:0:12} recorded, but no worker is installed and $(first_activation)" >&2
+    else echo "$TAG: the worker is not installed: bash $SELF install-worker" >&2; fi
+    return 1
+  fi
   echo "$TAG: ${sha:0:12} queued for validation (the tier takes ~4-9 min; check shows progress)"
 }
 
@@ -984,7 +992,7 @@ cmd_check() {
   say "mode      $mode"
   main_sha=$(git -C "$REPO" rev-parse refs/heads/main)
   if [[ ! -e "$cur" ]]; then
-    fault "current   missing ($cur) — nothing deployed; run: bash $SELF deploy"
+    fault "current   missing ($cur) — $(first_activation)"
   else
     cur_sha=$(readlink "$cur")
     say "validated ${cur_sha:0:12}  live since $(dd_stamp "$cur" deployed_at)  (verdict: $(verdict_get "$cur_sha" status | sed 's/^$/none — activated before validated activation/')$( [[ "$(verdict_get "$cur_sha" via)" == carried ]] && echo ", carried from tier run of $(verdict_get "$cur_sha" base | cut -c1-12): only jail-absent paths changed"))"
@@ -1126,7 +1134,7 @@ cmd_cutover() {
     else bad+=("${l##*/} -> $rel (not in current: uncommitted, or committed after the last deploy)"); fi
   done
   (( ${#bad[@]} )) && { printf '  %s\n' "${bad[@]}" >&2; die "cutover: ${#bad[@]} link(s) have no deployed target; nothing changed"; }
-  (( ${#rows[@]} )) || die "cutover: no link resolves into $REPO — nothing to cut over"
+  (( ${#rows[@]} )) || die "cutover: no link resolves into $REPO — nothing to cut over (a fresh host links every hook first: bash $REPO/scripts/first-activation.sh stage)"
   printf '%s\n' "${rows[@]}" > "$DD_HOME/.cutover.tsv.$$" && mv -f "$DD_HOME/.cutover.tsv.$$" "$DD_HOME/cutover.tsv" \
     || die "cutover: cannot write the record; nothing changed"
   local row name new done_n=0
@@ -1251,7 +1259,7 @@ cmd_install_trigger() {
   local hookdir want cur
   hookdir="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/hooks"
   want="$DD_HOME/current/$TRIGGER_REL"
-  [[ -x "$want" ]] || die "install-trigger: $want is not there — deploy first (bash $SELF deploy)"
+  [[ -x "$want" ]] || die "install-trigger: $want is not there: $(first_activation)"
   mkdir -p "$hookdir"
   if [[ -L "$hookdir/reference-transaction" || -e "$hookdir/reference-transaction" ]]; then
     cur=$(readlink "$hookdir/reference-transaction" 2>/dev/null || echo 'a regular file')
