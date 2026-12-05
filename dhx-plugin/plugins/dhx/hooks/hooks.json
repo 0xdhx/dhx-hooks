@@ -21,6 +21,16 @@
             "command": "bash \"$HOME/.claude/hooks/dhx-cc-wording-banner.sh\""
           }
         ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-restart-hold.sh\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -63,6 +73,11 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/dhx-agent-leak-relay.sh\""
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-restart-hold.sh\"",
+            "timeout": 5
           }
         ]
       }
@@ -404,6 +419,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-restart-hold.sh\"",
+            "timeout": 86400,
+            "statusMessage": "Holding a subagent Claude Code restarted at resume until your first turn ends (TaskStop by id cancels it)"
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -451,6 +476,11 @@
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/dhx-blocked-fetch-gate.js\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-restart-hold.sh\"",
+            "timeout": 5
           }
         ]
       }
