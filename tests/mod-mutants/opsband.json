@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode. The full-window board (2026-12-02, operator option B): the band's 0 toggles, the board's own 0 closes, full placement over the terminal's background, fixed fold keys and top-level-first letters, +/-, copy and its foot line, the new-row marks, the word cut, the bgjob row, the colour roles, the child indent, the shared-repo ref, kept due/mute/stale text and the right-aligned age. The second board layout (operator, typed, 2026-12-02 after the first device look): letters restarting inside each fold behind its live fold, the key carrying the badge with no action word, the deeper indent, the age before the subject and graded by waiting time, the short due age and trimmed due wording, the title-first cut with its clash rule, (stale) left to the fold line, the phone key line, the centred board and unmarked summary lines. The pinned board (backlog 2026-12-05, CC 2.1.337 overflowY): past its seat on the terminal the header and key line stay above one scrolling Box and the foot below it, the switch one row past the seat, never on another surface, and never in a seat too short for the pinned lines, never on an engine older than 2.1.337 (which refuses the tree); a board that fits stays centred.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets; and, the same day, the muted fold, the 2 h live floor and the muted-only header). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it. The keyboard pane (HP-111, operator 2026-11-24): the opener asks for the keys and is a bare 0, a fill closes the pane and a fold does not, row letters skip the pane keys, s/k rows keep their row letter, the picker letters, and every open resets the mode. The full-window board (2026-12-02, operator option B): the band's 0 toggles, the board's own 0 closes, full placement over the terminal's background, fixed fold keys and top-level-first letters, +/-, copy and its foot line, the new-row marks, the word cut, the bgjob row, the colour roles, the child indent, the shared-repo ref, kept due/mute/stale text and the right-aligned age. The second board layout (operator, typed, 2026-12-02 after the first device look): letters restarting inside each fold behind its live fold, the key carrying the badge with no action word, the deeper indent, the age before the subject and graded by waiting time, the short due age and trimmed due wording, the title-first cut with its clash rule, (stale) left to the fold line, the phone key line, the centred board and unmarked summary lines. The pinned board (backlog 2026-12-05, CC 2.1.337 overflowY): past its seat on the terminal the header and key line stay above one scrolling Box and the foot below it, the switch one row past the seat, never on another surface, and never in a seat with no body row below the pinned lines (operator, picked, 2026-12-05: \"One column\"), the header and key line counted by the rows their children pack into, never on an engine older than 2.1.337 (which refuses the tree); a board that fits stays centred.",
   "mutants": [
     {
       "name": "band 0 label never says close",
@@ -821,8 +821,8 @@
     {
       "name": "the key line keeps its lead-in on a phone",
       "file": "hooks/register.tsx",
-      "old": "{cols >= 100 ? <Text dimColor>a letter runs its row · </Text> : null}",
-      "new": "{<Text dimColor>a letter runs its row · </Text>}"
+      "old": "{cols >= 100 ? <Text dimColor>{LEAD}</Text> : null}",
+      "new": "{<Text dimColor>{LEAD}</Text>}"
     },
     {
       "name": "the board is not centred",
@@ -995,7 +995,7 @@
     {
       "name": "a board past its seat keeps one column, its header and foot scrolling away",
       "file": "hooks/register.tsx",
-      "old": "const pins = centred && e.surface === 'terminal' && total > seatRows && pinned + 3 <= seatRows",
+      "old": "const pins = centred && e.surface === 'terminal' && total > seatRows && pinned < seatRows",
       "new": "const pins = false"
     },
     {
@@ -1011,9 +1011,9 @@
       "new": "total >= seatRows"
     },
     {
-      "name": "a seat too short for the pinned lines still pins",
+      "name": "a seat with no body row below the pinned lines still pins",
       "file": "hooks/register.tsx",
-      "old": " && pinned + 3 <= seatRows",
+      "old": " && pinned < seatRows",
       "new": ""
     },
     {
@@ -1027,6 +1027,30 @@
       "file": "hooks/parse.ts",
       "old": "c >= 337",
       "new": "c >= 336"
+    },
+    {
+      "name": "a 4-row seat keeps one column, the old room guard (close review round 1)",
+      "file": "hooks/register.tsx",
+      "old": "total > seatRows && pinned < seatRows &&",
+      "new": "total > seatRows && pinned + 3 <= seatRows &&"
+    },
+    {
+      "name": "the key line counts two rows below 100 columns, the old estimate (close review round 1)",
+      "file": "hooks/register.tsx",
+      "old": "headRows + wrapRows(topW, cols)",
+      "new": "headRows + (pick || cols >= 100 ? 1 : 2)"
+    },
+    {
+      "name": "a wrapping row never starts a new row",
+      "file": "hooks/parse.ts",
+      "old": "if (x > 0 && x + w > room) { rows++; x = 0 }",
+      "new": ""
+    },
+    {
+      "name": "a child wider than a row takes one row",
+      "file": "hooks/parse.ts",
+      "old": "rows += more; x = w - more * room",
+      "new": "x = w"
     }
   ]
 }
