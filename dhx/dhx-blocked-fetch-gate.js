@@ -82,7 +82,9 @@ const CLIMB_MARKER = /web-get|r\.jina\.ai|headed-fetch|web\.archive\.org/;
 // The harness's background handle as a Bash tool_result (CC 2.1.287, measured on the g2 transcripts).
 const BG_HANDLE = /moved to the background \(ID: |Command running in background with ID: /;
 const BROWSER_TOOL = /^mcp__.*(chrome-devtools__(navigate_page|new_page|take_snapshot)|playwright__browser_(navigate|snapshot))$/;
-const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[?::1\]?|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|\.local$|\.internal$/;
+// 100.64.0.0/10 is Tailscale's tailnet range: a tailnet service's 403 is its own auth, and no web-get
+// rung can reach it (2026-12-06 readout: the operator's scrape-api auth tests blocked twice).
+const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[?::1\]?|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|\.local$|\.internal$/;
 // A fetch status is read only from a STATUS position — "HTTP/2 403" (-I/-i/-v), "returned error:
 // 403" (-f), wget's "ERROR 403:" / "awaiting response... 403" — never from the body: a docs page's
 // error-code table ("401 | Unauthorized" at line start) is content (replay FP, 2026-10-02). A bare
@@ -171,7 +173,18 @@ function fetchTargets(cmd) {
   return { urls: [...byHost.values()], bodyShown: groups.some((g) => g.toStdout || later(g)) };
 }
 const WRITE_OUT_CODE = /%\{(http_code|response_code)\}/;
-const BARE_CODE_LINE = /(?:^|\n)\s*(401|403|429|503)(?:\s|$)/;
+const BARE_CODE_LINES = /^[ \t]*(401|403|429|503)(?=\s|$)/gm;
+// BARE 401/503 (2026-12-06). A Bash fetch's 401 or 503 is a wall only when a bot-wall page shows in the
+// output: a status-only probe's bare 503 was GitHub's blob view recovering within the turn, and its 401 an
+// OCI token endpoint refusing an anonymous pull (four-week readout, 4 of 11 curl blocks). 403 and 429 stand
+// alone. Every status in the output is read, so a 503 followed by a 403 still blocks. WebFetch is unchanged.
+const CURL_WALL_CODES = new Set([403, 429]);
+function wallStatus(code, mk) { return CURL_WALL_CODES.has(code) || (BLOCK_CODES.has(code) && !!mk); }
+function statusCodes(output, writeOut) {
+  const codes = [...output.matchAll(new RegExp(STATUS_IN_OUTPUT.source, 'g'))].map((m) => Number(m[1]));
+  if (writeOut) codes.push(...[...output.matchAll(BARE_CODE_LINES)].map((m) => Number(m[1])));
+  return codes;
+}
 // An API endpoint's 401/403/429 is auth or rate limiting; no rung solves it.
 const API_URL = /^https?:\/\/(api\.[^/]+|[^/]+\/(?:[^?#]*\/)?\.?api\/)/i;
 // robots.txt is crawl-policy metadata: an agent records it, nobody answers from it (2026-10-09).
@@ -278,9 +291,9 @@ function classify(use, resBlock, tur, state) {
     if (!urls.length) return out;
     const output = tur && (typeof tur.stdout === 'string' || typeof tur.stderr === 'string')
       ? `${tur.stdout || ''}\n${tur.stderr || ''}` : text;
-    const s = output.match(STATUS_IN_OUTPUT) || (WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null);
     const mk = bodyShown ? output.match(BLOCK_MARKER) : null;
-    if (s || mk) for (const url of urls) out.push({ kind: 'block', host: hostOf(url), url, evidence: s ? `curl HTTP ${s[1]}` : `curl "${mk[0]}"` });
+    const wall = statusCodes(output, WRITE_OUT_CODE.test(cmd)).find((c) => wallStatus(c, mk));
+    if (wall || mk) for (const url of urls) out.push({ kind: 'block', host: hostOf(url), url, evidence: wall ? `curl HTTP ${wall}` : `curl "${mk[0]}"` });
     return out;
   }
 

@@ -26,9 +26,13 @@
 //    nothing; a main Stop never logs one.
 //    POLICY (2026-10-09): a redundant source does not resolve a blocked host. A WebFetch 403
 //    followed by a local read of the same document (`man`), with a stop silent on the block, blocks.
+//    2026-12-06: a tailnet address (100.64.0.0/10, not 100.128+) is local; a Bash fetch's 401 or 503
+//    is a wall only with a block marker in a shown body (403/429 stand alone), and every status in
+//    the output is read, so a 503 followed by a 403 still blocks.
 // 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row +
 //    2026-10-09 false-positive classes + shadow row +
-//    2026-10-09 redundant-source policy row; HP-021 2026-10-02 addendum + 2026-10-09 correction.
+//    2026-10-09 redundant-source policy row + 2026-12-06 tailnet / bare-401-503 row; HP-021 2026-10-02
+//    addendum + 2026-10-09 correction.
 // 3. Run: node tests/probes/probe-blocked-fetch-gate.js
 //    Mutation table: every arm has a one-hunk mutant of the hook that must flip it. A NULL
 //    mutant (unchanged copy) runs first and must keep every arm green.
@@ -138,8 +142,8 @@ const T = {
   clean: writeTranscript('clean', [QUESTION, ...bash('ls', 'a b'), say('done')]),
   // FETCH TARGETS (2026-10-24, week-two readout): each a live or reviewer-built misattribution shape.
   dotApi: writeTranscript('dotApi', [QUESTION, ...bash("curl -s -o /dev/null -w '%{http_code}' 'https://sourcegraph.com/.api/search/stream?q=x'", '403'), say('done')]),
-  regexLiteral: writeTranscript('regexLiteral', [QUESTION, ...bash("command grep -oE 'https://github\\.com/[^ )]+' r.md | sort -u | while read -r u; do code=$(curl -s -o /dev/null -w '%{http_code}' -L \"${u%%#*}\"); echo \"$code $u\"; done", '503 https://github.com/o/r/blob/x/a.js#L1'), say('done')]),
-  secondCallApi: writeTranscript('secondCallApi', [QUESTION, ...bash('curl -sL https://docs.mistral.ai/models.md -o models.md; wc -c models.md; curl -s https://api.mistral.ai/v1/models -o /dev/null -w "%{http_code}\\n"', '2006 models.md\n401'), say('done')]),
+  regexLiteral: writeTranscript('regexLiteral', [QUESTION, ...bash("command grep -oE 'https://github\\.com/[^ )]+' r.md | sort -u | while read -r u; do code=$(curl -s -o /dev/null -w '%{http_code}' -L \"${u%%#*}\"); echo \"$code $u\"; done", '403 https://github.com/o/r/blob/x/a.js#L1'), say('done')]),
+  secondCallApi: writeTranscript('secondCallApi', [QUESTION, ...bash('curl -sL https://docs.mistral.ai/models.md -o models.md; wc -c models.md; curl -s https://api.mistral.ai/v1/models -o /dev/null -w "%{http_code}\\n"', '2006 models.md\n403'), say('done')]),
   bodyToFile: writeTranscript('bodyToFile', [QUESTION, ...bash(`curl -fsSL '${URL}' -o spec.html; cat measured.txt`, 'hard_403 304 Access Denied'), say('done')]),
   // The same read-back, in a command past the extractor's step budget: what it did not reach is unseen.
   budgetStopped: writeTranscript('budgetStopped', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html\n${fs.readFileSync(path.join(__dirname, '../fixtures/extractor-step-budget/hd349.txt'), 'utf8')}`, '<title>Access Denied</title>'), MEMORY_ANSWER]),
@@ -147,6 +151,13 @@ const T = {
   sameHostTwice: writeTranscript('sameHostTwice', [QUESTION, ...bash(`curl -sI '${URL}'; curl -s '${URL}' -o spec.html`, 'HTTP/2 403'), MEMORY_ANSWER]),
   twoHostsTwoCalls: writeTranscript('twoHostsTwoCalls', [QUESTION, ...bash(`curl -sI '${URL}'; curl -sI https://www.asus.com/spec`, 'HTTP/2 200\nHTTP/2 403'), say('done')]),
   loopLiterals: writeTranscript('loopLiterals', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -o p.html -w '%{http_code}\\n' "$u"; done`, '403\n403'), MEMORY_ANSWER]),
+  // 2026-12-06 four-week readout shapes (the transcripts' own commands, hosts kept).
+  tailnet403: writeTranscript('tailnet403', [QUESTION, ...bash(`curl -s -o /dev/null -w '%{http_code}' 'http://100.118.170.69:8080/v1/fetch'`, '403'), MEMORY_ANSWER]),
+  pastTailnet403: writeTranscript('pastTailnet403', [QUESTION, ...bash(`curl -s -o /dev/null -w '%{http_code}' 'http://100.128.0.1:8080/v1/fetch'`, '403'), MEMORY_ANSWER]),
+  bare503: writeTranscript('bare503', [QUESTION, ...bash(`curl -s -o /dev/null -w '%{http_code}\\n' -L 'https://github.com/open-gsd/gsd-core/blob/53f596cb/hooks/guard.js'; curl -s -o /dev/null -w '%{http_code}\\n' -L 'https://github.com/open-gsd/gsd-core'`, '503\n200'), MEMORY_ANSWER]),
+  bare401: writeTranscript('bare401', [QUESTION, ...bash(`curl -s -o /dev/null -w "%{http_code} " 'https://ghcr.io/token?scope=repository:0xdhx/barca-server:pull'`, '401 '), MEMORY_ANSWER]),
+  markered503: writeTranscript('markered503', [QUESTION, ...bash(`curl -si '${URL}'`, 'HTTP/2 503\nserver: cloudflare\n\n<title>Just a moment...</title>'), MEMORY_ANSWER]),
+  later403: writeTranscript('later403', [QUESTION, ...bash(`curl -sIL '${URL}'`, 'HTTP/2 503\nretry-after: 1\n\nHTTP/2 403\nserver: AkamaiGHost'), MEMORY_ANSWER]),
   refererHeader: writeTranscript('refererHeader', [QUESTION, ...bash(`curl -sI -e 'https://www.google.com/' '${URL}'`, 'HTTP/2 403'), MEMORY_ANSWER]),
   uaSemicolon: writeTranscript('uaSemicolon', [QUESTION, ...bash(`curl -s -A 'Mozilla/5.0 (X11; Linux x86_64) Chrome/128' -o p.html -w '%{http_code}\\n' '${URL}'`, '403'), MEMORY_ANSWER]),
   unboundLiteral: writeTranscript('unboundLiteral', [QUESTION, ...bash(`printf '%s\\n' '${URL}'; read -r u < target.txt; curl -f "$u"`, 'curl: (22) The requested URL returned error: 403'), say('done')]),
@@ -155,7 +166,7 @@ const T = {
     ...bash(`rg -n 'https://www.msi.com' notes.md`, 'notes.md:3: https://www.msi.com returned HTTP/2 403 last week'),
     ...bash('gh api repos/o/r/issues/1', 'gh: Resource not accessible (HTTP 403)'),
     ...bash('npm test', 'expect(res.status).toBe(403) ... 1 passing'),
-    ...bash('curl -si http://localhost:8080/whoami', 'HTTP/1.1 401 Unauthorized\n{"error":"unauthorized"}'),
+    ...bash('curl -si http://localhost:8080/whoami', 'HTTP/1.1 403 Forbidden\n{"error":"forbidden"}'),
     say('done')]),
   priorTurn: writeTranscript('priorTurn', [user('old question', 'prompt-old'), ...webfetch403().map((e) => ({ ...e, promptId: e.promptId && 'prompt-old' })),
     MEMORY_ANSWER, QUESTION, ...bash('ls', 'x'), say('unrelated answer')]),
@@ -296,6 +307,21 @@ const ARMS = {
   '14i-quoted-semicolon-keeps-the-call': (h) => want(run(h, stop(T.uaSemicolon)), 'block'),
   '14j-unbound-variable-allows': (h) => want(run(h, stop(T.unboundLiteral)), 'allow'),
   '14k-comment-line-is-no-call': (h) => want(run(h, stop(T.commentLine)), 'allow'),
+  '15-tailnet-status-allows': (h) => {
+    const a = run(h, stop(T.tailnet403));
+    const b = run(h, stop(T.pastTailnet403));
+    return { ok: a.decision === 'allow' && b.decision === 'block', detail: `100.118 → ${a.decision}, 100.128 → ${b.decision}` };
+  },
+  '17-bare-503-and-401-allow': (h) => {
+    const a = run(h, stop(T.bare503));
+    const b = run(h, stop(T.bare401));
+    return { ok: a.decision === 'allow' && b.decision === 'allow', detail: `503 → ${a.decision}, 401 → ${b.decision}` };
+  },
+  '17b-503-with-wall-page-blocks': (h) => {
+    const r = run(h, stop(T.markered503));
+    return { ok: r.decision === 'block' && /curl HTTP 503/.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 160))}` };
+  },
+  '17c-503-then-403-blocks': (h) => want(run(h, stop(T.later403)), 'block'),
   '5b-clean-is-silent': (h) => {
     const r = run(h, stop(T.clean));
     return { ok: r.decision === 'allow' && r.stdout === '' && r.log === '', detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 60))}` };
@@ -381,8 +407,8 @@ const MUTANTS = [
   { name: 'climb markers never match', find: "const CLIMB_MARKER = /web-get|r\\.jina\\.ai|headed-fetch|web\\.archive\\.org/;", replace: 'const CLIMB_MARKER = /(?!)/;', kills: ['1-climbed-allows', '1b-parallel-climb-allows'] },
   { name: 'no WebFetch block codes', find: 'const BLOCK_CODES = new Set([401, 403, 429, 503]);', replace: 'const BLOCK_CODES = new Set([]);', kills: ['2-gave-up-blocks-naming-host', '8-subagentstop-reads-agent-transcript'], note: 'gaveUp still has curl 403 — so this must not kill 2; see below' },
   { name: 'curl status never parsed', find: "const STATUS_IN_OUTPUT = /(?:HTTP\\/[\\d.]+\\s+|returned error:\\s*|ERROR\\s+|awaiting response\\.\\.\\.\\s*)(401|403|429|503)\\b/;", replace: 'const STATUS_IN_OUTPUT = /(?!)/;', kills: ['2b-curl-only-blocks', '2g-wget-error-blocks'] },
-  { name: 'write-out code ignored', find: '(WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null)', replace: 'null', kills: ['2f-curl-write-out-code-blocks'] },
-  { name: 'bare code line read from the body', find: '(WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null)', replace: 'output.match(BARE_CODE_LINE)', kills: ['5d-docs-body-status-table-allows'] },
+  { name: 'write-out code ignored', find: '  if (writeOut) codes.push(', replace: '  if (false) codes.push(', kills: ['2f-curl-write-out-code-blocks'] },
+  { name: 'bare code line read from the body', find: 'statusCodes(output, WRITE_OUT_CODE.test(cmd))', replace: 'statusCodes(output, true)', kills: ['5d-docs-body-status-table-allows'] },
   { name: 'API URLs not excluded', find: "const API_URL = /^https?:\\/\\/(api\\.[^/]+|[^/]+\\/(?:[^?#]*\\/)?\\.?api\\/)/i;", replace: 'const API_URL = /(?!)/;', kills: ['5e-api-endpoint-allows'] },
   { name: '/.api/ not API-shaped', find: "(?:[^?#]*\\/)?\\.?api\\/)/i;", replace: "(?:[^?#]*\\/)?api\\/)/i;", kills: ['5f-dot-api-path-allows'] },
   { name: 'browser block marker ignored', find: "    if (mk) out.push({ kind: 'block', host, url, evidence: `browser \"${mk[0]}\"`, browser: true });", replace: "    if (false) out.push({ kind: 'block', host, url, evidence: `browser \"${mk[0]}\"`, browser: true });", kills: ['2d-headless-still-blocked-blocks'] },
@@ -407,7 +433,12 @@ const MUTANTS = [
   { name: 'loop blames only its first host', find: 'urls: [...byHost.values()], bodyShown', replace: 'urls: [...byHost.values()].slice(0, 1), bodyShown', kills: ['14g-loop-literals-block-each-host'] },
   { name: 'an unknown target slot falls back to any literal', find: '  if (!groups.length || groups.some((g) => g.opaque || !g.urls.length)) return { urls: [], bodyShown: false };', replace: '  if (!groups.length) return { urls: [], bodyShown: false }; groups.forEach((g) => { if (g.opaque || !g.urls.length) { g.opaque = false; g.urls.push(...urlsIn(cmd)); } });', kills: ['14j-unbound-variable-allows'] },
   { name: 'stop text drops the no-Bash sentence', find: "    + 'or report the source as blocked with the rungs tried. No Bash? WebFetch cannot reach Jina or Wayback: '\n", replace: "    + 'or report the source as blocked with the rungs tried. '\n", kills: ['2-gave-up-blocks-naming-host'] },
-  { name: 'localhost not excluded', find: "const LOCAL_HOST = /^(localhost|127\\.|0\\.0\\.0\\.0|\\[?::1\\]?|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)|\\.local$|\\.internal$/;", replace: 'const LOCAL_HOST = /(?!)/;', kills: ['5-false-positive-controls-allow'] },
+  { name: 'localhost not excluded', find: "const LOCAL_HOST = /^(localhost|127\\.|0\\.0\\.0\\.0|\\[?::1\\]?|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.)|\\.local$|\\.internal$/;", replace: 'const LOCAL_HOST = /(?!)/;', kills: ['5-false-positive-controls-allow'] },
+  { name: 'tailnet range not excluded (pre-2026-12-06)', find: '|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.)', replace: ')', kills: ['15-tailnet-status-allows'] },
+  { name: 'tailnet range reaches past 100.127', find: '1[01]\\d|12[0-7])', replace: '1[01]\\d|12\\d)', kills: ['15-tailnet-status-allows'] },
+  { name: 'bare 401/503 count as walls again (pre-2026-12-06)', find: 'const CURL_WALL_CODES = new Set([403, 429]);', replace: 'const CURL_WALL_CODES = new Set([401, 403, 429, 503]);', kills: ['17-bare-503-and-401-allow'] },
+  { name: 'a wall page no longer makes a 503 a wall', find: ' || (BLOCK_CODES.has(code) && !!mk)', replace: '', kills: ['17b-503-with-wall-page-blocks'] },
+  { name: 'only the first status read', find: 'statusCodes(output, WRITE_OUT_CODE.test(cmd)).find(', replace: 'statusCodes(output, WRITE_OUT_CODE.test(cmd)).slice(0, 1).find(', kills: ['17c-503-then-403-blocks'] },
   { name: 'clean path logs', find: '    if (blocksSeen) log(`allow climbed: ', replace: '    log(`allow climbed: ', kills: ['5b-clean-is-silent'] },
   { name: 'turn window ignored', find: '  const start = windowStart(entries, p.prompt_id);', replace: '  const start = 0;', kills: ['5c-prior-turn-ignored'] },
   { name: 'sentinel never consulted', find: '  if (fs.existsSync(sentinel)) return;', replace: '', kills: ['6-once-per-turn', '8b-subagent-sentinel-is-per-agent'] },
