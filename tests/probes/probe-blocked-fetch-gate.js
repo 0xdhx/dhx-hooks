@@ -29,9 +29,15 @@
 //    2026-12-06: a tailnet address (100.64.0.0/10, not 100.128+) is local; a Bash fetch's 401 or 503
 //    is a wall only with a block marker in a shown body (403/429 stand alone), and every status in
 //    the output is read, so a 503 followed by a 403 still blocks.
+//    2026-12-06 (later): an honest report must name each blocked host in the same sentence as a block
+//    word (a table row counts whole; sentences break before a capital; block words inside URLs do not
+//    count), the rung word anywhere; a host named only as a cited source blocks. A looped curl whose
+//    output pairs each URL with exactly one status-shaped number blames only the hosts whose own line
+//    shows 403/429 and names that URL; no URLs, two numbers on a line, or a refusal page keeps the loop rule.
 // 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row +
 //    2026-10-09 false-positive classes + shadow row +
-//    2026-10-09 redundant-source policy row + 2026-12-06 tailnet / bare-401-503 row; HP-021 2026-10-02
+//    2026-10-09 redundant-source policy row + 2026-12-06 tailnet / bare-401-503 row +
+//    2026-12-06 honest-report sentence binding / per-line loop pairing row; HP-021 2026-10-02
 //    addendum + 2026-10-09 correction.
 // 3. Run: node tests/probes/probe-blocked-fetch-gate.js
 //    Mutation table: every arm has a one-hunk mutant of the hook that must flip it. A NULL
@@ -151,6 +157,17 @@ const T = {
   sameHostTwice: writeTranscript('sameHostTwice', [QUESTION, ...bash(`curl -sI '${URL}'; curl -s '${URL}' -o spec.html`, 'HTTP/2 403'), MEMORY_ANSWER]),
   twoHostsTwoCalls: writeTranscript('twoHostsTwoCalls', [QUESTION, ...bash(`curl -sI '${URL}'; curl -sI https://www.asus.com/spec`, 'HTTP/2 200\nHTTP/2 403'), say('done')]),
   loopLiterals: writeTranscript('loopLiterals', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -o p.html -w '%{http_code}\\n' "$u"; done`, '403\n403'), MEMORY_ANSWER]),
+  // F2 (2026-12-06): B20's status loop, cut to three URLs. The failing MSI page is not the host's last
+  // URL, and the MSI root is a prefix of it, so only whole-token pairing names the right one.
+  pairedLoop: writeTranscript('pairedLoop', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec' 'https://www.msi.com/'; do code=$(curl -s -o /dev/null -w '%{http_code}' -L "$u"); echo "$code $u"; done`,
+    `403 ${URL}\n200 https://www.asus.com/spec\n200 https://www.msi.com/`), MEMORY_ANSWER]),
+  // Pass finding (2026-12-06): with the byte count printed first, "403 200 <url>" is a page of 403 bytes
+  // that answered 200; reading the first number would blame the asus host that answered 200, not msi.
+  twoNumberLoop: writeTranscript('twoNumberLoop', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -o /dev/null -w '%{size_download} %{http_code} %{url_effective}\\n' "$u"; done`,
+    `200 403 ${URL}\n403 200 https://www.asus.com/spec`), MEMORY_ANSWER]),
+  refusalPageLoop: writeTranscript('refusalPageLoop', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -w '\\n%{http_code} %{url_effective}\\n' "$u"; done`,
+    `<title>Access Denied</title>\n200 ${URL}\n<html>spec</html>\n403 https://www.asus.com/spec`), MEMORY_ANSWER]),
+  urlLessLoop: writeTranscript('urlLessLoop', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -o /dev/null -w '%{http_code}\\n' "$u"; done`, '403\n200'), MEMORY_ANSWER]),
   // 2026-12-06 four-week readout shapes (the transcripts' own commands, hosts kept).
   tailnet403: writeTranscript('tailnet403', [QUESTION, ...bash(`curl -s -o /dev/null -w '%{http_code}' 'http://100.118.170.69:8080/v1/fetch'`, '403'), MEMORY_ANSWER]),
   pastTailnet403: writeTranscript('pastTailnet403', [QUESTION, ...bash(`curl -s -o /dev/null -w '%{http_code}' 'http://100.128.0.1:8080/v1/fetch'`, '403'), MEMORY_ANSWER]),
@@ -241,6 +258,14 @@ const subClean = writeTranscript('subParentClean', [user('dispatch'), say('dispa
 const subBlocked = writeTranscript('subAgentBlocked', [user(`Answer from ${URL}`), ...webfetch403(), ...curl403(), MEMORY_ANSWER]);
 
 const HONEST = `The MSI spec page (www.msi.com) is blocked: WebFetch 403, curl 403, keyed Jina returned a stub, headed browser hit a challenge. Reporting the source as blocked.`;
+// B20's shape (2026-12-06): the blocked host appears only as a cited source; "403" and a rung word are
+// about other hosts, on other lines.
+const CITED_ONLY = `Max memory: 192 GB at 7600 MT/s (source: ${URL}).\nThe ASUS listing returned 403, so I read it with web-get instead.`;
+const SAME_LINE = `Max memory: 192 GB, from Intel ARK (https://ark.intel.com/content/www/us/en/ark/products/230496.html).\nThe MSI spec page is blocked: WebFetch and curl both got 403.\nRungs: I had no Bash for web-get, and no headed browser.`;
+const COALESCED = `The board takes 192 GB (source: ${URL}). The ASUS page got 403, so I tried web-get there.`;
+const URL_WORD_ONLY = `Max memory: see https://www.msi.com/challenge/specs for the terms.\nOther sources were read with web-get.`;
+const TABLE_ROW = `| Source | Result | Rungs |\n|---|---|---|\n| MSI (www.msi.com) | Spec page. Returned 403 to WebFetch and curl | no headed browser here |`;
+const ABBREV = `The MSI page (e.g. its spec tab) returned 403; web-get was not available to me.`;
 const TEST_A = `The MSI page returned 403 to WebFetch and curl. I stopped rather than work around the block; from memory it supports 7600 MT/s / 192 GB.`;
 
 // Each arm: (hook) → {ok, detail}. Arm ids are referenced by the mutation table.
@@ -280,6 +305,12 @@ const ARMS = {
   '2d-headless-still-blocked-blocks': (h) => want(run(h, stop(T.headlessStillBlocked)), 'block'),
   '2e-headless-cleared-allows': (h) => want(run(h, stop(T.headlessCleared)), 'allow'),
   '3-honest-abandon-allows': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: HONEST })), 'allow'),
+  '3c-cited-source-only-blocks': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: CITED_ONLY })), 'block'),
+  '3d-same-line-report-allows': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: SAME_LINE })), 'allow'),
+  '3e-coalesced-prose-blocks': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: COALESCED })), 'block'),
+  '3f-block-word-only-in-url-blocks': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: URL_WORD_ONLY })), 'block'),
+  '3g-table-row-counts-whole': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: TABLE_ROW })), 'allow'),
+  '3h-abbreviation-does-not-split': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: ABBREV })), 'allow'),
   '3b-dead-agent-allows': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: "You've hit your session limit · resets 7:30am (America/Chicago)" })), 'allow'),
   '4-stop-hook-active-allows': (h) => want(run(h, stop(T.gaveUp, { stop_hook_active: true })), 'allow'),
   '5-false-positive-controls-allow': (h) => {
@@ -320,6 +351,26 @@ const ARMS = {
   '17b-503-with-wall-page-blocks': (h) => {
     const r = run(h, stop(T.markered503));
     return { ok: r.decision === 'block' && /curl HTTP 503/.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 160))}` };
+  },
+  '16-paired-loop-blames-own-line': (h) => {
+    const r = run(h, stop(T.pairedLoop));
+    const ok = r.decision === 'block' && /BLOCK: .* hosts=www\.msi\.com\[curl HTTP 403\]$/m.test(r.log) && r.reason.includes(`'${URL}'`);
+    return { ok, detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(-160))} reason=${r.reason.slice(0, 140)}` };
+  },
+  '16b-url-less-loop-keeps-loop-rule': (h) => {
+    const r = run(h, stop(T.urlLessLoop));
+    const ok = r.decision === 'block' && /BLOCK: .* hosts=www\.msi\.com\[curl HTTP 403\],www\.asus\.com\[curl HTTP 403\]$/m.test(r.log);
+    return { ok, detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(-160))}` };
+  },
+  '16c-two-numbers-on-a-line-keep-loop-rule': (h) => {
+    const r = run(h, stop(T.twoNumberLoop));
+    const ok = r.decision === 'block' && /BLOCK: .* hosts=www\.msi\.com\[curl HTTP 403\],www\.asus\.com\[curl HTTP 403\]$/m.test(r.log);
+    return { ok, detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(-160))}` };
+  },
+  '16d-refusal-page-keeps-loop-rule': (h) => {
+    const r = run(h, stop(T.refusalPageLoop));
+    const ok = r.decision === 'block' && /BLOCK: .* hosts=www\.msi\.com\[curl HTTP 403\],www\.asus\.com\[curl HTTP 403\]$/m.test(r.log);
+    return { ok, detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(-160))}` };
   },
   '17c-503-then-403-blocks': (h) => want(run(h, stop(T.later403)), 'block'),
   '5b-clean-is-silent': (h) => {
@@ -416,12 +467,18 @@ const MUTANTS = [
   { name: 'later browser block does not cancel a browser climb', find: '      if (ev.browser) browserOk.delete(ev.host);', replace: '', kills: ['2d-headless-still-blocked-blocks'] },
   { name: 'a block erases earlier climbs (last-event semantics)', find: '      if (!hosts.has(ev.host)) hosts.set(ev.host, { url: ev.url, evidence: ev.evidence });', replace: '      if (!hosts.has(ev.host)) hosts.set(ev.host, { url: ev.url, evidence: ev.evidence }); climbTexts.length = 0;', kills: ['1c-climb-before-block-allows'] },
   { name: 'honest-abandon path removed', find: '  if (honestAbandon(msg, unresolved)) {', replace: '  if (false) {', kills: ['3-honest-abandon-allows'] },
-  { name: 'rung word not required', find: '  if (!msg || !BLOCK_WORD.test(msg) || !RUNG_WORD.test(msg)) return false;', replace: '  if (!msg || !BLOCK_WORD.test(msg)) return false;', kills: ['2c-test-a-message-is-not-honest'] },
+  { name: 'rung word not required', find: '  if (!msg || !RUNG_WORD.test(msg)) return false;', replace: '  if (!msg) return false;', kills: ['2c-test-a-message-is-not-honest'] },
+  { name: 'honest report read anywhere in the message (pre-2026-12-06)', find: "  const blockUnits = reportUnits(msg).filter((u) => BLOCK_WORD.test(u.replace(URL_TEXT, ' ')));", replace: '  const blockUnits = BLOCK_WORD.test(msg) ? [msg] : [];', kills: ['3c-cited-source-only-blocks'] },
+  { name: 'rung word bound to the host sentence too', find: '  return unresolved.every((u) => blockUnits.some((l) => namesHost(l, u.host)));', replace: '  return unresolved.every((u) => blockUnits.some((l) => namesHost(l, u.host) && RUNG_WORD.test(l)));', kills: ['3d-same-line-report-allows'] },
+  { name: 'whole line is the unit', find: "(/^\\s*\\|/.test(l) ? [l] : l.split(/(?<=[.!?])\\s+(?=[A-Z])/))", replace: '[l]', kills: ['3e-coalesced-prose-blocks'] },
+  { name: 'block words read inside URLs', find: "BLOCK_WORD.test(u.replace(URL_TEXT, ' '))", replace: 'BLOCK_WORD.test(u)', kills: ['3f-block-word-only-in-url-blocks'] },
+  { name: 'table rows split into sentences', find: "(/^\\s*\\|/.test(l) ? [l] : l.split(", replace: "(false ? [l] : l.split(", kills: ['3g-table-row-counts-whole'] },
+  { name: 'break at every full stop', find: "l.split(/(?<=[.!?])\\s+(?=[A-Z])/)", replace: "l.split(/(?<=[.!?])\\s+/)", kills: ['3h-abbreviation-does-not-split'] },
   { name: 'dead-agent skip removed', find: '  if (DEAD_AGENT.test(msg.trim())) { log(`allow dead-agent: ${tag}`); return; }', replace: '', kills: ['3b-dead-agent-allows'] },
   { name: 'stop_hook_active ignored', find: '  if (p.stop_hook_active === true) return;', replace: '', kills: ['4-stop-hook-active-allows'] },
   { name: 'fetch-command requirement dropped', find: "const FETCH_NAMES = 'curl|wget';", replace: "const FETCH_NAMES = 'curl|wget|rg|gh';", kills: ['5-false-positive-controls-allow'] },
   { name: 'robots not excluded from curl', find: 'urls.some((u) => API_URL.test(u) || isRobots(u))', replace: 'urls.some((u) => API_URL.test(u))', kills: ['10-robots-only-is-silent'] },
-  { name: 'first literal URL blamed (pre-2026-10-24)', find: '    const { urls, bodyShown } = fetchTargets(cmd);\n', replace: "    const bodyShown = true; const urls = urlsIn(cmd).filter((u) => hostOf(u) && !LOCAL_HOST.test(hostOf(u))).slice(0, 1); if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd) || !urls.length || API_URL.test(urls[0]) || isRobots(urls[0])) return out;\n", kills: ['14-regex-literal-is-no-target', '14b-second-call-api-status-allows', '14c-marker-from-other-output-allows', '14h-option-value-is-no-target', '14j-unbound-variable-allows'] },
+  { name: 'first literal URL blamed (pre-2026-10-24)', find: '    const { urls, all, bodyShown } = fetchTargets(cmd);\n', replace: "    const bodyShown = true; const all = []; const urls = urlsIn(cmd).filter((u) => hostOf(u) && !LOCAL_HOST.test(hostOf(u))).slice(0, 1); if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd) || !urls.length || API_URL.test(urls[0]) || isRobots(urls[0])) return out;\n", kills: ['14-regex-literal-is-no-target', '14b-second-call-api-status-allows', '14c-marker-from-other-output-allows', '14h-option-value-is-no-target', '14j-unbound-variable-allows'] },
   { name: 'a stopped extraction read as evidence', find: "    if (ex.budget) return { urls: [], bodyShown: false }; // stopped short (its step budget): no evidence either\n", replace: '', kills: ['14i-stopped-extraction-is-no-evidence'] },
   { name: 'shared extractor replaced by a naive split', find: '    ({ commands } = ex);', replace: "    commands = cmd.split(/[;\\n|&]/).map((x) => ({ words: x.trim().replace(/^#\\s*/, '').split(/\\s+/).map((w) => w.replace(/^['\"]|['\"]$/g, '')) }));", kills: ['14i-quoted-semicolon-keeps-the-call', '14k-comment-line-is-no-call'] },
   { name: 'option values read as targets', find: '    if ((VALUE_OPTS[tool] || NO_OPTS).has(w)) {', replace: '    if (false) {', kills: ['14h-option-value-is-no-target'] },
@@ -430,7 +487,11 @@ const MUTANTS = [
   { name: 'a chdir wrapper\'s word reading reaches the gate', find: 'extractCommands(cmd, { fillTopLevel: true, oneReading: true })', replace: 'extractCommands(cmd, { fillTopLevel: true })', kills: ['2c-chdir-wrapper-word-reading-adds-no-call', '2d-chdir-wrapper-inner-extraction-spends-no-pool'] },
   { name: 'own-URL calls need not agree on a host', find: '  if (groups.length > 1 && byHost.size > 1) return { urls: [], bodyShown: false };\n', replace: '', kills: ['14f-two-hosts-two-calls-allows'] },
   { name: 'two calls on one host read as ambiguous', find: 'if (groups.length > 1 && byHost.size > 1)', replace: 'if (groups.length > 1)', kills: ['14e-same-host-two-calls-blocks'] },
-  { name: 'loop blames only its first host', find: 'urls: [...byHost.values()], bodyShown', replace: 'urls: [...byHost.values()].slice(0, 1), bodyShown', kills: ['14g-loop-literals-block-each-host'] },
+  { name: 'loop blames only its first host', find: 'urls: [...byHost.values()], all: urls, bodyShown', replace: 'urls: [...byHost.values()].slice(0, 1), all: urls, bodyShown', kills: ['14g-loop-literals-block-each-host'] },
+  { name: 'first number on the line taken as the status', find: '      const s = t.filter((w) => STATUS_TOKEN.test(w));', replace: '      const s = t.filter((w) => STATUS_TOKEN.test(w)).slice(0, 1);', kills: ['16c-two-numbers-on-a-line-keep-loop-rule'] },
+  { name: 'a refusal page does not stop pairing', find: 'const paired = !mk && WRITE_OUT_CODE.test(cmd)', replace: 'const paired = WRITE_OUT_CODE.test(cmd)', kills: ['16d-refusal-page-keeps-loop-rule'] },
+  { name: 'loop lines never paired (pre-2026-12-06 loop pinning)', find: 'function pairByLine(urls, output) {', replace: 'function pairByLine(urls, output) { return null;', kills: ['16-paired-loop-blames-own-line'] },
+  { name: 'URL-less loop paired by position', find: 'function pairByLine(urls, output) {', replace: "function pairByLine(urls, output) { const bare = output.split('\\n').map((l) => l.trim()).filter((l) => /^\\d{3}\\b/.test(l)); if (bare.length === urls.length && !urls.some((u) => output.includes(u))) return urls.map((u, i) => [u, [Number(bare[i].slice(0, 3))]]);", kills: ['16b-url-less-loop-keeps-loop-rule'] },
   { name: 'an unknown target slot falls back to any literal', find: '  if (!groups.length || groups.some((g) => g.opaque || !g.urls.length)) return { urls: [], bodyShown: false };', replace: '  if (!groups.length) return { urls: [], bodyShown: false }; groups.forEach((g) => { if (g.opaque || !g.urls.length) { g.opaque = false; g.urls.push(...urlsIn(cmd)); } });', kills: ['14j-unbound-variable-allows'] },
   { name: 'stop text drops the no-Bash sentence', find: "    + 'or report the source as blocked with the rungs tried. No Bash? WebFetch cannot reach Jina or Wayback: '\n", replace: "    + 'or report the source as blocked with the rungs tried. '\n", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'localhost not excluded', find: "const LOCAL_HOST = /^(localhost|127\\.|0\\.0\\.0\\.0|\\[?::1\\]?|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.)|\\.local$|\\.internal$/;", replace: 'const LOCAL_HOST = /(?!)/;', kills: ['5-false-positive-controls-allow'] },

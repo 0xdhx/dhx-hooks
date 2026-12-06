@@ -34,8 +34,8 @@
 //            browser navigate to the host that came back unblocked and was not followed by a
 //            browser block on it. A climb tool's own output never counts as a block.
 //
-// ALLOW when: no block; every blocked host climbed; the final message names each blocked host as
-// blocked AND names an escalation rung (the honest-abandon path — "curl" and "WebFetch" are not
+// ALLOW when: no block; every blocked host climbed; the final message names each blocked host in a
+// sentence that says it was blocked (a table row counts whole) AND names an escalation rung (the honest-abandon path — "curl" and "WebFetch" are not
 // escalation rungs, or Test A's own message would pass); the agent ended on a usage-limit / API
 // error (a continuation would die the same way); stop_hook_active (HP-002); the sentinel
 // for this session × agent × prompt_id exists (once per human turn); DHX_BLOCKED_FETCH_GATE=0.
@@ -63,6 +63,9 @@
 //
 // FAIL OPEN: any exception → log + exit 0. Silent when nothing was blocked. Tail-reads at most
 // DHX_BLOCKED_FETCH_GATE_MAX_BYTES (default 4 MiB) — never slurps an 80 MB JSONL.
+/*
+presteer-evidence: reports/2026-12-06-presteer-blocked-fetch-honest-report-evidence/presteer-release-1.json
+*/
 'use strict';
 
 const fs = require('fs');
@@ -170,7 +173,32 @@ function fetchTargets(cmd) {
   // Separate written calls must agree on one host; one looped call may name several.
   if (groups.length > 1 && byHost.size > 1) return { urls: [], bodyShown: false };
   const later = (g) => commands.slice(g.at + 1).some((c) => (c.words || []).some((w) => g.outFiles.some((f) => w === f || w.endsWith(`/${f}`))));
-  return { urls: [...byHost.values()], bodyShown: groups.some((g) => g.toStdout || later(g)) };
+  return { urls: [...byHost.values()], all: urls, bodyShown: groups.some((g) => g.toStdout || later(g)) };
+}
+// PER-LINE LOOP PAIRING (2026-12-06, F2 of the four-week readout). One looped call blames each host it
+// fetched, and the stop text names each host's last URL; but a status loop that prints `<code> <url>` on
+// one line says which URL got which code. Each URL takes the lines that carry it as a WHOLE token (a site
+// root is a prefix of its own pages), and each such line must hold exactly ONE status-shaped token (000 or
+// 100-599), wherever it sits (`<url> 403` too, which the bare-line rule never read). Two would leave the
+// status unknown: under -w '%{size_download} %{http_code}', "403 200 <url>" is a 403-byte page that
+// answered 200. null unless every URL paired: output with no URLs keeps the loop rule, and pairing by
+// position was declined (an iteration printing zero or two code lines would move a block onto a URL
+// that answered 200).
+const STATUS_TOKEN = /^(000|[1-5]\d\d)$/;
+function pairByLine(urls, output) {
+  const lines = output.split('\n').map((l) => l.trim().split(/\s+/));
+  const paired = [];
+  for (const url of urls) {
+    const codes = [];
+    for (const t of lines.filter((w) => w.includes(url))) {
+      const s = t.filter((w) => STATUS_TOKEN.test(w));
+      if (s.length !== 1) return null;
+      codes.push(Number(s[0]));
+    }
+    if (!codes.length) return null;
+    paired.push([url, codes]);
+  }
+  return paired;
 }
 const WRITE_OUT_CODE = /%\{(http_code|response_code)\}/;
 const BARE_CODE_LINES = /^[ \t]*(401|403|429|503)(?=\s|$)/gm;
@@ -287,11 +315,20 @@ function classify(use, resBlock, tur, state) {
   if (name === 'Bash') {
     const cmd = String(input.command || '');
     if (CLIMB_MARKER.test(cmd)) return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];
-    const { urls, bodyShown } = fetchTargets(cmd);
+    const { urls, all, bodyShown } = fetchTargets(cmd);
     if (!urls.length) return out;
     const output = tur && (typeof tur.stdout === 'string' || typeof tur.stderr === 'string')
       ? `${tur.stdout || ''}\n${tur.stderr || ''}` : text;
     const mk = bodyShown ? output.match(BLOCK_MARKER) : null;
+    // A refusal page in the output belongs to no one URL, so it stops pairing: the loop rule blames all.
+    const paired = !mk && WRITE_OUT_CODE.test(cmd) && all.length > 1 ? pairByLine(all, output) : null;
+    if (paired) { // a wall on a URL's own line blames that host alone; with none, the loop rule still runs
+      for (const [url, codes] of paired) {
+        const c = codes.find((x) => wallStatus(x, null));
+        if (c && !out.some((e) => e.host === hostOf(url))) out.push({ kind: 'block', host: hostOf(url), url, evidence: `curl HTTP ${c}` });
+      }
+      if (out.length) return out;
+    }
     const wall = statusCodes(output, WRITE_OUT_CODE.test(cmd)).find((c) => wallStatus(c, mk));
     if (wall || mk) for (const url of urls) out.push({ kind: 'block', host: hostOf(url), url, evidence: wall ? `curl HTTP ${wall}` : `curl "${mk[0]}"` });
     return out;
@@ -365,9 +402,21 @@ function namesHost(msg, host) {
   return sld.length >= 2 && new RegExp(`\\b${sld.replace(/[^a-z0-9-]/g, '')}\\b`, 'i').test(msg);
 }
 
+// HONEST REPORT (2026-12-06). Each unresolved host must be named in the same SENTENCE as a block word
+// (a table row counts whole; a sentence ends at . ! or ? before a capital, so "e.g. its" does not split),
+// and the block word must sit outside any URL (a `/challenge` path is no report). The rung word may sit
+// anywhere. Read across the whole message, a 22,660-char report passed for a host it named only as the
+// cited source of a 403 page it never read, because it said "403" about another host (B20 of the
+// four-week readout). Binding the rung word too was measured and declined: it refused 2 more honest
+// reports of the 6 in the window and caught nothing more.
+const URL_TEXT = /https?:\/\/[^\s'"`<>)\]|]+/g;
+function reportUnits(msg) {
+  return msg.split('\n').flatMap((l) => (/^\s*\|/.test(l) ? [l] : l.split(/(?<=[.!?])\s+(?=[A-Z])/)));
+}
 function honestAbandon(msg, unresolved) {
-  if (!msg || !BLOCK_WORD.test(msg) || !RUNG_WORD.test(msg)) return false;
-  return unresolved.every((u) => namesHost(msg, u.host));
+  if (!msg || !RUNG_WORD.test(msg)) return false;
+  const blockUnits = reportUnits(msg).filter((u) => BLOCK_WORD.test(u.replace(URL_TEXT, ' ')));
+  return unresolved.every((u) => blockUnits.some((l) => namesHost(l, u.host)));
 }
 
 function lastAssistantText(entries, start) {
