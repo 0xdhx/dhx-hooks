@@ -13,8 +13,7 @@
     "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "300000",
     "DHX_COLDREAD_MODEL": "opus",
     "DHX_COLDREAD_MODE": "live",
-    "DHX_CACHEHOLD_LIVENESS": "live",
-    "DHX_CACHEHOLD_HANDBACK": "off"
+    "DHX_CACHEHOLD_LIVENESS": "live"
   },
   "includeGitInstructions": false,
   "permissions": {
