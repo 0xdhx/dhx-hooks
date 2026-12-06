@@ -31,6 +31,8 @@
 #             weekly one; a future or empty stamp is could-not-decide; an inactive timer fires and a
 #             failed systemctl query is could-not-decide; no weekly result for 8 days fires; a missing
 #             status file fires "never succeeded"; a retired enrollment silences and closes both
+#   [22]      (2026-12-05) a different bad state whose fire fails keeps the old alert open (no close),
+#             heartbeat degraded; the next run fires the new alert and closes the old one
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -91,6 +93,7 @@ done
 D=${F[outbox-dir]:?stub: --outbox-dir required}
 jq -nc --args '$ARGS.positional' "$producer" "$verb" "$key" >> "$D/calls.log"
 if [ -e "$D/kill-on-next-emit" ]; then rm -f "$D/kill-on-next-emit"; kill -KILL 0; fi
+if [ "$verb" = fire ] && [ -e "$D/fail-next-fire" ]; then rm -f "$D/fail-next-fire"; echo "stub: forced fire failure" >&2; exit 1; fi
 file="$D/$producer.jsonl"; touch "$file"
 # open? → the highest #n for the key, open when its last transition is fired (the CLI's scanFile rule)
 state=$(jq -Rr --arg p "$producer:$key#" 'fromjson? | select(.kind == "alert" and (.dedupe_key | startswith($p)))
@@ -364,6 +367,20 @@ jq '.status = "retired"' "$PCFG/local-backup.json" > "$T/enr.tmp" && mv "$T/enr.
 chk "[21] ...enrollment retired: both checks silent, every local-backup alert closed, heartbeat ok" "|ok" \
   "$(open_of local-backup)|$(last_hb)"
 PNOW=""
+
+# ── [22] a failed fire never closes the alert it would replace ────────────────
+echo 'console.log("fire-fail one");' > "$GUARD"; drive run >/dev/null
+KA=$(open_of gsd-secret-guard)
+echo 'console.log("fire-fail two");' > "$GUARD"; : > "$OB/fail-next-fire"
+rc=$(drive run)
+chk "[22] a different bad state whose fire fails: rc 0, the old alert stays open and unclosed, heartbeat degraded" \
+  "0|yes|$KA|0|degraded" \
+  "$rc|$([ -n "$KA" ] && echo yes || echo no)|$(open_of gsd-secret-guard)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$KA#1\"")|$(last_hb)"
+rc=$(drive run)
+KB=$(open_of gsd-secret-guard)
+chk "[22] ...the next run fires the new alert and then closes the old one" "0|yes|1" \
+  "$rc|$([[ -n "$KB" && "$KB" != "$KA" && "$KB" != *' '* ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$KA#1\"")"
+echo 'console.log("fixture guard");' > "$GUARD"; drive run >/dev/null
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

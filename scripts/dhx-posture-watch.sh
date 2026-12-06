@@ -193,10 +193,11 @@ cmd_check() {
 
 cmd_run() {
   resolve_emitter
-  local open read_ok=1 c key title body k bad=0 undecided=0 fails=0 summary=()
+  local open read_ok=1 c key title body k bad=0 undecided=0 fails=0 fire_failed=0 summary=()
   open=$(open_keys) || { read_ok=0; open=""; say "cannot read $OUTBOX/$PRODUCER.jsonl; no alert will be closed this run"; }
   for c in "${CHECKS[@]}"; do
     verdict "$c"
+    fire_failed=0
     case "$V_STATE" in
       undecided)
         undecided=$((undecided + 1)); summary+=("$c=undecided(rc=$V_RC)"); continue ;;
@@ -216,9 +217,12 @@ cmd_run() {
              "--actor=$(actor_of "$c")" "--url=file://$(source_of "$c")" "--body=$body"; then
           summary+=("$c=bad($key)")
         else
-          fails=$((fails + 1)); summary+=("$c=bad($key, fire failed)")
+          fails=$((fails + 1)); fire_failed=1; summary+=("$c=bad($key, fire failed)")
         fi ;;
     esac
+    # A failed fire keeps this check's open alerts: closing them would leave a still-bad check with
+    # no open alert until a later run fires (2026-12-05 close review, round 1 MINOR).
+    [ "$fire_failed" = 1 ] && continue
     # Close every other open alert of this check (all of them when healthy).
     while IFS= read -r k; do
       [ -n "$k" ] || continue
