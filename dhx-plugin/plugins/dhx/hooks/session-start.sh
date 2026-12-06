@@ -280,8 +280,9 @@ printf '%s' "$INPUT" | _dhx_child stale-worktree-sweep bash /home/dhx/.claude/ho
 # scripts/watch-health-refresh.sh holds one non-blocking lock per refresh, runs the computer under a 5 s
 # timeout into a private file and renames a complete verdict into ~/.cache/dhx/dhx-watch-health.json with
 # refresh "ok"; on timeout or error it keeps the previous verdict with refresh "timeout"|"error" and exits
-# non-zero, which _dhx_child reports once. The status line, the operator band (dhx-watch-digest.sh --json)
-# and the cross-repo dashboard show a non-ok refresh as last-known. Silent on stdout; it has a budget.
+# non-zero, which _dhx_child reports once. The status line and the cross-repo dashboard show a non-ok
+# refresh as last-known; the digest's --json health object copies it, but opsband does not read that
+# (docs/decisions.md 2026-12-05). Silent on stdout; it has a budget.
 # The [ -e ] test keeps a graceful no-op before the cross-repo installer provisions the computer.
 # Probe: tests/probes/probe-watch-health-refresh.sh.
 [ -e ~/.claude/dhx-tools/dhx-watch-health.cjs ] && _dhx_child watch-health bash "$_DHX_ROOT/scripts/watch-health-refresh.sh" < /dev/null || true
