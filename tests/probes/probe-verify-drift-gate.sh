@@ -23,7 +23,13 @@
 # inside a mktemp HOME sandbox (cd $TMP so .planning/-relative resolution
 # targets the sandbox, never the live repo), and asserts the outcome.
 #
+# Scenarios [20]-[20k] cover the Step 5.2 lane lookup (a report committed on
+# the phase's single `gsd/phase-{N}-*` branch passes): each builds a throwaway
+# repository under $TMP/lanes with one `git fast-import` and checks exit status,
+# stdout and stderr.
+#
 # Backs:
+#   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
 #   - docs/decisions.md — 2026-05-15 Phase 12 VERIFY-DRIFT ship row
 #   - docs/hook-patterns.md — HP-008 (UserPromptSubmit .prompt field),
 #     HP-009 (block-JSON shape), HP-017 (plugin-manifest rewriter-immunity)
@@ -647,6 +653,229 @@ else
   echo "FAIL [19] expected block without Exit-A wording, got: $(printf '%s' "$OUTPUT" | head -c 200)"
   FAIL=$((FAIL + 1))
 fi
+
+# --- Scenarios [20]-[20k]: lane lookup (Step 5.2, 2026-12-06) -----------------
+#
+# In a phase-lane repo the report is committed on `gsd/phase-{N}-{slug}` while
+# the primary checkout holds the phase dir without it (observed: skills phase
+# 60.5, 2026-12-06). Each case builds a throwaway repository under $TMP/lanes and
+# checks exit status, stdout and stderr. Every allow case first proves its
+# fixture took (the report is NOT in the checked-out tree, so Step 5 cannot be
+# what allowed it); every decoy proves it really carries a report.
+LANES="$TMP/lanes"
+mkdir -p "$LANES"
+# The hook and fixtures run with no inherited git redirection (a commit hook
+# exports GIT_DIR / GIT_INDEX_FILE) and no global or system config.
+GIT_ENV_UNSET=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY
+               -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_NAMESPACE)
+probe_git() {
+  env "${GIT_ENV_UNSET[@]}" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    git -c user.name=probe -c user.email=probe@example.invalid -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null "$@"
+}
+# make_phase_tree <dir> <phase>: a complete phase (PLAN + SUMMARY), no report.
+make_phase_tree() {
+  local dir="$1" phase="$2"
+  rm -rf "$dir"
+  mkdir -p "$dir/.planning/phases/${phase}-test"
+  printf '# Plan\nsome task\n' > "$dir/.planning/phases/${phase}-test/${phase}-01-PLAN.md"
+  printf '# Summary\nplan complete\n' > "$dir/.planning/phases/${phase}-test/${phase}-01-SUMMARY.md"
+  printf -- '---\ncurrent_phase: %s\n---\n' "$phase" > "$dir/.planning/STATE.md"
+}
+# make_lane_repo <dir> <phase>: the phase tree on disk; add_lane queues lanes;
+# build_lanes commits main (the on-disk tree) and every queued lane with one
+# `git fast-import` (a checkout/add/commit per lane cost ~5x the run time).
+make_lane_repo() {
+  make_phase_tree "$1" "$2"
+  LANE_SPECS=()
+}
+# add_lane <repo> <branch> <kind> <path>: queue a branch off main with one commit.
+#   kind report  — a regular file at <path>; dir — a directory at <path>;
+#   symlink — a dangling symlink at <path>; none — unrelated lane work only.
+add_lane() { LANE_SPECS+=("$2|$3|$4"); }
+build_lanes() {
+  local repo="$1" spec b kind path f
+  probe_git -C "$repo" init -q -b main
+  {
+    printf 'commit refs/heads/main\ncommitter probe <probe@example.invalid> 0 +0000\ndata 4\nbase\n'
+    while IFS= read -r f; do
+      printf 'M 100644 inline %s\ndata %d\n' "${f#"$repo"/}" "$(wc -c < "$f")"
+      cat "$f"; printf '\n'
+    done < <(find "$repo/.planning" -type f | sort)
+    for spec in "${LANE_SPECS[@]}"; do
+      IFS='|' read -r b kind path <<< "$spec"
+      printf 'commit refs/heads/%s\ncommitter probe <probe@example.invalid> 0 +0000\ndata 4\nlane\nfrom refs/heads/main\n' "$b"
+      case "$kind" in
+        report)  printf 'M 100644 inline %s\ndata 15\nstatus: passed\n\n' "$path" ;;
+        dir)     printf 'M 100644 inline %s/inner.md\ndata 2\nx\n\n' "$path" ;;
+        symlink) printf 'M 120000 inline %s\ndata 7\nnowhere\n' "$path" ;;
+        none)    printf 'M 100644 inline .planning/lane-work.md\ndata 10\nlane work\n\n' ;;
+      esac
+    done
+  } | probe_git -C "$repo" fast-import --quiet
+}
+# carries <repo> <branch> <path>: the plant took — <branch>'s tip holds <path>.
+carries() {
+  [[ -n "$(probe_git -C "$1" ls-tree "refs/heads/$2" -- "$3" 2>/dev/null)" ]]  # mkdir-gate: prints ls-tree entries, never a directory path
+}
+# run_hook_in <dir> <prompt> [VAR=value ...] → H_OUT, H_ERR, H_RC. Ceiling at
+# $TMP's parent so a non-git fixture never discovers a repository above $TMP.
+run_hook_in() {
+  local dir="$1" prompt="$2"; shift 2
+  local payload
+  payload=$(jq -n --arg p "$prompt" --arg c "$dir" \
+    '{session_id:"probe", transcript_path:"", cwd:$c, permission_mode:"default",
+      hook_event_name:"UserPromptSubmit", prompt:$p}')
+  H_OUT=$(cd "$dir" && env "${GIT_ENV_UNSET[@]}" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES="$(dirname "$TMP")" "$@" \
+            "$BASH" "$HOOK" <<< "$payload" 2> "$TMP/lane.err")
+  H_RC=$?
+  H_ERR=$(cat "$TMP/lane.err")
+}
+# check_run <label> <empty|block> <empty|stderr substring>
+check_run() {
+  local label="$1" want_out="$2" want_err="$3" ok=1 why=""
+  if [[ "$H_RC" -ne 0 ]]; then ok=0; why+=" rc=$H_RC"; fi
+  if [[ "$want_out" == empty && -n "$H_OUT" ]]; then ok=0; why+=" stdout='$(printf '%s' "$H_OUT" | head -c 80)'"; fi
+  if [[ "$want_out" == block ]] && ! jq -e '.decision == "block" and (.reason | length > 0)' \
+       <<< "$H_OUT" >/dev/null 2>&1; then ok=0; why+=" no block"; fi
+  if [[ "$want_err" == empty && -n "$H_ERR" ]]; then ok=0; why+=" stderr='$(printf '%s' "$H_ERR" | head -c 160)'"; fi
+  if [[ "$want_err" != empty && "$H_ERR" != *"$want_err"* ]]; then
+    ok=0; why+=" stderr lacks '$want_err' (got '$(printf '%s' "$H_ERR" | head -c 160)')"
+  fi
+  if [[ "$ok" -eq 1 ]]; then echo "OK   $label"; PASS=$((PASS + 1))
+  else echo "FAIL $label —$why"; FAIL=$((FAIL + 1)); fi
+}
+fixture_fail() { echo "FAIL $1 — fixture did not take: $2"; FAIL=$((FAIL + 1)); }
+
+# Non-git references: the same trees with no repository, for the byte-identical
+# reason comparison (the lookup must leave the block text untouched).
+make_phase_tree "$LANES/ref-12" 12
+make_phase_tree "$LANES/ref-12.1" 12.1
+run_hook_in "$LANES/ref-12" "/dhx:test 12";     REF_12="$H_OUT"
+run_hook_in "$LANES/ref-12.1" "/dhx:test 12.1"; REF_121="$H_OUT"
+
+# [20] decimal phase, its lane carries the report, decoys 12.10 / 12x1 present
+#      (they must not count as a second lane) → silent allow.
+R="$LANES/r20"; P=".planning/phases/12.1-test/12.1-VERIFICATION.md"
+make_lane_repo "$R" 12.1
+add_lane "$R" gsd/phase-12.1-test report "$P"
+add_lane "$R" gsd/phase-12.10-x none "$P"
+add_lane "$R" gsd/phase-12x1-x none "$P"
+build_lanes "$R"
+if [[ -e "$R/$P" ]]; then fixture_fail "[20]" "report is in the checked-out tree"
+elif ! carries "$R" gsd/phase-12.1-test "$P"; then fixture_fail "[20]" "lane lacks the report"
+else run_hook_in "$R" "/dhx:test 12.1"; check_run "[20] decimal lane carries the report (decoys 12.10, 12x1 present) → silent allow" empty empty; fi
+
+# [20b] one lane WITHOUT the report; decoys for phases 120 and 12.1 DO carry a
+#       12-VERIFICATION.md at phase 12's path → block, reason byte-identical.
+R="$LANES/r20b"; P=".planning/phases/12-test/12-VERIFICATION.md"
+make_lane_repo "$R" 12
+add_lane "$R" gsd/phase-12-test none "$P"
+add_lane "$R" gsd/phase-120-x report "$P"
+add_lane "$R" gsd/phase-12.1-x report "$P"
+build_lanes "$R"
+if ! carries "$R" gsd/phase-120-x "$P" || ! carries "$R" gsd/phase-12.1-x "$P"; then
+  fixture_fail "[20b]" "a decoy lane lacks the report"
+else
+  run_hook_in "$R" "/dhx:test 12"
+  check_run "[20b] lane without the report, report-carrying decoys 120 / 12.1 → block" block empty
+  if [[ -n "$REF_12" && "$H_OUT" == "$REF_12" ]]; then
+    echo "OK   [20b'] block output byte-identical to the same tree outside git"; PASS=$((PASS + 1))
+  else
+    echo "FAIL [20b'] block output differs from the non-git run"; FAIL=$((FAIL + 1))
+  fi
+fi
+
+# [20c] decimal phase, lane WITHOUT the report; decoys 12.10 / 12x1 carry one at
+#       phase 12.1's path (a literal-dot check) → block, reason byte-identical.
+R="$LANES/r20c"; P=".planning/phases/12.1-test/12.1-VERIFICATION.md"
+make_lane_repo "$R" 12.1
+add_lane "$R" gsd/phase-12.1-test none "$P"
+add_lane "$R" gsd/phase-12.10-x report "$P"
+add_lane "$R" gsd/phase-12x1-x report "$P"
+build_lanes "$R"
+if ! carries "$R" gsd/phase-12.10-x "$P" || ! carries "$R" gsd/phase-12x1-x "$P"; then
+  fixture_fail "[20c]" "a decoy lane lacks the report"
+else
+  run_hook_in "$R" "/dhx:test 12.1"
+  check_run "[20c] decimal lane without the report, report-carrying decoys 12.10 / 12x1 → block" block empty
+  if [[ -n "$REF_121" && "$H_OUT" == "$REF_121" ]]; then
+    echo "OK   [20c'] block output byte-identical to the same tree outside git"; PASS=$((PASS + 1))
+  else
+    echo "FAIL [20c'] block output differs from the non-git run"; FAIL=$((FAIL + 1))
+  fi
+fi
+
+# [20d] two lanes for the phase (one carries the report) → fail open with a note.
+R="$LANES/r20d"; P=".planning/phases/12-test/12-VERIFICATION.md"
+make_lane_repo "$R" 12
+add_lane "$R" gsd/phase-12-a report "$P"
+add_lane "$R" gsd/phase-12-b none "$P"
+build_lanes "$R"
+run_hook_in "$R" "/dhx:test 12"
+check_run "[20d] two lane branches → fail open, stderr names them" empty "phase 12 has 2 lane branches"
+
+# [20e] git not found → fail open with a note. The search path holds only what
+#       the hook needs besides git; the control proves git is really absent.
+NOGIT="$TMP/nogit-bin"; mkdir -p "$NOGIT"
+for _t in jq cat grep timeout; do
+  _p=$(command -v "$_t") && ln -sf "$_p" "$NOGIT/$_t"
+done
+if PATH="$NOGIT" command -v git >/dev/null 2>&1; then
+  fixture_fail "[20e]" "git still reachable on the reduced search path"
+else
+  run_hook_in "$LANES/r20b" "/dhx:test 12" PATH="$NOGIT"
+  check_run "[20e] git not found → fail open, stderr names it" empty "git not found"
+fi
+
+# [20f] / [20g] a directory, or a dangling symlink, at the report path on the
+#       lane is not a report → block.
+R="$LANES/r20f"; P=".planning/phases/12-test/12-VERIFICATION.md"
+make_lane_repo "$R" 12
+add_lane "$R" gsd/phase-12-test dir "$P"
+build_lanes "$R"
+if ! carries "$R" gsd/phase-12-test "$P"; then fixture_fail "[20f]" "lane lacks the directory"
+else run_hook_in "$R" "/dhx:test 12"; check_run "[20f] directory at the report path on the lane → block" block empty; fi
+R="$LANES/r20g"
+make_lane_repo "$R" 12
+add_lane "$R" gsd/phase-12-test symlink "$P"
+build_lanes "$R"
+if ! carries "$R" gsd/phase-12-test "$P"; then fixture_fail "[20g]" "lane lacks the symlink"
+else run_hook_in "$R" "/dhx:test 12"; check_run "[20g] dangling symlink at the report path on the lane → block" block empty; fi
+
+# [20h] a repository git refuses to open (its ownership check, via git's own
+#       test switch) → fail open, not "no repository".
+run_hook_in "$LANES/r20b" "/dhx:test 12" GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+check_run "[20h] untrusted repository (dubious ownership) → fail open, stderr names it" empty "could not open the repository"
+
+# [20i] a broken .git pointer → fail open, not "no repository".
+R="$LANES/r20i"
+make_phase_tree "$R" 12
+printf 'gitdir: %s/nowhere\n' "$LANES" > "$R/.git"
+run_hook_in "$R" "/dhx:test 12"
+check_run "[20i] broken .git pointer → fail open, stderr names it" empty "could not open the repository"
+
+# [20j] a lane whose tip cannot be read (its root tree object removed) → fail
+#       open; again with errexit inherited through SHELLOPTS → still exit 0.
+R="$LANES/r20j"
+make_lane_repo "$R" 12
+add_lane "$R" gsd/phase-12-test none ".planning/phases/12-test/12-VERIFICATION.md"
+build_lanes "$R"
+_tree=$(probe_git -C "$R" rev-parse "refs/heads/gsd/phase-12-test^{tree}")  # mkdir-gate: prints a tree object id, never a directory path
+rm -f "$R/.git/objects/${_tree:0:2}/${_tree:2}"
+if probe_git -C "$R" ls-tree "$_tree" >/dev/null 2>&1; then fixture_fail "[20j]" "lane tree still readable"
+else
+  run_hook_in "$R" "/dhx:test 12"
+  check_run "[20j] unreadable lane tip → fail open, stderr names the lane" empty "could not read gsd/phase-12-test"
+  run_hook_in "$R" "/dhx:test 12" SHELLOPTS=errexit
+  check_run "[20j'] same, with errexit inherited → still exit 0" empty "could not read gsd/phase-12-test"
+fi
+
+# [20k] a directory outside git, errexit inherited → the failed discovery read
+#       still reaches today's block, exit 0.
+run_hook_in "$LANES/ref-12" "/dhx:test 12" SHELLOPTS=errexit
+check_run "[20k] non-git directory with errexit inherited → block, exit 0" block empty
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -9,11 +9,17 @@
 # /dhx:execute early-exit / C operator-bypass) so all closure paths remain
 # audit-traceable. Operator dispensation row in docs/decisions.md overrides
 # the gate (D-12). Silent on happy path; fail-open on STATE.md errors (D-17).
+# A report committed on the phase's single local lane branch
+# (gsd/phase-{N}-*) passes too (Step 5.2, 2026-12-06): from a phase-lane
+# repo's primary checkout the phase dir exists before the lane merges.
 #
 # CONTEXT.md decisions implemented: D-01..D-17 (locked 2026-05-15;
 # D-01 pivoted to UserPromptSubmit on 2026-05-15; D-11 obsolete;
 # D-23 reason-text wording revised 2026-05-18 per first field-signal —
 # leads with dispatch verb + phase-prefixed VERIFICATION.md naming hint).
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-06-presteer-verify-drift-lane-lookup-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 set -uo pipefail
 
@@ -123,6 +129,88 @@ if [[ -z "$PHASE_DIR" || ! -d "$PHASE_DIR" ]]; then
 fi
 VERIFICATION="$PHASE_DIR/${PHASE}-VERIFICATION.md"
 if [[ -r "$VERIFICATION" ]]; then exit 0; fi   # gate passes — silent allow
+
+# Step 5.2: Lane lookup (2026-12-06)
+# In a phase-lane repo, discuss/plan create the phase dir on the base branch
+# while execute and the verifier commit to the lane `gsd/phase-{N}-{slug}`, so
+# from the primary checkout the dir exists and the report does not until the
+# lane merges. Before blocking, read the report from the phase's lane branch.
+#   allow        exactly one local lane branch whose TIP COMMIT holds a regular
+#                file (mode 100644/100755) at the report path. An uncommitted
+#                file in the lane's worktree does not count; a directory or a
+#                symlink at the path is not a report.
+#   fall through (today's Steps 5.5-7, block text unchanged): no repository,
+#                no lane branch, or one lane branch without the report. "No
+#                repository" needs BOTH git's own discovery message AND no .git
+#                entry in this directory or any parent: git exits 128 for an
+#                untrusted (dubious-ownership) repository too.
+#   fail open    (one stderr line, D-17 stance): git not found, any other
+#                discovery failure, two or more lane branches, a failed or
+#                timed-out read.
+# Reads stay local and literal: GIT_NO_LAZY_FETCH (no partial-clone fetch),
+# GIT_NO_REPLACE_OBJECTS, GIT_LITERAL_PATHSPECS — env vars, not flags, so an
+# older git ignores them instead of failing every lookup. Each git call is
+# bounded at 1 s (3 calls max, under the manifest's 5 s timeout). Every status
+# is read inside an `if`, so an inherited errexit cannot turn a failed read into
+# a non-zero exit. The branch glob is the default template; no fleet config sets
+# git.phase_branch_template (2026-12-06). Single-digit phases never reach here
+# while Step 5 globs the unpadded `{N}-*` (separate brief, 2026-12-06).
+# Ruling: docs/decisions.md 2026-12-06 row; probe scenarios [20]-[20k].
+_lane_skip() {
+  echo "dhx-verify-drift-gate: $1; gate skipped" >&2
+  exit 0
+}
+_lane_git() {
+  if command -v timeout >/dev/null 2>&1; then
+    LC_ALL=C GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_LITERAL_PATHSPECS=1 \
+      timeout -s KILL 1 git "$@"
+  else
+    LC_ALL=C GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_LITERAL_PATHSPECS=1 \
+      git "$@"
+  fi
+}
+if ! command -v git >/dev/null 2>&1; then
+  _lane_skip "git not found, lane lookup for phase $PHASE not run"
+fi
+if _gd_err=$(_lane_git rev-parse --git-dir 2>&1 >/dev/null); then
+  if ! _refs=$(_lane_git for-each-ref --format='%(objectname) %(refname)' \
+                 "refs/heads/gsd/phase-${PHASE}-*" 2>/dev/null); then
+    _lane_skip "lane lookup for phase $PHASE failed"
+  fi
+  _lanes=()
+  while IFS= read -r _r; do
+    if [[ -n "$_r" ]]; then _lanes+=("$_r"); fi
+  done <<< "$_refs"
+  if [[ ${#_lanes[@]} -gt 1 ]]; then
+    _lane_skip "phase $PHASE has ${#_lanes[@]} lane branches"
+  elif [[ ${#_lanes[@]} -eq 1 ]]; then
+    _tip="${_lanes[0]%% *}"
+    _lane="${_lanes[0]#* }"
+    if ! _entry=$(_lane_git ls-tree "$_tip" -- "./$VERIFICATION" 2>/dev/null); then
+      _lane_skip "could not read ${_lane#refs/heads/} for phase $PHASE"
+    fi
+    case "$_entry" in
+      "100644 blob "*|"100755 blob "*) exit 0 ;;   # report committed on the lane — silent allow
+    esac
+  fi
+else
+  case "$_gd_err" in
+    *"not a git repository (or any"*)
+      _d="$PWD"
+      while :; do
+        if [[ -e "$_d/.git" ]]; then
+          _lane_skip "git found no repository but $_d/.git exists"
+        fi
+        if [[ "$_d" == "/" ]]; then break; fi
+        _d="${_d%/*}"
+        if [[ -z "$_d" ]]; then _d="/"; fi
+      done
+      ;;   # confirmed no repository → no lane; fall through
+    *)
+      _lane_skip "git could not open the repository for the lane lookup (${_gd_err%%$'\n'*})"
+      ;;
+  esac
+fi
 
 # Step 5.5: Exit-D awaiting-upstream lane (2026-05-17)
 # Closure class: phases that closed `awaiting-upstream` (D-08 contingency on a
