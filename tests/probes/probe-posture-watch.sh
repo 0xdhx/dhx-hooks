@@ -33,6 +33,13 @@
 #             status file fires "never succeeded"; a retired enrollment silences and closes both
 #   [22]      (2026-12-05) a different bad state whose fire fails keeps the old alert open (no close),
 #             heartbeat degraded; the next run fires the new alert and closes the old one
+#   [23]-[26] (2026-12-07) extra backup enrollments, one backup-<name> / backup-<name>-weekly pair per
+#             <name>.json beside local-backup.json: two enrollments, one 48 h stale, raise exactly one
+#             alert naming the stale one; a weekly.last_attempt with rc 11 fires the weekly alert in
+#             the next pass, its title carrying the code; retiring closes an enrollment's alert while a
+#             bare delete leaves it open (absence never reads as recovery); a badly named or -weekly
+#             file makes the listing undecided (heartbeat degraded) while the valid enrollments are
+#             still judged, and a missing weekly program fires
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -50,7 +57,7 @@
 #                       dir, a systemctl stub and a fixed clock, never the live user manager or backup
 #                       state. No live hub, no network, no writes outside $T.)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (about 35 driver runs, each seven checks on tiny fixtures; the circuit-breaker
+# HERMETIC_TIER: yes  (about 45 driver runs, each seven to eleven checks on tiny fixtures; the circuit-breaker
 #                      check extracts each synthetic build once, then reads its cached snapshot)
 # SUITE_TIMEOUT: 180
 
@@ -381,6 +388,49 @@ KB=$(open_of gsd-secret-guard)
 chk "[22] ...the next run fires the new alert and then closes the old one" "0|yes|1" \
   "$rc|$([[ -n "$KB" && "$KB" != "$KA" && "$KB" != *' '* ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$KA#1\"")"
 echo 'console.log("fixture guard");' > "$GUARD"; drive run >/dev/null
+
+# ── [23]-[26] extra backup enrollments (2026-12-07): one backup-<name> pair per enrollment file ──
+# local-backup.json stays retired from [21]; two more files join it in the same config dir.
+enroll_x() {  # <name> <state dir> [weekly program]
+  mkdir -p "$2" && jq -n --arg p "$T/lb-program" --arg s "$2" --arg w "${3:-}" '{version: 1, status: "active",
+    program: $p, state_dir: $s, timer: "personal-backup.timer", weekly_timer: "personal-prune.timer"}
+    + (if $w != "" then {weekly_program: $w} else {} end)' > "$PCFG/$1.json"
+}
+xstatus() { jq "$2" "$SAMPLE" > "$1/status-v1.json"; }   # <state dir> <jq filter over the shared sample>
+xlines() { drive check >/dev/null; grep '^backup-' "$T/last.out" | tr '\n' '|' | sed 's/|$//'; }
+R2S="$T/st-r2"; MIS="$T/st-mirror"
+enroll_x r2 "$R2S" "$T/lb-program" && xstatus "$R2S" . \
+  && enroll_x r2-mirror "$MIS" && xstatus "$MIS" '.last_success = "2026-11-27T05:00:00-06:00"' \
+  || { echo "FAIL fixture setup: extra enrollments"; exit 1; }
+PNOW="2026-11-29T05:00:00-06:00"
+chk "[23] check: a verdict line per extra enrollment's pair; the mirror, 48 h without a success, bad; R2 healthy" \
+  "backup-r2: ok (rc 0)|backup-r2-weekly: ok (rc 0)|backup-r2-mirror: bad (rc 0)|backup-r2-mirror-weekly: ok (rc 0)" "$(xlines)"
+N0=$(nrec '.kind == "alert" and .transition == "fired"')
+rc=$(drive run); XREC=$(lbrec backup-r2-mirror)
+chk "[23] run: exactly one new alert, keyed backup-r2-mirror, normal / either, its title naming the enrollment and its last success; nothing open for R2" \
+  "0|$((N0 + 1))|normal|either|yes||ok" \
+  "$rc|$(nrec '.kind == "alert" and .transition == "fired"')|$(jq -r .severity <<<"$XREC")|$(jq -r .actor <<<"$XREC")|$([[ "$(jq -r .title <<<"$XREC")" == 'backup r2-mirror stale: no success since 2026-11-27T05:00:00-06:00' ]] && echo yes || echo no)|$(open_of 'backup-r2\.')$(open_of 'backup-r2-weekly\.')|$(last_hb)"
+xstatus "$R2S" '.weekly.last_attempt = {ended: "2026-11-29T04:50:00-06:00", step: "forget", rc: 11}'
+rc=$(drive run); WKEY=$(open_of 'backup-r2-weekly\.')
+chk "[24] a weekly.last_attempt with rc 11 (a held restic lock): the next pass fires backup-r2-weekly, titled with the step and the code" \
+  "0|1|yes" \
+  "$rc|$(wc -w <<<"$WKEY" | tr -d ' ')|$([[ "$(jq -r .title <<<"$(lbrec backup-r2-weekly)")" == 'backup r2 weekly maintenance failed at 2026-11-29T04:50:00-06:00: retention forget/prune failed before the data check (rc 11)' ]] && echo yes || echo no)"
+jq '.status = "retired"' "$PCFG/r2-mirror.json" > "$T/enr.tmp" && mv "$T/enr.tmp" "$PCFG/r2-mirror.json"; drive run >/dev/null
+chk "[25] r2-mirror retired: its alert closes on the next pass; the R2 weekly alert stays open" "|$WKEY" \
+  "$(open_of 'backup-r2-mirror')|$(open_of 'backup-r2-weekly\.')"
+mv "$PCFG/r2.json" "$T/r2.json.away"; N0=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[25] r2.json deleted outright: no backup-r2 check runs, and its open alert stays open (absence never reads as recovery); heartbeat ok" \
+  "$N0|$WKEY|ok|0" "$(nrec '.kind == "alert"')|$(open_of 'backup-r2-weekly\.')|$(last_hb)|$(drive check >/dev/null; grep -c '^backup-r2:' "$T/last.out")"
+enroll_x r2 "$R2S" "$T/no-such-prune.sh"; xstatus "$R2S" .
+printf '{}\n' > "$PCFG/Bad_Name.json"; printf '{}\n' > "$PCFG/r2-weekly.json"
+chk "[26] a badly named file and a -weekly name: the listing reads undecided while the valid enrollments are still judged (R2's missing weekly program fires)" \
+  "backup-r2: ok (rc 0)|backup-r2-weekly: bad (rc 0)|backup-r2-mirror: ok (rc 0)|backup-r2-mirror-weekly: ok (rc 0)|backup-enrollments: undecided (rc 3)" "$(xlines)"
+rc=$(drive run)
+chk "[26] run: heartbeat degraded for the listing; the weekly alert moves to the missing-program text (old key closed)" \
+  "0|degraded|yes|1" \
+  "$rc|$(last_hb)|$([[ "$(jq -r .title <<<"$(lbrec backup-r2-weekly)")" == "backup r2 is enrolled but its weekly program is missing: $T/no-such-prune.sh" ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$WKEY#1\"")"
+rm -f "$PCFG/Bad_Name.json" "$PCFG/r2-weekly.json" "$PCFG/r2.json" "$PCFG/r2-mirror.json" "$T/r2.json.away"
+PNOW=""
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

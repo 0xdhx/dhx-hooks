@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dhx-posture-watch.sh — the hourly machine-posture timer: runs four security-posture checks, the
-# cache census and the two local-backup checks, and fires or closes ONE hub alert per condition under the hub producer `posture`.
+# cache census and a fresh + weekly check per enrolled backup job, and fires or closes ONE hub alert per
+# condition under the hub producer `posture`.
 # Patterns: HP-073, HP-080 (why these alarms are not SessionStart text: a background session reads
 #           ATTENDED=0 and its start text reaches no person, and past ~10 KB the model sees a 2 KB
 #           preview — so session start could reach neither the operator nor, reliably, the model)
@@ -21,6 +22,13 @@
 #   cc-circuit-breakers    scripts/verify-cc-circuit-breakers.sh         severity normal, actor human
 #   local-backup           scripts/local-backup-check.py fresh           severity normal, actor either
 #   local-backup-weekly    scripts/local-backup-check.py weekly          severity normal, actor either
+#   backup-<name>          scripts/local-backup-check.py fresh <name>   severity normal, actor either
+#   backup-<name>-weekly   scripts/local-backup-check.py weekly <name>  severity normal, actor either
+#     (2026-12-07: one pair per extra enrollment file <name>.json in the posture config dir, listed once
+#      per pass by `local-backup-check.py list` — on DhxZ790 the R2 nightly + weekly prune (`r2`) and the
+#      OneDrive mirror (`r2-mirror`). The `backup-` prefix is reserved for them. A badly named file or an
+#      unreadable dir makes the listing undecided (heartbeat degraded) while the valid ones are still
+#      judged. A deleted enrollment's open alert stays open: retiring is what closes it.)
 #     (2026-11-29: the personal repo's daily restic backup of home state to the E: USB drive. Judged
 #      from its enrollment file and versioned status file only, never the drive and never the backup's
 #      own code; silent where it is not enrolled or retired. fresh: program, daily timer, a success
@@ -58,7 +66,8 @@
 #
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
-#   dhx-posture-watch.sh check      the seven verdicts only, printed; no hub writes (the census still prunes)
+#   dhx-posture-watch.sh check      the verdicts only, one line each (seven fixed + two per extra backup
+#                                   enrollment); no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
 #   dhx-posture-watch.sh cb-verdict the cc-circuit-breakers check alone, under the verdict contract (what
@@ -140,6 +149,8 @@ verdict() {
     cc-circuit-breakers)   V_OUT=$(timeout -k 10 "$t" bash "$SELF" cb-verdict </dev/null) ;;
     local-backup)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" fresh </dev/null) ;;
     local-backup-weekly)   V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" weekly </dev/null) ;;
+    backup-*-weekly)       V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" weekly "$(enrolled_name "$1")" </dev/null) ;;
+    backup-*)              V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" fresh "$(enrolled_name "$1")" </dev/null) ;;
   esac
   V_RC=$?
   if [ "$V_RC" -ne 0 ]; then V_STATE=undecided
@@ -149,6 +160,26 @@ verdict() {
 
 CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers local-backup
         local-backup-weekly)
+
+# The extra backup enrollments (2026-12-07): every <name>.json in the posture config dir other than
+# local-backup.json becomes the pair backup-<name> / backup-<name>-weekly, appended to CHECKS once per
+# pass. The `backup-` prefix is reserved for them, so a fixed check added later can never collide with
+# an enrollment. `local-backup-check.py list` prints the valid names and exits 3 when any file is
+# badly named or the dir is unreadable: the valid ones are still judged, and the pass reports the
+# listing undecided (heartbeat degraded) rather than silently skipping a job. A deleted enrollment's
+# open alert is left open on purpose (an empty or wrong dir must not read as recovery); retiring the
+# enrollment is what closes it.
+LIST_RC=0
+load_enrollments() {
+  local out n
+  out=$(timeout -k 10 "${DHX_POSTURE_CHECK_TIMEOUT:-300}" python3 -B "$ROOT/scripts/local-backup-check.py" list </dev/null)
+  LIST_RC=$?
+  [ "$LIST_RC" -eq 0 ] || say "backup-enrollments: listing undecided (rc $LIST_RC)"
+  while IFS= read -r n; do
+    [ -n "$n" ] && CHECKS+=("backup-$n" "backup-$n-weekly")
+  done <<<"$out"
+}
+enrolled_name() { local n=${1#backup-}; printf '%s' "${n%-weekly}"; }
 severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
 actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers) echo human ;; *) echo either ;; esac; }
 source_of() {
@@ -158,7 +189,7 @@ source_of() {
     global-canon-coverage) echo "$ROOT/dhx/dhx-global-claude-md-write-ask.py" ;;
     cache-census)          echo "$ROOT/scripts/cache-census.py" ;;
     cc-circuit-breakers)   echo "$ROOT/scripts/verify-cc-circuit-breakers.sh" ;;
-    local-backup|local-backup-weekly) echo "$ROOT/scripts/local-backup-check.py" ;;
+    local-backup|local-backup-weekly|backup-*) echo "$ROOT/scripts/local-backup-check.py" ;;
   esac
 }
 
@@ -183,11 +214,13 @@ cmd_cb_verdict() {
 
 cmd_check() {
   local c
+  load_enrollments
   for c in "${CHECKS[@]}"; do
     verdict "$c"
     printf '%s: %s (rc %s)\n' "$c" "$V_STATE" "$V_RC"
     [ "$V_STATE" = bad ] && printf '%s\n' "$V_OUT" | sed 's/^/    /'
   done
+  [ "$LIST_RC" -eq 0 ] || printf 'backup-enrollments: undecided (rc %s)\n' "$LIST_RC"
   return 0
 }
 
@@ -195,6 +228,8 @@ cmd_run() {
   resolve_emitter
   local open read_ok=1 c key title body k bad=0 undecided=0 fails=0 fire_failed=0 summary=()
   open=$(open_keys) || { read_ok=0; open=""; say "cannot read $OUTBOX/$PRODUCER.jsonl; no alert will be closed this run"; }
+  load_enrollments
+  if [ "$LIST_RC" -ne 0 ]; then undecided=$((undecided + 1)); summary+=("backup-enrollments=undecided(rc=$LIST_RC)"); fi
   for c in "${CHECKS[@]}"; do
     verdict "$c"
     fire_failed=0
@@ -291,6 +326,7 @@ cmd_uninstall() {
 # A no-op here, ABOVE the dispatch: anything after `esac` would replace the script's exit status.
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-29-presteer-posture-local-backup-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-12-07-presteer-posture-backup-enrollments-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 
 case "${1:-run}" in

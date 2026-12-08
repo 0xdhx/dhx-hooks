@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""local-backup-check.py — the posture checks `local-backup` and `local-backup-weekly`.
+"""local-backup-check.py — the posture checks on enrolled restic backups: `local-backup`,
+`local-backup-weekly`, and the pair `backup-<name>` / `backup-<name>-weekly` for every other enrollment.
 
-Judges the local restic backup of WSL home state (personal repo backup/local-backup.sh, daily
-local-backup.timer + weekly local-prune.timer, repository on the E: USB drive) from two small files
-only, so the hourly posture pass never touches the drive and never runs the backup's own code.
+Judges each enrolled backup job from two small files only, so the hourly posture pass never touches a
+repository and never runs a backup's own code. The first job enrolled was the local restic backup of
+WSL home state (personal repo backup/local-backup.sh, repository on the E: USB drive, 2026-11-29); since
+2026-12-07 the same rule judges the R2 nightly + weekly prune (backup.sh, prune.sh) and the OneDrive
+mirror (mirror.sh), each enrolled by the personal repo's backup/posture-enroll.sh.
 Run by scripts/dhx-posture-watch.sh under its verdict contract:
   exit 0, no stdout  healthy (also: not enrolled here, or enrollment retired)
   exit 0, stdout     bad; line 1 is the alert title. The text names only instants already
@@ -12,23 +15,40 @@ Run by scripts/dhx-posture-watch.sh under its verdict contract:
   exit 3             could not decide (an unreadable or invalid file, a failed systemd query);
                      the reason goes to stderr and the open alert stays as it was.
 
-Usage:  local-backup-check.py fresh | weekly
+Usage:  local-backup-check.py fresh | weekly [<enrollment>]    (default: local-backup)
+        local-backup-check.py list    the extra enrollments' names, one per line; exit 3 (after printing
+                                      the valid ones) when a file is badly named or the dir unreadable
 
-WHAT EACH CHECKS (operator rulings 2026-11-29, reports/2026-11-29-presteer-posture-local-backup-
-evidence/: versioned status file, explicit enrollment, 36 h, a separate weekly check):
-  enrollment  ${DHX_POSTURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/dhx-posture}/local-backup.json.
-              Missing, or status "retired": silent (this machine is not set up, or was decommissioned
-              on purpose). Unreadable or malformed: could not decide.
-  fresh       the backup program exists and is executable; the daily timer is loaded, enabled and
-              active (`systemctl --user show`); the status file exists and records a success; the
-              last success is under 36 h old.
-  weekly      the weekly timer is loaded, enabled and active; the last actual data check passed
-              (a failure stays open until a later check passes); the last weekly attempt did not
-              fail early (drive unreachable, forget failed); and a weekly attempt has ended within
-              8 days of the previous one (of install, for the first): one missed Sunday plus a day.
-              A missing status file is left to `fresh`, so one cause raises one alert.
-  status file <state_dir>/status-v1.json; shape in local-backup.sh's header. Any field out of
-              shape, an unknown version, or a timestamp in the future (beyond 5 min of skew) is
+ENROLLMENTS (operator rulings 2026-11-29, reports/2026-11-29-presteer-posture-local-backup-evidence/:
+versioned status file, explicit enrollment, 36 h, a separate weekly check; 2026-12-07, reports/
+2026-12-07-presteer-posture-backup-enrollments-evidence/: one check pair per enrollment file under a
+reserved `backup-` prefix, deletion never closes an alert, retire does):
+  dir         ${DHX_POSTURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/dhx-posture}/. Every <name>.json is an
+              enrollment. local-backup.json is judged as `local-backup` / `local-backup-weekly` and keeps
+              its 2026-11-29 alert text byte for byte (its alert keys are digests of that text); any other
+              name must match [a-z0-9][a-z0-9-]* and not end in -weekly, and is judged by the runner as
+              `backup-<name>` / `backup-<name>-weekly`, titled "backup <name> …".
+  file        {"version": 1, "status": "active"|"retired", "program", "state_dir", "timer", "weekly_timer"}
+              plus, optional: "weekly_program" (the weekly job's script, when it is not `program`),
+              "service" / "weekly_service" (default: the timer's name with .service), "retire_command"
+              (the hint an alert prints). A leading ~ in a path is expanded. Missing, or status "retired":
+              silent (this machine is not set up, or the job was retired on purpose; a retired job's
+              checks keep running and read silent, which is what closes its open alerts). Unreadable or
+              malformed: could not decide. A DELETED file's open alert is left open by the runner: an
+              empty or misread folder must never look like a recovery. Retire, then delete.
+  fresh       the program exists and is executable; the daily timer is loaded, enabled and active
+              (`systemctl --user show`); the status file exists and records a success; the last
+              success is under 36 h old.
+  weekly      the weekly program (when named) exists; the weekly timer is loaded, enabled and active;
+              the last actual data check passed (a failure stays open until a later check passes); the
+              last weekly attempt did not fail early (repository unreachable, forget failed; an extra
+              enrollment's title carries the exit code, so a restic lock failure reads "(rc 11)"); and
+              a weekly attempt has ended within 8 days of the previous one (of install, for the first):
+              one missed Sunday plus a day. A missing status file is left to `fresh`, so one cause raises
+              one alert. A weekly-only job (no daily program) cannot be enrolled yet.
+  status file <state_dir>/status-v1.json; shape in local-backup.sh's header (writers: local-backup.sh, and
+              the personal repo's backup/status-v1.sh for backup.sh, prune.sh, mirror.sh). Any field out
+              of shape, an unknown version, or a timestamp in the future (beyond 5 min of skew) is
               could-not-decide, never healthy.
 
 Env seams (the probe's): DHX_POSTURE_CONFIG_DIR, DHX_POSTURE_SYSTEMCTL (the systemctl program),
@@ -38,6 +58,7 @@ against is tests/probes/fixtures/local-backup-status-v1.json.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -47,6 +68,8 @@ WEEKLY_LIMIT = timedelta(days=8)
 SKEW = timedelta(minutes=5)
 STEPS = ("reach", "forget", "check")
 OUTCOMES = ("ok", "partial", "unreachable", "failed")
+LEGACY = "local-backup"          # the first enrollment: fixed check names, its 2026-11-29 alert text
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 class Undecided(Exception):
@@ -80,11 +103,39 @@ def load_json(path, what):
         raise Undecided(f"{what} unreadable ({path}): {e}")
 
 
-def enrollment():
-    base = os.environ.get("DHX_POSTURE_CONFIG_DIR") or os.path.join(
+def config_dir():
+    return os.environ.get("DHX_POSTURE_CONFIG_DIR") or os.path.join(
         os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
         "dhx-posture")
-    path = os.path.join(base, "local-backup.json")
+
+
+def valid_name(n):
+    return bool(NAME_RE.match(n)) and not n.endswith("-weekly")
+
+
+def listing():
+    """The extra enrollments: every <name>.json in the config dir but local-backup.json, which the
+    runner always judges under its two fixed check names. → (valid names, invalid names), sorted."""
+    base = config_dir()
+    if not os.path.lexists(base):
+        return [], []
+    try:
+        entries = sorted(os.listdir(base))
+    except OSError as e:
+        raise Undecided(f"enrollment dir {base} unreadable: {e}")
+    names, bad = [], []
+    for f in entries:
+        if not f.endswith(".json") or f == LEGACY + ".json":
+            continue
+        n = f[:-len(".json")]
+        (names if valid_name(n) else bad).append(n)
+    return sorted(names), sorted(bad)
+
+
+def enrollment(name):
+    if name != LEGACY and not valid_name(name):
+        raise Undecided(f"enrollment name {name!r}: not [a-z0-9-] or ends in -weekly")
+    path = os.path.join(config_dir(), name + ".json")
     if not os.path.lexists(path):
         return None
     e = load_json(path, "enrollment")
@@ -97,10 +148,41 @@ def enrollment():
     for k in ("program", "state_dir", "timer", "weekly_timer"):
         if not isinstance(e.get(k), str) or not e[k]:
             raise Undecided(f"enrollment {path}: field {k!r} missing")
+    for k in ("weekly_program", "service", "weekly_service", "retire_command"):
+        if k in e and (not isinstance(e[k], str) or not e[k]):
+            raise Undecided(f"enrollment {path}: field {k!r} is not a non-empty string")
+    for k in ("program", "weekly_program", "state_dir"):
+        if k in e:
+            e[k] = os.path.expanduser(e[k])
+    e["_name"], e["_path"] = name, path
     return e
 
 
-def timer_problem(unit):
+def service_of(timer):
+    return timer[:-len(".timer")] + ".service" if timer.endswith(".timer") else timer
+
+
+def words(e):
+    """The alert wording for one enrollment. local-backup.json keeps its 2026-11-29 text byte for byte:
+    the alert key is a digest of the text, so a reworded title would close and re-fire a standing alert."""
+    legacy = e["_name"] == LEGACY
+    svc = e.get("service") or service_of(e["timer"])
+    return {
+        "label": "local backup" if legacy else f"backup {e['_name']}",
+        "svc": svc,
+        "wsvc": e.get("weekly_service") or service_of(e["weekly_timer"]),
+        "run": f"{e['program']} backup" if legacy else f"systemctl --user start {svc}",
+        "retire": "local-backup.sh retire" if legacy else (
+            e.get("retire_command") or f'set "status": "retired" in {e["_path"]}'),
+        "what": "snapshot" if legacy else "success",
+        "where": "; is the E: USB drive attached at /mnt/e?" if legacy else "",
+        "reach": "the repository was not reachable (E: drive detached?)" if legacy
+                 else "the repository was not reachable",
+        "rc": (lambda rc: "") if legacy else (lambda rc: f" (rc {rc})"),
+    }
+
+
+def timer_problem(unit, label):
     prog = os.environ.get("DHX_POSTURE_SYSTEMCTL") or "systemctl"
     try:
         r = subprocess.run([prog, "--user", "show", "-p", "LoadState", "-p", "UnitFileState",
@@ -113,7 +195,7 @@ def timer_problem(unit):
     if not all(k in props for k in ("LoadState", "UnitFileState", "ActiveState")):
         raise Undecided(f"systemctl query for {unit} returned no unit state")
     if (props["LoadState"], props["UnitFileState"], props["ActiveState"]) != ("loaded", "enabled", "active"):
-        return (f"local backup timer {unit} is not running "
+        return (f"{label} timer {unit} is not running "
                 f"(load={props['LoadState']}, enabled={props['UnitFileState']}, active={props['ActiveState']})")
     return None
 
@@ -153,28 +235,33 @@ def status(e):
 
 
 def fresh(e):
-    prog = e["program"]
+    w, prog = words(e), e["program"]
     if not (os.path.isfile(prog) and os.access(prog, os.X_OK)):
-        return [f"local backup is enrolled but its program is missing: {prog}",
-                "Reinstall it, or retire the enrollment: local-backup.sh retire"]
-    p = timer_problem(e["timer"])
+        return [f"{w['label']} is enrolled but its program is missing: {prog}",
+                f"Reinstall it, or retire the enrollment: {w['retire']}"]
+    p = timer_problem(e["timer"], w["label"])
     if p:
         return [p, f"Check: systemctl --user status {e['timer']}; re-enable with systemctl --user enable --now {e['timer']}"]
     s, path = status(e)
     if s is None:
-        return [f"local backup has never succeeded: no status file at {path}",
-                f"Run: {prog} backup"]
+        return [f"{w['label']} has never succeeded: no status file at {path}",
+                f"Run: {w['run']}"]
     if s["_success"] is None:
-        return [f"local backup has never succeeded since install at {s['installed_at']}",
-                f"Check: journalctl --user -u local-backup.service; run {prog} backup"]
+        return [f"{w['label']} has never succeeded since install at {s['installed_at']}",
+                f"Check: journalctl --user -u {w['svc']}; run {w['run']}"]
     if now() - s["_success"] >= FRESH_LIMIT:
-        return [f"local backup stale: no snapshot since {s['last_success']}",
-                "Check: systemctl --user status local-backup.service; is the E: USB drive attached at /mnt/e?"]
+        return [f"{w['label']} stale: no {w['what']} since {s['last_success']}",
+                f"Check: systemctl --user status {w['svc']}{w['where']}"]
     return None
 
 
 def weekly(e):
-    p = timer_problem(e["weekly_timer"])
+    w = words(e)
+    wprog = e.get("weekly_program")
+    if wprog and not (os.path.isfile(wprog) and os.access(wprog, os.X_OK)):
+        return [f"{w['label']} is enrolled but its weekly program is missing: {wprog}",
+                f"Reinstall it, or retire the enrollment: {w['retire']}"]
+    p = timer_problem(e["weekly_timer"], w["label"])
     if p:
         return [p, f"Check: systemctl --user status {e['weekly_timer']}; re-enable with systemctl --user enable --now {e['weekly_timer']}"]
     s, _ = status(e)
@@ -182,29 +269,43 @@ def weekly(e):
         return None   # `fresh` alerts on a missing status file; one cause, one alert
     c, a = s["_check"], s["_attempt"]
     if c and c["rc"] != 0:
-        return [f"local backup data check failed at {c['ended']} (rc {c['rc']})",
-                "Check: journalctl --user -u local-prune.service; a failed restic check can mean repository damage. It clears when a later weekly check passes."]
+        return [f"{w['label']} data check failed at {c['ended']} (rc {c['rc']})",
+                f"Check: journalctl --user -u {w['wsvc']}; a failed restic check can mean repository damage. It clears when a later weekly check passes."]
     if a and a["rc"] != 0:
-        why = {"reach": "the repository was not reachable (E: drive detached?)",
+        why = {"reach": w["reach"],
                "forget": "retention forget/prune failed before the data check"}.get(a["step"], a["step"])
-        return [f"local backup weekly maintenance failed at {a['ended']}: {why}",
-                "Check: journalctl --user -u local-prune.service"]
+        return [f"{w['label']} weekly maintenance failed at {a['ended']}: {why}{w['rc'](a['rc'])}",
+                f"Check: journalctl --user -u {w['wsvc']}"]
     ref, label = (a["_ended"], a["ended"]) if a else (s["_installed"], s["installed_at"])
     if now() - ref > WEEKLY_LIMIT:
-        return [f"local backup weekly maintenance has not run since {label}",
-                f"Check: systemctl --user status {e['weekly_timer']} local-prune.service"]
+        return [f"{w['label']} weekly maintenance has not run since {label}",
+                f"Check: systemctl --user status {e['weekly_timer']} {w['wsvc']}"]
     return None
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("fresh", "weekly"):
-        print("usage: local-backup-check.py fresh|weekly", file=sys.stderr)
+    verb = argv[1] if len(argv) > 1 else ""
+    if verb == "list" and len(argv) == 2:
+        try:
+            names, bad = listing()
+        except Undecided as u:
+            print(f"local-backup-check: {u}", file=sys.stderr)
+            return 3
+        if names:
+            print("\n".join(names))
+        if bad:
+            print(f"local-backup-check: enrollment names not judged (want [a-z0-9-], not ending -weekly): "
+                  f"{', '.join(bad)}", file=sys.stderr)
+            return 3
+        return 0
+    if verb not in ("fresh", "weekly") or len(argv) > 3:
+        print("usage: local-backup-check.py fresh|weekly [<enrollment>] | list", file=sys.stderr)
         return 64
     try:
-        e = enrollment()
+        e = enrollment(argv[2] if len(argv) == 3 else LEGACY)
         if e is None:
             return 0
-        out = (fresh if argv[1] == "fresh" else weekly)(e)
+        out = (fresh if verb == "fresh" else weekly)(e)
     except Undecided as u:
         print(f"local-backup-check: {u}", file=sys.stderr)
         return 3
@@ -218,4 +319,5 @@ if __name__ == "__main__":
 
 r'''
 presteer-evidence: reports/2026-11-29-presteer-posture-local-backup-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-12-07-presteer-posture-backup-enrollments-evidence/presteer-release-1.json
 '''

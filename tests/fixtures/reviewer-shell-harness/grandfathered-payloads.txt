@@ -346,3 +346,12 @@ reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/di
 reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-5-prompt.md
 reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/reader/discuss-codex-5-response.md
 reports/2026-11-25-presteer-cache-hold-stalled-subagent-shell-evidence/widget-1.json
+
+# Added 2026-12-07: posture backup-enrollments pre-steer evidence; "first on PATH" here is the composer's description of the personal repo's writer test (a fake restic binary placed first on PATH for backup/test-r2-status.sh), carried into every audit prompt through widget-1.json — never a shell-reproduction instruction, and no payload asked a reviewer to reproduce shell behaviour; kept byte-identical because presteer-release-1.json hashes them. The pre-dispatch routing check was skipped for these payloads (a process miss, recorded in this commit's decisions row).
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/audit-payload.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-5-prompt.md
+reports/2026-12-07-presteer-posture-backup-enrollments-evidence/widget-1.json
