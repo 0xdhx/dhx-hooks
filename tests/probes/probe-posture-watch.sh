@@ -415,6 +415,13 @@ rc=$(drive run); WKEY=$(open_of 'backup-r2-weekly\.')
 chk "[24] a weekly.last_attempt with rc 11 (a held restic lock): the next pass fires backup-r2-weekly, titled with the step and the code" \
   "0|1|yes" \
   "$rc|$(wc -w <<<"$WKEY" | tr -d ' ')|$([[ "$(jq -r .title <<<"$(lbrec backup-r2-weekly)")" == 'backup r2 weekly maintenance failed at 2026-11-29T04:50:00-06:00: retention forget/prune failed before the data check (rc 11)' ]] && echo yes || echo no)"
+xstatus "$R2S" '.weekly.last_check = {ended: "2026-11-29T04:41:03-06:00", rc: 1} | .weekly.last_attempt = {ended: "2026-11-29T04:41:03-06:00", step: "check", rc: 1}'
+drive run >/dev/null; CKEY=$(open_of 'backup-r2-weekly\.')
+xstatus "$R2S" '.weekly.last_check = {ended: "2026-11-29T04:41:03-06:00", rc: 1} | .weekly.last_attempt = {ended: "2026-11-29T04:55:00-06:00", step: "forget", rc: 11}'
+N0=$(nrec '.kind == "alert" and .transition == "fired"'); drive run >/dev/null; WKEY=$(open_of 'backup-r2-weekly\.')
+chk "[24] ...a failed data check already open, then a LATER rc 11 at forget: the next pass fires a new alert naming both, and closes the old one" \
+  "$((N0 + 1))|yes|yes|1" \
+  "$(nrec '.kind == "alert" and .transition == "fired"')|$([[ -n "$WKEY" && "$WKEY" != "$CKEY" && "$WKEY" != *' '* ]] && echo yes || echo no)|$([[ "$(jq -r .title <<<"$(lbrec backup-r2-weekly)")" == 'backup r2 data check failed at 2026-11-29T04:41:03-06:00 (rc 1); weekly maintenance failed again at 2026-11-29T04:55:00-06:00: retention forget/prune failed before the data check (rc 11)' ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$CKEY#1\"")"
 jq '.status = "retired"' "$PCFG/r2-mirror.json" > "$T/enr.tmp" && mv "$T/enr.tmp" "$PCFG/r2-mirror.json"; drive run >/dev/null
 chk "[25] r2-mirror retired: its alert closes on the next pass; the R2 weekly alert stays open" "|$WKEY" \
   "$(open_of 'backup-r2-mirror')|$(open_of 'backup-r2-weekly\.')"

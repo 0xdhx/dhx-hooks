@@ -166,11 +166,14 @@ def words(e):
     """The alert wording for one enrollment. local-backup.json keeps its 2026-11-29 text byte for byte:
     the alert key is a digest of the text, so a reworded title would close and re-fire a standing alert."""
     legacy = e["_name"] == LEGACY
-    svc = e.get("service") or service_of(e["timer"])
+    # local-backup.json names its services as the 2026-11-29 text did, whatever its timers (the host
+    # profile's are host-backup/host-weekly): deriving them would re-key a standing alert there.
+    svc = "local-backup.service" if legacy else (e.get("service") or service_of(e["timer"]))
     return {
         "label": "local backup" if legacy else f"backup {e['_name']}",
         "svc": svc,
-        "wsvc": e.get("weekly_service") or service_of(e["weekly_timer"]),
+        "wsvc": "local-prune.service" if legacy else (e.get("weekly_service") or service_of(e["weekly_timer"])),
+        "legacy": legacy,
         "run": f"{e['program']} backup" if legacy else f"systemctl --user start {svc}",
         "retire": "local-backup.sh retire" if legacy else (
             e.get("retire_command") or f'set "status": "retired" in {e["_path"]}'),
@@ -268,12 +271,20 @@ def weekly(e):
     if s is None:
         return None   # `fresh` alerts on a missing status file; one cause, one alert
     c, a = s["_check"], s["_attempt"]
-    if c and c["rc"] != 0:
-        return [f"{w['label']} data check failed at {c['ended']} (rc {c['rc']})",
-                f"Check: journalctl --user -u {w['wsvc']}; a failed restic check can mean repository damage. It clears when a later weekly check passes."]
+    why = None
     if a and a["rc"] != 0:
         why = {"reach": w["reach"],
                "forget": "retention forget/prune failed before the data check"}.get(a["step"], a["step"])
+    if c and c["rc"] != 0:
+        title = f"{w['label']} data check failed at {c['ended']} (rc {c['rc']})"
+        # An extra enrollment's title also names a LATER early-step failure (a held lock, say), so
+        # the new failure re-keys and fires instead of hiding behind the standing check alert
+        # (close review 2026-12-07, round 1). local-backup.json keeps its 2026-11-29 text.
+        if why and not w["legacy"] and a["_ended"] > c["_ended"]:
+            title += f"; weekly maintenance failed again at {a['ended']}: {why}{w['rc'](a['rc'])}"
+        return [title,
+                f"Check: journalctl --user -u {w['wsvc']}; a failed restic check can mean repository damage. It clears when a later weekly check passes."]
+    if why:
         return [f"{w['label']} weekly maintenance failed at {a['ended']}: {why}{w['rc'](a['rc'])}",
                 f"Check: journalctl --user -u {w['wsvc']}"]
     ref, label = (a["_ended"], a["ended"]) if a else (s["_installed"], s["installed_at"])
