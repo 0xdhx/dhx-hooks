@@ -1051,6 +1051,18 @@
       "file": "hooks/parse.ts",
       "old": "rows += more; x = w - more * room",
       "new": "x = w"
+    },
+    {
+      "name": "a quiet band hides an unknown or stale board",
+      "file": "hooks/register.tsx",
+      "old": " || !!hubErr || boardWarn)",
+      "new": " || !!hubErr)"
+    },
+    {
+      "name": "a quiet band hides a stale board",
+      "file": "hooks/register.tsx",
+      "old": "const boardWarn = !!board && (!boardKnown(board) || boardStale(board))",
+      "new": "const boardWarn = !!board && !boardKnown(board)"
     }
   ]
 }
