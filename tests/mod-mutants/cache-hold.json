@@ -735,6 +735,12 @@
       "new": ""
     },
     {
+      "name": "subJudge: the exit line's words alone end a running shell",
+      "file": "hooks/register.ts",
+      "old": "if (hasTrailer && procs === null) {",
+      "new": "if (hasTrailer) {"
+    },
+    {
       "name": "ownStall: an agent whose shells all finished stops too",
       "file": "hooks/subhold.ts",
       "old": "return states.includes('stalled') && states.every",
@@ -821,8 +827,8 @@
     {
       "name": "CC's exit line finishes no subagent shell",
       "file": "hooks/register.ts",
-      "old": "if (t && t.exitCode === 0 && hasExitTrailer(t.stdout.slice(-300).trim())) {",
-      "new": "if (false) {"
+      "old": "const hasTrailer = t !== undefined && t.exitCode === 0 && hasExitTrailer(t.stdout.slice(-300).trim())",
+      "new": "const hasTrailer = false"
     },
     {
       "name": "a Monitor counts as finished beside a stalled shell",
