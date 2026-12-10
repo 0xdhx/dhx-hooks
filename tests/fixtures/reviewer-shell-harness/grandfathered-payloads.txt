@@ -355,3 +355,9 @@ reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-c
 reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-4-prompt.md
 reports/2026-12-07-presteer-posture-backup-enrollments-evidence/reader/discuss-codex-5-prompt.md
 reports/2026-12-07-presteer-posture-backup-enrollments-evidence/widget-1.json
+# 2026-12-10: the cache-hold close's rounds 1-4 match on the mod's log-only mode name (`shadow`), not on any
+# shadowing instruction; already dispatched, so kept byte-identical. Round 5 avoids the word and passes.
+reports/2026-12-10-close-review-2026-11-25-cache-hold-sub-hold-pings-a-subagent-whose-only-background-s-evidence/round-1.payload
+reports/2026-12-10-close-review-2026-11-25-cache-hold-sub-hold-pings-a-subagent-whose-only-background-s-evidence/round-2.payload
+reports/2026-12-10-close-review-2026-11-25-cache-hold-sub-hold-pings-a-subagent-whose-only-background-s-evidence/round-3.payload
+reports/2026-12-10-close-review-2026-11-25-cache-hold-sub-hold-pings-a-subagent-whose-only-background-s-evidence/round-4.payload
