@@ -20,6 +20,7 @@ asserts row count == file count.
 
 | Probe | SAFE_FOR_LIVE | Reason |
 |-------|---------------|--------|
+| `probe-agy-statusline.js` | yes | fixture-only: all transcripts, drift snapshots, GSD repos, palette overrides, and error logs live inside one `mkdtempSync` dir removed on exit; `DHX_CCBURN_PALETTE_FILE`, `DHX_AGY_CACHE_DIR`, and `DHX_AGY_ERROR_LOG` isolate every read/write from live `$HOME` |
 | `probe-agent-leak-cache-gc.sh` | yes | fixture-only: `HOME`, the agent-leak cache, the janitor's state dir, the CC config root (pid-files, transcripts) and the `/proc` fixture are all under one mktemp dir, reached through the janitor's test seams; it never reads live `/proc` or a live config root |
 | `probe-agent-leak-check.sh` | no | writes baselines under live `$HOME/.cache/dhx/` (session-tag prefixed + trap cleanup, but writes hit the live cache directory) |
 | `probe-agent-leak-relay.sh` | yes | fixture-only: `HOME` is a mktemp dir, so the check's mailbox and the relay's cache resolve inside it; the git repo, subagent meta files and parent transcripts are mktemp too |
