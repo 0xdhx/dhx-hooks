@@ -64,6 +64,15 @@ const TRIP_BODY = '2026-08-15T09:14:02Z !! WSL process-pressure CRITICAL: bash=5
 const BYPASS_BODY = 'capped=0 uncapped=4 seam_ok=0';
 const CAP_UNCAPPED_BODY = 'capped=18 uncapped=2 seam_ok=1 misplaced=3 scopes=10';
 const CAP_MISPLACED_BODY = 'capped=18 uncapped=0 seam_ok=1 misplaced=9 scopes=10';
+// The producer's current-state file (cross-repo health/scripts/wsl-pressure-check.sh, 2026-12-09).
+const STATE = (cls, proc, ...disk) => ['wsl-pressure-state v1', 'ts 2026-12-09T20:48:18Z', `class ${cls}`,
+  `process ${proc}`, ...disk.map(d => `disk ${d}`)].join('\n') + '\n';
+const DISK_LOW = '! WSL guest disk low: 180.0 GB available on / - find what grew (du -xh / --max-depth=2, ~/.local/state/wsl-stack/cgroup-io.jsonl)';
+const DISK_CRIT = '!! WSL guest disk critical: 110.0 GB available on / - the capped image fills to ENOSPC for every session; find the writer now (du -xh / --max-depth=2, ~/.local/state/wsl-stack/cgroup-io.jsonl)';
+// A trip flag in the producer's typed shape (2026-12-09): class single-rss, with its trip_id.
+const TYPED_TRIP_BODY = ['2026-12-09T19:55:10Z !! WSL process-pressure CRITICAL: !! single-process rss critical (>8827 MB) (bash=43)',
+  'trip_id=20261209T195510Z-4321', 'trip_ts=2026-12-09T19:55:10Z', 'class=single-rss', 'bash_count=43', 'trigger_rss_mb=10333', ''].join('\n');
+const DISK_TRIP_BODY = '2026-12-09T20:48:18Z !! WSL process-pressure CRITICAL: !! WSL guest disk critical: 110.0 GB available on / (bash=21)';
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -80,10 +89,11 @@ function check(name, ok, detail) {
 
 const src = fs.readFileSync(WRAPPER, 'utf8');
 
-// (a) The wsl cluster reaches `front` through composeWslFront's four named slots.
+// (a) The wsl cluster reaches `front` through composeWslFront's five named slots (`disk`
+//     joined 2026-12-09: the guest-disk token from the wsl-pressure current-state file).
 const wslCall = src.match(/composeWslFront\(\{([\s\S]*?)\}\)/);
 const wslMembers = wslCall
-  ? [...wslCall[1].matchAll(/\b(?:trip|monitor|broken|bypass)\s*:\s*([A-Za-z_$][\w$.]*)/g)].map(m => m[1])
+  ? [...wslCall[1].matchAll(/\b(?:trip|monitor|broken|disk|bypass)\s*:\s*([A-Za-z_$][\w$.]*)/g)].map(m => m[1])
   : [];
 
 // (b) Everything else is pushed individually.
@@ -92,8 +102,9 @@ const pushed = [...src.matchAll(/if\s*\(([A-Za-z_$][\w$.]*)\)\s*front\.push\(/g)
 const contributors = [...new Set([...wslMembers, ...pushed])];
 
 // 10 since 2026-10-20: rnetWarning (the recovery-net faults token), excluded below.
-check('§1 front contributors discovered from source (expect 10)',
-  contributors.length === 10,
+// 11 since 2026-12-09: wslDisk (the guest-disk token), included through its `.fault`.
+check('§1 front contributors discovered from source (expect 11)',
+  contributors.length === 11,
   `found ${contributors.length}: ${contributors.join(', ')}`);
 
 // The classification site: the `currentFaults` array literal plus its `// NOT <id>` lines.
@@ -101,8 +112,14 @@ const blockMatch = src.match(/const currentFaults = \[([\s\S]*?)\n\s*\];/);
 check('§1 classification site `const currentFaults = [...]` exists', !!blockMatch);
 
 const block = blockMatch ? blockMatch[1] : '';
-// Entries are the non-comment lines; exclusions are the `// NOT <identifier>` lines.
-const included = [...block.matchAll(/^\s*([A-Za-z_$][\w$.]*)\s*,/gm)].map(m => m[1]);
+// Entries are the non-comment lines; exclusions are the `// NOT <identifier>` lines. An entry
+// is either a bare identifier (`wslMonitor.token,`) or, since 2026-12-09, a GATED identifier
+// (`<gate> ? <identifier> : '',`): the member participates only while the gate holds. The gate
+// expression is captured so the ruling below can pin it.
+const bare = [...block.matchAll(/^\s*([A-Za-z_$][\w$.]*)\s*,/gm)].map(m => m[1]);
+const gatedEntries = [...block.matchAll(/^\s*([^?\n/]+?)\s*\?\s*([A-Za-z_$][\w$.]*)\s*:\s*''\s*,/gm)]
+  .map(m => ({ gate: m[1].trim(), id: m[2] }));
+const included = [...bare, ...gatedEntries.map(g => g.id)];
 const excluded = [...block.matchAll(/\/\/\s*NOT\s+([A-Za-z_$][\w$.]*)/g)].map(m => m[1]);
 
 // A contributor matches a classification entry when they name the same member. The two
@@ -120,8 +137,15 @@ for (const c of contributors) {
 }
 
 // The ruling itself, pinned by identity so a future edit can't quietly flip a member.
-check('§1 wslPressureWarning (the durable trip LATCH) is excluded',
-  excluded.includes('wslPressureWarning'));
+// 2026-12-09: the trip LATCH participates, but only GATED on the producer's current-state
+// field — never bare (a bare entry would make ⌃ mean "uncleared records", the reason it was
+// excluded on 2026-08-15) and never excluded (the active-field brief's criterion).
+const tripGate = gatedEntries.find(g => g.id === 'wslPressureWarning');
+check('§1 wslPressureWarning (the trip LATCH) participates GATED on wslState.active, never bare',
+  !!tripGate && tripGate.gate === 'wslState.active === true' && !bare.includes('wslPressureWarning'),
+  `gated=${JSON.stringify(tripGate)} bare=${bare.includes('wslPressureWarning')}`);
+check('§1 the guest-disk member participates through its fault (critical tier only)',
+  included.includes('wslDisk.fault'), `included = ${included.join(', ')}`);
 check('§1 the four cross-repo/backlog members are excluded',
   ['fleetWarning', 'watchWarning', 'rnetWarning', 'skillPressureWarning'].every(m => excluded.includes(m)),
   `excluded = ${excluded.join(', ')}`);
@@ -177,7 +201,7 @@ function preChangeWrapper() {
 // from the glyph, and a masking tail token would make it pass-by-accident-or-fail-by-
 // accident forever after. So the default plants a CLEAN sidecar (checked, zero faults),
 // and the one case that means to exercise the unknown passes `laneHealth: null`.
-function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, broken = null, bypass = null, laneHealth = 0 } = {}) {
+function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, ack = null, broken = null, bypass = null, state = null, laneHealth = 0 } = {}) {
   const tmp = makeFakeHome('dhx-metaglyph-agreement-');
   try {
     if (laneHealth !== null) {
@@ -199,8 +223,10 @@ function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, b
     plant('pressure.log', pressureMin, '2026-08-15T11:15:16Z   ok    bash=33\n');
     plant('claude-cap-census.log', censusMin, '2026-08-15 06:15:16   ok    capped=3 uncapped=0 seam=capbin\n');
     if (trip !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-trip.flag'), trip);
+    if (ack !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-trip.ack'), ack);
     if (broken !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-broken.flag'), broken);
     if (bypass !== null) fs.writeFileSync(path.join(dir, 'claude-cap-bypass.flag'), bypass);
+    if (state !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-state'), state);
     const res = spawnSync(process.execPath, [wrapperPath], {
       input: JSON.stringify({ session_id: 'probe-metaglyph-front-agreement', version: '2.1.177' }),
       // DHX_MOD_POLICY_ROOT: the wrapper reads the managed mod policy live (2026-10-02); pinned
@@ -245,6 +271,21 @@ const CASES = [
   // flag fell through to the `claude:bypass` fallback, which is a fault).
   { name: 'cap uncapped (appended fields) alone', fx: { bypass: CAP_UNCAPPED_BODY }, expect: '⌃', was: '∙' },
   { name: 'cap misplaced alone',          fx: { bypass: CAP_MISPLACED_BODY },       expect: '∙', was: '∙' },
+  // 2026-12-09: the trip participates GATED on the current-state file's process tier. A latched
+  // trip whose latest run is calm, or only warn (bash>100 is about half of all runs), stays ∙;
+  // a latest run critical on a process class raises ⌃. `was: '∙'` — the pinned pre-change
+  // wrapper never read the state file.
+  { name: 'trip latch + latest run calm (process none)', fx: { trip: TRIP_BODY, state: STATE('ok', 'none') },   expect: '∙', was: '∙' },
+  { name: 'trip latch + latest run warn (process warn)', fx: { trip: TRIP_BODY, state: STATE('warn', 'warn') }, expect: '∙', was: '∙' },
+  { name: 'trip latch + pressure ACTIVE (process crit)', fx: { trip: TRIP_BODY, state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
+  { name: 'pressure active, no trip latched',            fx: { state: STATE('crit', 'crit') },                  expect: '∙', was: '∙' },
+  { name: 'guest-disk warn alone (lead time, not a fault)', fx: { state: STATE('warn', 'none', DISK_LOW) },     expect: '∙', was: '∙' },
+  // 2026-12-09, same day: the typed flag and its ack. An acknowledged trip renders no token, so it
+  // leaves the glyph too, even while the latest run is critical; the next `!!` run writes a new
+  // trip_id and both come back. `was: '∙'` — the pinned wrapper read neither state nor ack.
+  { name: 'typed trip + pressure ACTIVE',                fx: { trip: TYPED_TRIP_BODY, state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
+  { name: 'typed trip ACKED + pressure ACTIVE',          fx: { trip: TYPED_TRIP_BODY, ack: 'trip_id=20261209T195510Z-4321\n', state: STATE('crit', 'crit') }, expect: '∙', was: '∙' },
+  { name: 'guest-disk critical with its trip',           fx: { trip: DISK_TRIP_BODY, state: STATE('crit', 'none', DISK_CRIT) }, expect: '⌃', was: '∙' },
 ];
 
 const PRE = preChangeWrapper();

@@ -143,9 +143,10 @@ process.stdin.on('end', () => {
     withSegmentDiag('skillPressure', readSkillPressure()),  // D-01/D-02/D-03: fail-silent, not sigil-generating
     withSegmentDiag('wslPressure',   readWslPressure()),    // wsl-pressure cadence alarm: fail-silent, not sigil-generating
     withSegmentDiag('wslProbeBroken', readWslProbeBroken()), // wsl-pressure PROBE-BROKEN (dead-monitor): fail-silent, not sigil-generating
+    withSegmentDiag('wslState', readWslPressureState()),     // wsl-pressure CURRENT state (disk warn + active): fail-silent, not sigil-generating
     withSegmentDiag('claudeCapBypass', readClaudeCapBypass()), // claude-cap bypass (census flag): fail-silent, not sigil-generating
     withSegmentDiag('wslMonitor', readWslMonitorState()),   // wsl-stack producer-liveness: fail-silent, not sigil-generating
-  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, rnetR, leakGcR, skillPressureR, wslPressureR, wslProbeBrokenR, claudeCapBypassR, wslMonitorR]) => {
+  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, rnetR, leakGcR, skillPressureR, wslPressureR, wslProbeBrokenR, wslStateR, claudeCapBypassR, wslMonitorR]) => {
     // Process each segment — fire the sigil + log if it threw, else pass-through.
     const ts = new Date().toISOString();
     function unwrap(result, fallback) {
@@ -200,6 +201,12 @@ process.stdin.on('end', () => {
     // `⚠ wslProbeBroken?` sigil would contradict fail-silent (the segment renders its own
     // ⚠ on a real break, and an absent flag is the healthy/silent state).
     const wslProbeBrokenWarning = unwrap(wslProbeBrokenR, () => '');
+    // wsl-pressure current state (2026-12-09) is fail-silent the same way: own try/catch →
+    // WSL_STATE_UNKNOWN on ANY error, omitted from sigilCount. An OBJECT: `disk` is the guest-disk
+    // { token, fault } pair (token renders in front, fault feeds the glyph — they diverge on the
+    // warn tier), and `active` gates the trip latch's glyph participation below.
+    const wslState = unwrap(wslStateR, () => WSL_STATE_UNKNOWN);
+    const wslDisk = wslState.disk;
     // claude-cap bypass is fail-silent exactly like the wsl readers: own try/catch →
     // { token: '', fault: '' } on ANY error. Deliberately omitted from sigilCount — a
     // `⚠ claudeCapBypass?` sigil would contradict fail-silent (the segment renders its own
@@ -244,16 +251,17 @@ process.stdin.on('end', () => {
     // keep concerns distinct — drift says "restart", health says "/dhx:sym repair".
     // Order: drift first (session identity), then health (session wiring).
     const front = [];
-    // The wsl cluster (trip → producer-liveness → probe-broken → cap-bypass) is composed by
+    // The wsl cluster (trip → producer-liveness → probe-broken → guest-disk → cap-bypass) is composed by
     // the pure composeWslFront() rather than pushed member-by-member, because the liveness
     // state ARBITRATES: a flag whose producer is confirmed stale is an unvouched last-known
     // state and must not keep rendering as a current RED verdict. The trip always survives
-    // (durable by decision); pressure-stale suppresses probe-broken; census-stale suppresses
-    // cap-bypass. See composeWslFront for the full rationale and the ordering lock.
+    // (durable by decision); pressure-stale suppresses probe-broken and the guest-disk token;
+    // census-stale suppresses cap-bypass. See composeWslFront for the full rationale and the ordering lock.
     for (const token of composeWslFront({
       trip: wslPressureWarning,
       monitor: wslMonitor,
       broken: wslProbeBrokenWarning,
+      disk: wslDisk,
       bypass: claudeCapBypass,
     })) front.push(token);
     if (driftWarning) front.push(driftWarning);
@@ -297,13 +305,20 @@ process.stdin.on('end', () => {
     const currentFaults = [
       wslMonitor.token,        // wsl:monitor-dead    — wsl telemetry unvouchable now
       wslProbeBrokenWarning,   // wsl:probe-broken    — pressure unknowable now
+      // wsl trip (wsl:bash=N / rss= / orphan= / slice= / disk-trip) — the LATCH, gated on the
+      // producer's current-state field (2026-12-09):
+      // a fault only while the latest run is itself critical on a process class. Never on the
+      // flag's presence (that would make ⌃ mean "uncleared records"); unknown (no state file)
+      // does not raise it, which is the pre-2026-12-09 behaviour, and a dead producer raises
+      // ⌃ through wslMonitor.token above. The probe pins this exact gated form.
+      wslState.active === true ? wslPressureWarning : '',
+      wslDisk.fault,           // wsl:disk (critical tier only) — guest under 120 GB now
       claudeCapBypass.fault,   // claude:seam-broken / uncapped — cap bypassed now ('' for
                                // claude:misplaced: capped by the wrong scope, a tracked
                                // placement gap that moves per daemon restart, not a fault
                                // of this session — lighting ⌃ for days would teach ∙ to lie)
       driftWarning,            // session stale now
       health.front,            // session wiring degraded now
-      // NOT wslPressureWarning   — a LATCH over a frozen count, not a current reading.
       // NOT fleetWarning         — cross-repo convention drift (boundary held 2026-05-23).
       // NOT watchWarning         — cross-repo watch-checker health, its own channel.
       // NOT rnetWarning          — cross-repo recovery-net wiring (2026-10-20), its own channel;
@@ -591,6 +606,14 @@ function computeSegmentSigil(segmentName) {
 //   wsl:monitor-dead   — the producer vouching for the wsl flags is dead; current
 //                        wsl safety state is unknowable
 //   wsl:probe-broken   — the pressure probe itself is broken; same
+//   wsl trip token     — GATED (2026-12-09): only while the producer's current-state file says
+//   (wsl:bash=N, rss=,   the latest run was critical on a process class (`active`). The latch
+//   orphan=, slice=,     itself still cannot establish current state; the state file can, so
+//   disk-trip)           the trip participates through it and never through the flag's presence.
+//                        An ACKED trip renders '' and so drops out too; the next `!!` run writes
+//                        a new trip_id, which re-raises both the token and this input.
+//   wsl:disk (crit)    — the guest is under the 120 GB critical bar now (the warn tier renders
+//                        an orange token but is lead time, not a current fault: fault '')
 //   claude:seam-broken — the concurrent-claude cap is bypassed NOW
 //   driftWarning       — the CC install advanced under a live session; stale now
 //   health.front       — session wiring degraded now
@@ -598,16 +621,13 @@ function computeSegmentSigil(segmentName) {
 //   sigilCount         — a statusline segment threw on THIS refresh
 //
 // DOES NOT PARTICIPATE, and why (do not re-litigate without reading these):
-//   wsl:bash=N trip    — a LATCH, not a current reading. readWslPressure() parses a
-//                        FROZEN capture written at trip time and renders it until the
-//                        operator clears the flag; the count in the token is the count
-//                        AT TRIP. Current pressure is deliberately unavailable here —
-//                        pressure.log is read for mtime only (74KB+ and growing; parsing
-//                        it per-refresh is the D-14 hot-path spend that caused the
-//                        2026-04-26 capture-pane wedge). A latch cannot establish current
-//                        state, so wiring it would redefine green from "currently healthy"
-//                        to "no uncleared records". Making live pressure participate needs
-//                        a producer-side `pressureActive` field — filed, not dropped.
+//   wsl trip token,    — the bare LATCH: readWslPressure() parses a FROZEN capture written at
+//   ungated              trip time, so its number is the number AT TRIP. Wired on presence it
+//                        would redefine green from "currently healthy" to "no uncleared
+//                        records". It participates only through the gate above. Unknown
+//                        (no state file yet, malformed) does not raise ⌃: pressure.log stays
+//                        mtime-only on the render path (D-14; the 2026-04-26 capture-pane wedge).
+//   wsl:disk (warn)    — the 200 GB / 20 GiB-a-day warn: lead time before the critical bar.
 //   fleet / watch /    — cross-repo and workflow-backlog signals, not this session's
 //   skillPressure        health. Boundary affirmed 2026-05-23; each is its own channel.
 //   rnet               — cross-repo recovery-net wiring and fail events (2026-10-20): machinery
@@ -1685,23 +1705,76 @@ function readLeakGcStale() {
   }
 }
 
-// wsl-pressure alarm flag: written by ~/scripts/health/wsl-pressure-check.sh on a
-// `!!` bash-leak trip (>400 bash procs climbing toward the .wslconfig memory ceiling).
-// The flag was write-only until readWslPressure() below became its consumer.
+// wsl-pressure alarm flag: written by cross-repo health/scripts/wsl-pressure-check.sh on
+// every `!!` run of any critical class. The flag was write-only until readWslPressure() below
+// became its consumer.
 const WSL_PRESSURE_FLAG = path.join(os.homedir(), '.local', 'state', 'wsl-stack', 'wsl-pressure-trip.flag');
+// The consumer's acknowledgement (2026-12-09): /dhx:infra wsl (skills consume-pressure-flag.sh)
+// writes `trip_id=<id>` here after surfacing the frozen capture, and never deletes the flag. The
+// name is the flag's with `.flag` → `.ack`, the same derivation the consume helper uses on its
+// WSL_PRESSURE_FLAG override, so a fixture flag can never ack against the live file.
+const WSL_PRESSURE_ACK = path.join(os.homedir(), '.local', 'state', 'wsl-stack', 'wsl-pressure-trip.ack');
+
+// Pure: the trip flag body (+ the ack body, or null) → the token label, or '' when this trip is
+// acknowledged. The producer's TRIP FLAG SCHEMA (its header is the source of truth) keeps the
+// old human line 1 and adds one `key=value` per line; `class` names which critical class fired,
+// so the token names the subsystem to look at:
+//   class=bash-swarm  → `wsl:bash=<bash_count>`
+//   class=single-rss  → `wsl:rss=<trigger_rss_mb>M`
+//   class=orphan      → `wsl:orphan=<trigger_pid>`
+//   class=slice       → `wsl:slice=<slice_pct>%`
+//   class=disk        → `wsl:disk-trip` — no number: the live guest figure already renders beside
+//                       it as `⚠ wsl:disk <N>GB` (readWslPressureState), and a second, frozen GB
+//                       figure would put two different free-space numbers side by side
+//   a known class missing its number → the bare class label (`wsl:rss`, …)
+//   any other class   → `wsl:pressure`
+// No `class` key = a flag from the producer before 2026-12-09: line 1's `bash=N` → `wsl:bash=N`,
+// else `wsl:pressure` — the old reading, kept so a latched legacy flag still renders. A legacy
+// flag has no trip_id, so it cannot be acked; the consume helper removes it instead.
+// Ack: the token is '' only when the flag's trip_id equals the ack's — a trip written after the
+// ack has a new id and renders, so an ack can never swallow a newer trip.
+function wslTripLabel(body, ackBody) {
+  if (typeof body !== 'string') return '';
+  const f = {};
+  for (const line of body.split('\n')) {
+    const m = line.match(/^([a-z_]+)=(.*)$/);
+    if (m && !(m[1] in f)) f[m[1]] = m[2];
+  }
+  if (f.trip_id && typeof ackBody === 'string') {
+    const a = ackBody.match(/^trip_id=(.+)$/m);
+    if (a && a[1] === f.trip_id) return '';
+  }
+  const num = (v) => (typeof v === 'string' && /^\d+$/.test(v) ? v : null);
+  if (f.class === undefined) {
+    const m = (body.split('\n')[0] || '').match(/bash=(\d+)/);
+    return m ? `wsl:bash=${m[1]}` : 'wsl:pressure';
+  }
+  switch (f.class) {
+    case 'bash-swarm': return num(f.bash_count) ? `wsl:bash=${f.bash_count}` : 'wsl:bash';
+    case 'single-rss': return num(f.trigger_rss_mb) ? `wsl:rss=${f.trigger_rss_mb}M` : 'wsl:rss';
+    case 'orphan':     return num(f.trigger_pid) ? `wsl:orphan=${f.trigger_pid}` : 'wsl:orphan';
+    case 'slice':      return num(f.slice_pct) ? `wsl:slice=${f.slice_pct}%` : 'wsl:slice';
+    case 'disk':       return 'wsl:disk-trip';
+    default:           return 'wsl:pressure';
+  }
+}
 
 // wsl-pressure alarm: consumer for the wsl-pressure.timer tripwire (the flag was
-// write-only until this segment). RED front member — a !! bash-leak trip is imminent-OOM,
-// categorically more severe than the orange-208 advisory members. DURABLE: no staleness
-// window, shown until the operator clears WSL_PRESSURE_FLAG after reading the frozen
-// capture in ~/.local/state/wsl-stack/pressure.log. Fail-silent: any error → ''.
+// write-only until this segment). RED front member — a !! trip is imminent-OOM (or, for the
+// disk class, imminent ENOSPC), categorically more severe than the orange-208 advisory members.
+// DURABLE: no staleness window, shown until the operator acknowledges it (/dhx:infra wsl) after
+// reading the frozen capture in ~/.local/state/wsl-stack/pressure.log. Fail-silent: any error → ''.
+// One small read per refresh for the flag, and one more for the ack only when the flag carries
+// a trip_id; pressure.log is never read here (D-14).
 function readWslPressure() {
   try {
-    const first = (fs.readFileSync(WSL_PRESSURE_FLAG, 'utf8').split('\n')[0]) || '';
-    // Line 1: "<ISO-ts> !! WSL process-pressure CRITICAL: bash=N (>400) …"
-    const m = first.match(/bash=(\d+)/);
-    const label = m ? `wsl:bash=${m[1]}` : 'wsl:pressure';
-    return `\x1b[31m⚠ ${label}\x1b[0m`;
+    const body = fs.readFileSync(WSL_PRESSURE_FLAG, 'utf8');
+    let ack = null;
+    if (/^trip_id=/m.test(body)) {
+      try { ack = fs.readFileSync(WSL_PRESSURE_ACK, 'utf8'); } catch { ack = null; } // no ack = not acked
+    }
+    const label = wslTripLabel(body, ack);
+    return label ? `\x1b[31m⚠ ${label}\x1b[0m` : '';
   } catch {
     return ''; // no flag = no trip = silent
   }
@@ -1727,6 +1800,98 @@ function readWslProbeBroken() {
     return `\x1b[31m⚠ wsl:probe-broken\x1b[0m`;
   } catch {
     return ''; // no flag = monitor healthy = silent
+  }
+}
+
+// wsl-pressure CURRENT-STATE file (2026-12-09): written by cross-repo
+// health/scripts/wsl-pressure-check.sh on every run that classified (ok/warn/crit), overwritten
+// whole via temp-then-rename, left untouched on a probe-BROKEN run. It is the one wsl-pressure
+// input that says what the LATEST run found, where the trip flag is a latch written only on `!!`
+// and pressure.log is too big for the render path (D-14; the 2026-04-26 capture-pane wedge). Two
+// readings come out of it:
+//   - the guest-disk token: the first WARN-tier class on the statusline, an exception to warn
+//     classes being log-only, by operator ruling (docs/decisions.md 2026-12-09). A full guest
+//     stops every session at once, and the 200 GB warn is the only lead time before the 120 GB
+//     critical trip.
+//   - `active`: whether process pressure is live NOW, the field the meta-glyph's trip gate keys
+//     on (hooks brief 2026-08-15-wsl-pressure-active-field).
+// Format (the producer's header is the source of truth): line 1 `wsl-pressure-state v1`, then
+// `ts <ISO>`, `class ok|warn|crit`, `process none|warn|crit`, and zero or more `disk <marker line>`.
+// Staleness is NOT judged here: the file is written by the same run as pressure.log, so the
+// producer-liveness guard (readWslMonitorState) already vouches for it, and composeWslFront
+// suppresses the disk token when the pressure producer is stale, as it does probe-broken.
+const WSL_PRESSURE_STATE = path.join(os.homedir(), '.local', 'state', 'wsl-stack', 'wsl-pressure-state');
+// The file is a few hundred bytes; anything past this is not the producer's file.
+const WSL_PRESSURE_STATE_MAX_BYTES = 16 * 1024;
+// Which process-class tiers count as "pressure active now" for the meta-glyph's trip gate.
+// 'crit' only: the 30-min run classifies `! bash process count high` (>100) on roughly half
+// of all runs (pressure.log 2026-12-10: 348 warn rows to 314 ok, 306 of them that class), so a
+// warn gate would hold ⌃ for as long as any trip stayed latched. A crit run is the condition
+// the trip itself latches on, observed now.
+const WSL_ACTIVE_TIERS = new Set(['crit']);
+const WSL_STATE_UNKNOWN = Object.freeze({ disk: Object.freeze({ token: '', fault: '' }), active: null });
+
+// Pure parse of the state file body. Returns { process, disk: [lines] } or null when the body is
+// not a v1 state file with a process line (malformed reads as unknown, never as calm).
+function parseWslPressureState(body) {
+  if (typeof body !== 'string') return null;
+  const lines = body.split('\n');
+  if (lines[0] !== 'wsl-pressure-state v1') return null;
+  let proc = null;
+  const disk = [];
+  for (const line of lines.slice(1)) {
+    const m = line.match(/^process (none|warn|crit)$/);
+    if (m) { proc = m[1]; continue; }
+    if (line.startsWith('disk ')) disk.push(line.slice(5));
+  }
+  if (proc === null) return null;
+  return { process: proc, disk };
+}
+
+// Pure: the producer's guest-disk marker lines → { token, fault }. The token carries the number
+// the line names (free GB, floored so 199.9 never reads as the 200 bar; growth rounded per day):
+//   `! WSL guest disk low: 180.0 GB …`         → orange-208 `wsl:disk 180GB`
+//   `! WSL guest disk growing: 25.3 GiB/day …` → orange-208 `wsl:disk +25GiB/d`
+//   both                                       → orange-208 `wsl:disk 180GB +25GiB/d`
+//   `!! WSL guest disk critical: 110.0 GB …`   → RED `⚠ wsl:disk 110GB` (+ the rate if present)
+//   a disk line none of these parse            → `wsl:disk` (never silent on a real line)
+// The critical tier renders here too, beside the trip it latched: the trip token for the disk
+// class is `wsl:disk-trip` with no number, so without this the free-space figure would vanish
+// exactly when the disk got worse. `fault` (the meta-glyph input) is the token on the critical tier only: a
+// warn is lead time, not a current fault of this session.
+function wslDiskToken(diskLines) {
+  if (!Array.isArray(diskLines) || diskLines.length === 0) return { token: '', fault: '' };
+  let crit = null, low = null, rate = null;
+  for (const l of diskLines) {
+    let m;
+    if ((m = l.match(/^!! WSL guest disk critical: ([0-9]+(?:\.[0-9]+)?) GB\b/))) crit = parseFloat(m[1]);
+    else if ((m = l.match(/^! WSL guest disk low: ([0-9]+(?:\.[0-9]+)?) GB\b/))) low = parseFloat(m[1]);
+    else if ((m = l.match(/^! WSL guest disk growing: ([0-9]+(?:\.[0-9]+)?) GiB\/day\b/))) rate = parseFloat(m[1]);
+  }
+  const parts = [];
+  const free = crit !== null ? crit : low;
+  if (free !== null) parts.push(`${Math.floor(free)}GB`);
+  if (rate !== null) parts.push(`+${Math.round(rate)}GiB/d`);
+  const label = parts.length ? `wsl:disk ${parts.join(' ')}` : 'wsl:disk';
+  const isCrit = crit !== null || diskLines.some(l => l.startsWith('!! '));
+  if (isCrit) {
+    const token = `\x1b[31m⚠ ${label}\x1b[0m`;
+    return { token, fault: token };
+  }
+  return { token: `\x1b[38;5;208m${label}\x1b[0m`, fault: '' };
+}
+
+// Reader. Returns { disk: { token, fault }, active: true | false | null }; null = unknown (file
+// absent, oversized, malformed or unreadable). Fail-silent: any error → WSL_STATE_UNKNOWN.
+function readWslPressureState() {
+  try {
+    const st = fs.statSync(WSL_PRESSURE_STATE);
+    if (!st.isFile() || st.size > WSL_PRESSURE_STATE_MAX_BYTES) return WSL_STATE_UNKNOWN;
+    const s = parseWslPressureState(fs.readFileSync(WSL_PRESSURE_STATE, 'utf8'));
+    if (!s) return WSL_STATE_UNKNOWN;
+    return { disk: wslDiskToken(s.disk), active: WSL_ACTIVE_TIERS.has(s.process) };
+  } catch {
+    return WSL_STATE_UNKNOWN; // no file = producer not yet writing it = unknown, silent
   }
 }
 
@@ -2219,7 +2384,7 @@ function readWslMonitorState() {
 // and no more:
 //   - trip ALWAYS survives. It is durable and operator-cleared by decision; its whole point is
 //     that it outlives the incident, so staleness is a feature and suppression would be a bug.
-//   - pressure stale → suppress probe-broken (same producer).
+//   - pressure stale → suppress probe-broken and the guest-disk token (same producer).
 //   - census stale   → suppress claude-cap-bypass (same producer).
 //   - WARMING (inside the boot grace) → suppress BOTH, same reason one step earlier in the
 //     lifecycle: no producer has run yet this boot, so a flag that survived the reboot is
@@ -2233,17 +2398,18 @@ function readWslMonitorState() {
 //     is still in progress. No token of its own either.
 //   - `*-missing` / `*-unfinished` → suppress by PRODUCER exactly like the three `-dead`
 //     kinds: the pressure family (monitor, monitor-missing, monitor-unfinished, pressure,
-//     pressure-missing, pressure-unfinished) un-vouches probe-broken; the census family
+//     pressure-missing, pressure-unfinished) un-vouches probe-broken and the guest-disk token; the census family
 //     (monitor, monitor-missing, monitor-unfinished, census, census-missing,
 //     census-unfinished) un-vouches cap-bypass. The table is keyed on `kind`, never on
 //     per-producer status — same as the bash twin's wml_producer_stale / wml_stale_marker.
 // The suppressed detail is not lost — the /dhx:infra pull surface reports it as "last known,
 // stale" (or "awaiting" for warming / inflight). Push shows the actionable now-state; pull
 // carries the forensics.
-// Order: trip → monitor-liveness → probe-broken → cap-bypass (trip's FIRST slot is a locked
+// Order: trip → monitor-liveness → probe-broken → guest-disk → cap-bypass (trip's FIRST slot is a locked
 // do-not-re-litigate decision; liveness slots in second because a dead producer is broader
-// than a broken probe — it invalidates the census and the cap flag too).
-function composeWslFront({ trip, monitor, broken, bypass }) {
+// than a broken probe — it invalidates the census and the cap flag too; the guest-disk token sits
+// with its own producer's members, ahead of the census's).
+function composeWslFront({ trip, monitor, broken, disk, bypass }) {
   const out = [];
   if (trip) out.push(trip);
   if (monitor && monitor.token) out.push(monitor.token);
@@ -2256,6 +2422,9 @@ function composeWslFront({ trip, monitor, broken, bypass }) {
   const pressureStale = both || kind === 'pressure' || kind === 'pressure-missing' || kind === 'pressure-unfinished';
   const censusStale   = both || kind === 'census'   || kind === 'census-missing'   || kind === 'census-unfinished';
   if (broken && !pressureStale) out.push(broken);
+  // The guest-disk token (2026-12-09) is pressure's current-state reading: a stale producer
+  // un-vouches it exactly as it does probe-broken.
+  if (disk && disk.token && !pressureStale) out.push(disk.token);
   if (bypass && bypass.token && !censusStale) out.push(bypass.token);
   return out;
 }
@@ -4734,6 +4903,13 @@ module.exports = {
   // cases (94:59.999 vs 95:00.000, boot grace 7:59 vs 8:00) are exact rather than racy.
   classifyWslMonitorState,
   composeWslFront,
+  // wsl-pressure current state (2026-12-09): pure parse + token, pinned by
+  // probe-statusline-wsl-pressure-state.js without a render.
+  parseWslPressureState,
+  wslDiskToken,
+  // wsl trip token (2026-12-09): the typed-flag label + ack rule, pinned by
+  // probe-statusline-wsl-pressure.js without a render.
+  wslTripLabel,
   // The boot-age reader (2026-11-03), exported so cross-repo's coupling probe can feed it and
   // the bash twin wml_boot_age_secs the SAME fixture /proc files and require one answer. It reads
   // its DHX_WSL_PROC_* paths at module load, so a caller sets them before require().
