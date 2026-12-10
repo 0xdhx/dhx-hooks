@@ -741,6 +741,18 @@
       "new": "if (hasTrailer) {"
     },
     {
+      "name": "the stall verdict leaves the main hold counting the agent",
+      "file": "hooks/register.ts",
+      "old": "if (v.why === 'own-work-stalled') await run($, { kind: 'stalled', id })",
+      "new": "if (false) await run($, { kind: 'stalled', id })"
+    },
+    {
+      "name": "kernel: a stalled agent is not made endless",
+      "file": "hooks/kernel.ts",
+      "old": "const g = { ...h, endless: [...h.endless, ev.id], ids: h.ids.filter((x) => x !== ev.id) }",
+      "new": "const g = { ...h, ids: h.ids.filter((x) => x !== ev.id) }"
+    },
+    {
       "name": "ownStall: an agent whose shells all finished stops too",
       "file": "hooks/subhold.ts",
       "old": "return states.includes('stalled') && states.every",
