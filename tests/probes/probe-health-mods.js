@@ -25,6 +25,13 @@
 //      marketplace and an unparseable drop-in all warn or read unknown; the digest ignores
 //      `.claude-plugin/types/`; mod-policy.js still reads `on` beside an enabling drop-in; the
 //      producer turns a matched managed mod into `ok` and a drifted one into `found:<name>`.
+//      F17-F35 (2026-12-10): a FOREIGN managed mod (config/foreign-managed.json: `clodex-managed`)
+//      has no lock row and is vouched by its owner's provenance file alone — ok only when the
+//      provenance, the plugin folder and every entry in it are owned by the required uid
+//      (DHX_MANAGED_MODS_OWNER_UID seam: the probe's own uid) and not group/other-writable, no
+//      symlink anywhere, the id matches the plugin name, and the file set and sha256s equal the
+//      record. Each condition broken alone → found; the same fixture under another marketplace
+//      name → found; the committed config itself is what names `clodex-managed`.
 //   G. the per-session scan (2026-10-03, `--session`): every source measured to load a mod —
 //      cwd project/local settings (incl. a marketplace the same file declares), cwd
 //      .claude/skills, --add-dir settings, CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir, --settings
@@ -420,6 +427,107 @@ check('F12 the managed disabled-in-place case (enabled:false) → not scanned', 
     w(path.join(m.mkt, 'p', 'hooks', 'register.ts'), 'export const register = (on) => { /* edited */ }\n');
     const drift = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { DHX_MOD_POLICY_ROOT: m.proot, DHX_MANAGED_MODS_LOCK: m.lock } });
     check('F16 producer: the same mod edited in place → sidecar mods = "found:p"', drift.lane && drift.lane.mods === 'found:p', JSON.stringify(drift.lane));
+  } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
+}
+
+console.log('F. foreign managed mods (provenance-vouched: config/foreign-managed.json)');
+// A managed root whose drop-in enables `clodex-<ID>@<mktName>` from a directory marketplace, the
+// plugin folder clodex ships (dist/claude-mod's five files) and the owner's provenance file beside
+// it. Every knob breaks ONE vouching condition, so each arm differs from F17 by one thing.
+const ID = 'a1b2c3d4e5f6';
+const UID = typeof process.getuid === 'function' ? process.getuid() : 0;
+const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+function foreign({ mktName = 'clodex-managed', provId = ID, pluginId = ID, extra = null, drop = null, listGone = false,
+  tamper = null, chmod = null, symlinkProv = false, symlinkFile = false, symlinkRoot = false, noProv = false,
+  badFiles = false } = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-mods-foreign-'));
+  const mkt = path.join(base, 'opt');
+  const proot = path.join(base, 'etc');
+  const name = `clodex-${pluginId}`;
+  const files = {
+    '.claude-plugin/plugin.json': JSON.stringify({ name }),
+    'env.sh': 'export CLODEX_MOD_ID=' + pluginId + '\n',
+    'hooks/hooks.json': JSON.stringify({ modules: ['./register.ts'] }),
+    'hooks/register.ts': 'export const register = () => {}\n',
+    'hooks/tag.ts': 'export const tag = 1\n',
+  };
+  w(path.join(mkt, '.claude-plugin', 'marketplace.json'), { name: mktName, plugins: [{ name, source: `./${name}` }] });
+  const pdir = symlinkRoot ? path.join(base, 'real-plugin') : path.join(mkt, name);
+  for (const [rel, body] of Object.entries(files)) w(path.join(pdir, rel), body);
+  if (symlinkRoot) fs.symlinkSync(pdir, path.join(mkt, name));
+  const rec = {};
+  for (const [rel, body] of Object.entries(files)) rec[rel] = sha(body);
+  if (listGone) rec['hooks/gone.ts'] = sha('gone');
+  if (drop) fs.rmSync(path.join(pdir, drop));
+  if (extra) w(path.join(pdir, extra), 'not in the record\n');
+  if (tamper) fs.appendFileSync(path.join(pdir, tamper), '// edited after the record\n');
+  if (symlinkFile) { fs.rmSync(path.join(pdir, 'hooks/tag.ts')); fs.symlinkSync(path.join(base, 'tag-target.ts'), path.join(pdir, 'hooks/tag.ts')); w(path.join(base, 'tag-target.ts'), files['hooks/tag.ts']); }
+  const prov = JSON.stringify({ id: provId, previous_id: null, clodex_version: '2.23.0', source: '/pkg', installed_at: 'now', files: badFiles ? [] : rec });
+  const provPath = path.join(mkt, '.dhx-clodex-mod.json');
+  if (!noProv) {
+    if (symlinkProv) { w(path.join(base, 'prov-target.json'), prov); fs.symlinkSync(path.join(base, 'prov-target.json'), provPath); }
+    else w(provPath, prov);
+  }
+  // Everything 0644/0755 first (a umask of 002 would otherwise make every arm group-writable).
+  const norm = (p) => { const st = fs.lstatSync(p); if (st.isSymbolicLink()) return; fs.chmodSync(p, st.isDirectory() ? 0o755 : 0o644); if (st.isDirectory()) for (const e of fs.readdirSync(p)) norm(path.join(p, e)); };
+  norm(base);
+  if (chmod) fs.chmodSync(path.join(chmod[0] === 'prov' ? provPath : chmod[0] === 'root' ? pdir : path.join(pdir, chmod[0])), chmod[1]);
+  w(path.join(proot, 'managed-settings.json'), ON);
+  w(path.join(proot, 'managed-settings.d', '57-clodex-mod.json'), {
+    extraKnownMarketplaces: { [mktName]: { source: { source: 'directory', path: mkt }, autoUpdate: false } },
+    enabledPlugins: { [`${name}@${mktName}`]: true },
+  });
+  const lock = path.join(base, 'managed-mods.lock');
+  w(lock, { plugins: {} });
+  const cfg = path.join(base, 'cfg');
+  w(path.join(cfg, 'settings.json'), { enabledPlugins: {} });
+  return { base, cfg, proot, lock, mkt, name };
+}
+function frun(opts = {}, uid = UID) {
+  const m = foreign(opts);
+  try { return scan(m.cfg, { policyRoot: m.proot, lockPath: m.lock, ownerUid: uid }); } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
+}
+const FN = `clodex-${ID}`;
+const VOUCHED = { found: [], unknown: [], managed: [FN] };
+const FOUND = { found: [FN], unknown: [], managed: [] };
+const fcase = (label, opts, uid) => { const r = frun(opts, uid); check(label, same(r, FOUND), JSON.stringify(r)); };
+{
+  const r = frun();
+  check('F17 foreign mod, every provenance condition holds → managed, no warning (positive control)', same(r, VOUCHED), JSON.stringify(r));
+}
+fcase('F18 wrong owner (provenance, folder and files not owned by the required uid) → found', {}, UID + 1);
+fcase('F19 provenance group-writable → found', { chmod: ['prov', 0o664] });
+fcase('F20 plugin folder group-writable → found', { chmod: ['root', 0o775] });
+fcase('F21 one plugin file group-writable → found', { chmod: ['hooks/register.ts', 0o664] });
+fcase('F22 one plugin file other-writable → found', { chmod: ['hooks/tag.ts', 0o646] });
+fcase('F23 provenance id names another build → found', { provId: 'ffffffffffff' });
+fcase('F24 an extra file the record does not list → found', { extra: 'hooks/extra.ts' });
+fcase('F25 a recorded file missing from the folder → found', { drop: 'hooks/tag.ts' });
+fcase('F26 the record lists a file that never existed → found', { listGone: true });
+fcase('F27 a file whose sha256 differs from the record → found', { tamper: 'hooks/register.ts' });
+fcase('F28 provenance is a symlink to a well-formed record → found', { symlinkProv: true });
+fcase('F29 a plugin file is a symlink to the recorded bytes → found', { symlinkFile: true });
+fcase('F30 the plugin folder is a symlink to a well-formed copy → found', { symlinkRoot: true });
+fcase('F31 no provenance file → found', { noProv: true });
+fcase('F32 provenance `files` not an object → found', { badFiles: true });
+{
+  const r = frun({ provId: 'not-hex', pluginId: 'not-hex' });
+  check('F33 an id the config pattern rejects (plugin named to match it) → found', same(r, { found: ['clodex-not-hex'], unknown: [], managed: [] }), JSON.stringify(r));
+}
+{
+  const r = frun({ mktName: 'other-managed' });
+  check('F34 the same well-formed fixture under a marketplace the config does not name → found (only clodex-managed is foreign)',
+    same(r, { found: ['clodex-' + ID], unknown: [], managed: [] }), JSON.stringify(r));
+}
+{
+  const m = foreign();
+  try {
+    const env = { DHX_MOD_POLICY_ROOT: m.proot, DHX_MANAGED_MODS_LOCK: m.lock };
+    const ok = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { ...env, DHX_MANAGED_MODS_OWNER_UID: String(UID) } });
+    const root = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { ...env, DHX_MANAGED_MODS_OWNER_UID: 'x' } });
+    check('F35 producer: provenance-vouched under the uid seam → "ok"; a non-digit seam is ignored (uid 0 required) → "found"',
+      ok.lane && ok.lane.mods === 'ok' && root.lane && (UID === 0 || root.lane.mods === `found:${FN}`),
+      JSON.stringify([ok.lane && ok.lane.mods, root.lane && root.lane.mods]));
   } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
 }
 

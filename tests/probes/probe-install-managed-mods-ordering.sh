@@ -24,6 +24,11 @@
 #   [9] check with /opt from main: "matches the lock", neither OLDER nor DRIFT
 #  [10] a second fixture (m1; m2 added; m2 removed with the marketplace owner renamed): `differs:`
 #       names an added plugin, a removed plugin, and a marketplace-only change
+#  [11] a foreign /etc drop-in (2026-12-10): with this tree's config/foreign-managed.json, an
+#       installed 57-clodex-mod.json reads as owned by cross-repo scripts/clodex-mod, exit 0; a
+#       near-miss name (57-clodex-mod2.json) beside it is still drift, exit 1 (exact names, and the
+#       positive control that the loop sees a stray); with the config absent the same 57 file is
+#       drift again (an unreadable config declares nothing)
 #   [N] NEGATIVE CONTROL: the pre-change installer (f576132f, vendored byte-exact under
 #       tests/probes/fixtures/install-managed-mods/, sha256-pinned) run as cell [1] installs A over
 #       B — the fixture reproduces the 2026-10-21 rollback, so cell [1]'s refusal is the change's.
@@ -271,6 +276,29 @@ rm -rf "$R2/mods/m2"; mkt2 renamed "$P1"; PR=$(cut2 "mods: m2 removed, owner ren
 check2 "$PQ"; has "$out" "  differs: m2@dhx-mods, marketplace.json" "[10] a plugin removed on main is named, with marketplace.json"
 check2 "$PA"; has "$out" "  differs: marketplace.json" "[10] a marketplace-only change names marketplace.json alone"
 has "$out" "opt: OLDER — $OPT matches ${PA:0:12}" "[10] and still reads OLDER"
+
+echo "--- [11] foreign /etc drop-ins (config/foreign-managed.json)"
+cp -p "$REAL/config/foreign-managed.json" "$R/config/" || { bad "[11] fixture setup: copying config/foreign-managed.json"; finish; }
+# /opt removed: a non-root fixture /opt always reads NOT ROOT-ONLY-WRITABLE (exit 1), which would
+# hide the exit code under test. The baseline is anchored at a literal 0 first.
+seed D; rm -rf "$OPT"
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+ck 0 "$rc" "[11] baseline: lock in sync, /opt absent, the one drop-in matching → exit 0"
+echo '{"enabledPlugins": {}}' > "$ETC/57-clodex-mod.json"
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+ck 0 "$rc" "[11a] a declared foreign drop-in leaves check at exit 0"
+has "$out" "etc: 57-clodex-mod.json owned by cross-repo scripts/clodex-mod (config/foreign-managed.json), not checked here" "[11a] reports it with its owner"
+hasnt "$out" "57-clodex-mod.json installed but not in" "[11a] not reported as drift"
+echo '{}' > "$ETC/57-clodex-mod2.json"
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+ck 1 "$rc" "[11b] a near-miss name beside it is drift, exit 1"
+has "$out" "etc: 57-clodex-mod2.json installed but not in config/managed-settings.d/" "[11b] the near-miss name is reported as drift (exact names only)"
+has "$out" "etc: 57-clodex-mod.json owned by cross-repo scripts/clodex-mod" "[11b] the declared one still reads as owned"
+rm -f "$ETC/57-clodex-mod2.json" "$R/config/foreign-managed.json"
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+ck 1 "$rc" "[11c] with config/foreign-managed.json absent, the same drop-in is drift, exit 1"
+has "$out" "etc: 57-clodex-mod.json installed but not in config/managed-settings.d/" "[11c] reported as drift"
+rm -f "$ETC/57-clodex-mod.json"
 
 echo "--- [N] negative control: the pre-change installer"
 if [ "$(sha256sum < "$OLD_INSTALLER" 2>/dev/null | cut -d' ' -f1)" != "$OLD_SHA256" ]; then

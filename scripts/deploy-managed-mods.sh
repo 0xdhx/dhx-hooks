@@ -27,13 +27,16 @@
 #   deploy-managed-mods.sh lock            rewrite config/managed-mods.lock from mods/
 #
 # check exits 0 in sync · 1 drift · 2 usage/unreadable. A drop-in not yet installed is reported,
-# not drift (the rollout is staged: 51-dhx-opsband.json lands after 50-dhx-mods.json).
+# not drift (the rollout is staged: 51-dhx-opsband.json lands after 50-dhx-mods.json). An /etc
+# drop-in another repo owns, named exactly in config/foreign-managed.json, is reported with its
+# owner and not checked here (not drift); an unreadable config/foreign-managed.json declares none.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPT="${DHX_MODS_OPT:-/opt/dhx-mods}"
 ETC="${DHX_MODS_ETC:-/etc/claude-code/managed-settings.d}"
 LOCK="$REPO/config/managed-mods.lock"
 SCAN="$REPO/scripts/lib/mods-scan.js"
+FOREIGN="$REPO/config/foreign-managed.json"
 MKT=dhx-mods
 
 plugins_in() {  # <tree root> → plugin names listed by its marketplace.json
@@ -48,6 +51,11 @@ lock_json() {  # <tree root> → the lock document for that tree
   done
   jq -n --arg m "$MKT" --arg r /opt/dhx-mods --arg mj "sha256:$(sha256sum < "$root/.claude-plugin/marketplace.json" | cut -d' ' -f1)" \
     --argjson p "$obj" '{version: 1, marketplace: $m, root: $r, marketplace_json: $mj, plugins: $p}'
+}
+
+foreign_owner() {  # <drop-in basename> → the owner config/foreign-managed.json names for it, or nothing
+  jq -r --arg b "$1" 'first(.owners[]? | select((.dropins | arrays | index($b)) != null)
+    | .owner | strings | select(length > 0)) // empty' "$FOREIGN" 2>/dev/null
 }
 
 opt_older() {  # <lock document of /opt> → the `opt: OLDER` report and status 0, or nothing and why
@@ -167,13 +175,17 @@ case "${1:-}" in
     done
     for f in "$ETC"/*.json; do
       [[ -f "$f" ]] || continue
-      [[ -f "$REPO/config/managed-settings.d/$(basename "$f")" ]] || { echo "etc: $(basename "$f") installed but not in config/managed-settings.d/"; rc=1; }
+      b=$(basename "$f")
+      [[ -f "$REPO/config/managed-settings.d/$b" ]] && continue
+      owner=$(foreign_owner "$b")
+      if [[ -n "$owner" ]]; then echo "etc: $b owned by $owner (config/foreign-managed.json), not checked here"
+      else echo "etc: $b installed but not in config/managed-settings.d/"; rc=1; fi
     done
     exit $rc
     ;;
 
   *)
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

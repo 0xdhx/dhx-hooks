@@ -42,6 +42,20 @@
 // so it is scanned as a user plugin would be. Seams: DHX_MOD_POLICY_ROOT (the managed root, as
 // mod-policy.js) and DHX_MANAGED_MODS_LOCK (the lock).
 //
+// FOREIGN MANAGED MODS (2026-12-10, docs/decisions.md "Foreign managed surfaces"). A managed mod
+// another repo installs (config/foreign-managed.json: today cross-repo's clodex mod, marketplace
+// `clodex-managed`) changes build id with each upstream release, so it can have no committed lock
+// row. Its second vouching path is the owner's provenance file, read from the marketplace
+// directory managed settings declare (`<that dir>/<provenance>`). The mod is `managed` only when
+// ALL hold: the provenance file, the plugin folder and every entry under it are lstat'd regular
+// files / directories (no symlink anywhere) owned by uid 0 and not group/other-writable; the
+// provenance `id` matches the config's `id_pattern` and the plugin name is `<plugin_prefix><id>`;
+// the set of regular files under the folder equals the provenance `files` keys exactly; and each
+// file's sha256 equals its recorded hex. Anything else stays `found`. Root ownership is what makes
+// the record worth trusting: only root could have written both it and the bytes it names. Seam:
+// DHX_MANAGED_MODS_OWNER_UID (digits; the uid to require instead of 0), for probes, which cannot
+// chown to root; anything not all digits is ignored.
+//
 // WHERE `modules` CAN SIT — every place CC 2.1.287's plugin schema admits a hooks object
 // (binary strings: "Path to file with additional hooks (in addition to those in
 // hooks/hooks.json, if it exists)", inline objects, arrays of either; marketplace
@@ -66,6 +80,13 @@ const path = require('path');
 const { managedDoc } = require('./mod-policy.js');
 
 const LOCK_DEFAULT = path.join(__dirname, '..', '..', 'config', 'managed-mods.lock');
+const FOREIGN_DEFAULT = path.join(__dirname, '..', '..', 'config', 'foreign-managed.json');
+
+// Test seam, honoured only as a uid (header § FOREIGN MANAGED MODS).
+function ownerUidDefault() {
+  const v = process.env.DHX_MANAGED_MODS_OWNER_UID;
+  return typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : 0;
+}
 
 function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -148,8 +169,10 @@ function managedPlugins(policyRoot) {
       && merged.extraKnownMarketplaces[mkt].source;
     let root = null;
     let vouchable = false;
+    let mktDir = null;
     if (src && src.source === 'directory' && typeof src.path === 'string') {
       vouchable = true;
+      mktDir = src.path;
       try {
         const entry = (readJson(path.join(src.path, '.claude-plugin', 'marketplace.json')).plugins || [])
           .find((p) => p && p.name === name);
@@ -159,12 +182,60 @@ function managedPlugins(policyRoot) {
         }
       } catch { root = null; }
     }
-    ids.push({ id, name, mkt, root, vouchable });
+    ids.push({ id, name, mkt, root, vouchable, mktDir });
   }
   return { ids, error };
 }
 
-function scan(configDir, { policyRoot, lockPath = process.env.DHX_MANAGED_MODS_LOCK || LOCK_DEFAULT } = {}) {
+function readForeign(foreignPath) {
+  try {
+    const owners = readJson(foreignPath).owners;
+    return Array.isArray(owners) ? owners.filter((o) => o && typeof o === 'object') : [];
+  } catch { return []; }
+}
+
+// An lstat result owned by `uid` and not group/other-writable.
+function rootOnly(st, uid) {
+  return st.uid === uid && (st.mode & 0o022) === 0;
+}
+
+// The provenance path (header § FOREIGN MANAGED MODS). Returns true to vouch, false otherwise;
+// any read error is false.
+function provenanceVouch(m, owner, uid) {
+  try {
+    if (typeof owner.provenance !== 'string' || !owner.provenance || owner.provenance.includes('/')) return false;
+    if (typeof owner.plugin_prefix !== 'string' || typeof owner.id_pattern !== 'string') return false;
+    if (typeof m.mktDir !== 'string' || !m.root) return false;
+    const provPath = path.join(m.mktDir, owner.provenance);
+    const pst = fs.lstatSync(provPath);
+    if (!pst.isFile() || !rootOnly(pst, uid)) return false;
+    const prov = JSON.parse(fs.readFileSync(provPath, 'utf8'));
+    if (!prov || typeof prov.id !== 'string' || !new RegExp(owner.id_pattern).test(prov.id)) return false;
+    if (m.name !== owner.plugin_prefix + prov.id) return false;
+    const want = prov.files;
+    if (!want || typeof want !== 'object' || Array.isArray(want)) return false;
+    const rst = fs.lstatSync(m.root);
+    if (!rst.isDirectory() || !rootOnly(rst, uid)) return false;
+    const have = {};
+    const walk = (rel) => {
+      for (const d of fs.readdirSync(path.join(m.root, rel))) {
+        const r = rel ? `${rel}/${d}` : d;
+        const st = fs.lstatSync(path.join(m.root, r));
+        if (!rootOnly(st, uid)) throw new Error(`not root-only: ${r}`);
+        if (st.isDirectory()) walk(r);
+        else if (st.isFile()) have[r] = crypto.createHash('sha256').update(fs.readFileSync(path.join(m.root, r))).digest('hex');
+        else throw new Error(`not a regular file: ${r}`);
+      }
+    };
+    walk('');
+    const keys = Object.keys(want);
+    if (keys.length !== Object.keys(have).length) return false;
+    return keys.every((k) => Object.prototype.hasOwnProperty.call(have, k) && typeof want[k] === 'string' && want[k] === have[k]);
+  } catch { return false; }
+}
+
+function scan(configDir, { policyRoot, lockPath = process.env.DHX_MANAGED_MODS_LOCK || LOCK_DEFAULT,
+  foreignPath = FOREIGN_DEFAULT, ownerUid = ownerUidDefault() } = {}) {
   const out = { found: [], unknown: [], managed: [] };
   const managedIds = new Set();
   const userScanned = [];
@@ -180,7 +251,9 @@ function scan(configDir, { policyRoot, lockPath = process.env.DHX_MANAGED_MODS_L
     if (v === 'unknown') { out.unknown.push(m.name); continue; }
     let d = null;
     try { d = digestDir(m.root); } catch { d = null; }
-    if (d && lock && lock[m.id] === d) out.managed.push(m.name);
+    if (d && lock && lock[m.id] === d) { out.managed.push(m.name); continue; }
+    const owner = readForeign(foreignPath).find((o) => o.marketplace === m.mkt);
+    if (owner && provenanceVouch(m, owner, ownerUid)) out.managed.push(m.name);
     else out.found.push(m.name);
   }
   return scanUser(configDir, out, managedIds, userScanned);
