@@ -189,6 +189,8 @@ for (const [name, state] of [
   ['bad header', 'wsl-pressure-state v2\nprocess none\ndisk ' + LOW + '\n'],
   ['no process line', 'wsl-pressure-state v1\nts x\ndisk ' + LOW + '\n'],
   ['empty file', ''],
+  ['an empty disk record', STATE('warn', 'none', '')],
+  ['a whitespace-only disk record', STATE('warn', 'none', '   ')],
   ['binary garbage', '\u0000\u0001\u0002 disk ! WSL guest disk low: 1.0 GB'],
   ['oversized (past 16 KiB)', STATE('warn', 'none', LOW) + 'x'.repeat(20 * 1024)],
   ['a directory at the path', { dir: true }],

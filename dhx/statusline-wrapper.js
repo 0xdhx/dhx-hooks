@@ -1854,7 +1854,9 @@ function parseWslPressureState(body) {
   for (const line of lines.slice(1)) {
     const m = line.match(/^process (none|warn|crit)$/);
     if (m) { proc = m[1]; continue; }
-    if (line.startsWith('disk ')) disk.push(line.slice(5));
+    // An empty `disk ` record is no marker line (the producer never writes one): dropped, so it
+    // cannot reach wslDiskToken's never-silent fallback (2026-12-09 close review, round 2, F2).
+    if (line.startsWith('disk ') && line.slice(5).trim()) disk.push(line.slice(5));
   }
   if (proc === null) return null;
   return { process: proc, disk };
