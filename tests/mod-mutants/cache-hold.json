@@ -737,8 +737,14 @@
     {
       "name": "subJudge: the exit line's words alone end a running shell",
       "file": "hooks/register.ts",
-      "old": "if (hasTrailer && procs === null) {",
+      "old": "if (hasTrailer && (root === undefined || await rootGone(r, root))) {",
       "new": "if (hasTrailer) {"
+    },
+    {
+      "name": "subJudge: an incomplete sample finishes a shell beside the exit line",
+      "file": "hooks/register.ts",
+      "old": "if (hasTrailer && (root === undefined || await rootGone(r, root))) {",
+      "new": "if (hasTrailer && procs === null) {"
     },
     {
       "name": "the stall verdict leaves the main hold counting the agent",
