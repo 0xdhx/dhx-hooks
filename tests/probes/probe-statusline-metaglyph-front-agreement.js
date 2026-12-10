@@ -69,6 +69,9 @@ const STATE = (cls, proc, ...disk) => ['wsl-pressure-state v1', 'ts 2026-12-09T2
   `process ${proc}`, ...disk.map(d => `disk ${d}`)].join('\n') + '\n';
 const DISK_LOW = '! WSL guest disk low: 180.0 GB available on / - find what grew (du -xh / --max-depth=2, ~/.local/state/wsl-stack/cgroup-io.jsonl)';
 const DISK_CRIT = '!! WSL guest disk critical: 110.0 GB available on / - the capped image fills to ENOSPC for every session; find the writer now (du -xh / --max-depth=2, ~/.local/state/wsl-stack/cgroup-io.jsonl)';
+// A trip flag in the producer's typed shape (2026-12-09): class single-rss, with its trip_id.
+const TYPED_TRIP_BODY = ['2026-12-09T19:55:10Z !! WSL process-pressure CRITICAL: !! single-process rss critical (>8827 MB) (bash=43)',
+  'trip_id=20261209T195510Z-4321', 'trip_ts=2026-12-09T19:55:10Z', 'class=single-rss', 'bash_count=43', 'trigger_rss_mb=10333', ''].join('\n');
 const DISK_TRIP_BODY = '2026-12-09T20:48:18Z !! WSL process-pressure CRITICAL: !! WSL guest disk critical: 110.0 GB available on / (bash=21)';
 
 let pass = 0, fail = 0;
@@ -198,7 +201,7 @@ function preChangeWrapper() {
 // from the glyph, and a masking tail token would make it pass-by-accident-or-fail-by-
 // accident forever after. So the default plants a CLEAN sidecar (checked, zero faults),
 // and the one case that means to exercise the unknown passes `laneHealth: null`.
-function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, broken = null, bypass = null, state = null, laneHealth = 0 } = {}) {
+function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, ack = null, broken = null, bypass = null, state = null, laneHealth = 0 } = {}) {
   const tmp = makeFakeHome('dhx-metaglyph-agreement-');
   try {
     if (laneHealth !== null) {
@@ -220,6 +223,7 @@ function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, b
     plant('pressure.log', pressureMin, '2026-08-15T11:15:16Z   ok    bash=33\n');
     plant('claude-cap-census.log', censusMin, '2026-08-15 06:15:16   ok    capped=3 uncapped=0 seam=capbin\n');
     if (trip !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-trip.flag'), trip);
+    if (ack !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-trip.ack'), ack);
     if (broken !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-broken.flag'), broken);
     if (bypass !== null) fs.writeFileSync(path.join(dir, 'claude-cap-bypass.flag'), bypass);
     if (state !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-state'), state);
@@ -276,6 +280,11 @@ const CASES = [
   { name: 'trip latch + pressure ACTIVE (process crit)', fx: { trip: TRIP_BODY, state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
   { name: 'pressure active, no trip latched',            fx: { state: STATE('crit', 'crit') },                  expect: '∙', was: '∙' },
   { name: 'guest-disk warn alone (lead time, not a fault)', fx: { state: STATE('warn', 'none', DISK_LOW) },     expect: '∙', was: '∙' },
+  // 2026-12-09, same day: the typed flag and its ack. An acknowledged trip renders no token, so it
+  // leaves the glyph too, even while the latest run is critical; the next `!!` run writes a new
+  // trip_id and both come back. `was: '∙'` — the pinned wrapper read neither state nor ack.
+  { name: 'typed trip + pressure ACTIVE',                fx: { trip: TYPED_TRIP_BODY, state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
+  { name: 'typed trip ACKED + pressure ACTIVE',          fx: { trip: TYPED_TRIP_BODY, ack: 'trip_id=20261209T195510Z-4321\n', state: STATE('crit', 'crit') }, expect: '∙', was: '∙' },
   { name: 'guest-disk critical with its trip',           fx: { trip: DISK_TRIP_BODY, state: STATE('crit', 'none', DISK_CRIT) }, expect: '⌃', was: '∙' },
 ];
 

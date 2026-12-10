@@ -11,6 +11,8 @@
 //   - disk critical                            → RED `⚠ wsl:disk <n>GB` (beside its trip)
 //   - disk warn absent (an ok or bash-only run) → no `wsl:disk` token
 //   - disk warn beside a trip flag             → both render, distinct, trip FIRST
+//   - a typed disk trip beside disk critical   → `⚠ wsl:disk-trip` then `⚠ wsl:disk 110GB`, one GB
+//                                               figure on the line (2026-12-09 trip schema)
 //   - an unparseable disk line                 → bare `wsl:disk` (never silent on a real line)
 //   - pressure producer stale (pressure-dead)  → disk token suppressed, like probe-broken
 //   - malformed / oversized / unreadable state → silent, and never a `⚠ wslState?` sigil
@@ -124,6 +126,18 @@ const has = (out, tok) => out.includes(tok) && !out.includes(SIGIL);
   const tok = `${RED}⚠ ${DISK_LABEL} 110GB${RESET}`;
   const out = runWith({ state: STATE('crit', 'none', CRIT), trip: TRIP(21) });
   check('disk critical → RED `⚠ wsl:disk 110GB` beside its trip', has(out, tok) && out.includes(TRIP_TOKEN(21)), `output: ${JSON.stringify(out)}`);
+}
+{
+  // 2026-12-09, typed flag: the disk trip's own token carries no number, so the live free-space
+  // figure renders once, from the state file, beside a trip token that names the class.
+  const tok = `${RED}⚠ ${DISK_LABEL} 110GB${RESET}`, trip = `${RED}⚠ wsl:disk-trip${RESET}`;
+  const body = ['2026-12-09T09:14:02Z !! WSL process-pressure CRITICAL: !! WSL guest disk critical: 110.0 GB available on / (bash=21)',
+    'trip_id=20261209T091402Z-77', 'trip_ts=2026-12-09T09:14:02Z', 'class=disk', 'bash_count=21', 'guest_avail_bytes=110000000000', ''].join('\n');
+  const out = runWith({ state: STATE('crit', 'none', CRIT), trip: body });
+  const ti = out.indexOf(trip), di = out.indexOf(tok);
+  check('typed disk trip + disk critical → `⚠ wsl:disk-trip` then `⚠ wsl:disk 110GB`, one GB figure, no wsl:bash',
+    ti >= 0 && di > ti && (out.match(/\d+GB/g) || []).length === 1 && !out.includes('wsl:bash=') && !out.includes(SIGIL),
+    `tripIdx=${ti} diskIdx=${di}; output: ${JSON.stringify(out)}`);
 }
 {
   const out = runWith({ state: STATE('ok', 'none') });
