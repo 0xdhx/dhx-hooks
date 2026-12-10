@@ -195,7 +195,9 @@ process.stdin.on('end', () => {
     // wsl-pressure is fail-silent like fleet/watch/skillPressure: own try/catch → '' on ANY
     // error. Deliberately omitted from sigilCount — a `⚠ wslPressure?` sigil would contradict
     // fail-silent (and the segment already renders its own ⚠ on a real trip).
-    const wslPressureWarning = unwrap(wslPressureR, () => '');
+    // An OBJECT since 2026-12-09: `token` renders (empty once acknowledged), `fault` feeds the
+    // meta-glyph (ignores the ack), like claudeCapBypass.
+    const wslTrip = unwrap(wslPressureR, () => ({ token: '', fault: '' }));
     // wsl-pressure probe-broken (dead-monitor) is fail-silent exactly like the trip reader:
     // own try/catch → '' on ANY error. Deliberately omitted from sigilCount — a
     // `⚠ wslProbeBroken?` sigil would contradict fail-silent (the segment renders its own
@@ -255,10 +257,11 @@ process.stdin.on('end', () => {
     // the pure composeWslFront() rather than pushed member-by-member, because the liveness
     // state ARBITRATES: a flag whose producer is confirmed stale is an unvouched last-known
     // state and must not keep rendering as a current RED verdict. The trip always survives
-    // (durable by decision); pressure-stale suppresses probe-broken and the guest-disk token;
-    // census-stale suppresses cap-bypass. See composeWslFront for the full rationale and the ordering lock.
+    // (durable by decision); pressure-stale suppresses probe-broken; census-stale suppresses
+    // cap-bypass; the guest-disk token is never suppressed (last reading stays honest).
+    // See composeWslFront for the full rationale and the ordering lock.
     for (const token of composeWslFront({
-      trip: wslPressureWarning,
+      trip: wslTrip,
       monitor: wslMonitor,
       broken: wslProbeBrokenWarning,
       disk: wslDisk,
@@ -310,8 +313,9 @@ process.stdin.on('end', () => {
       // a fault only while the latest run is itself critical on a process class. Never on the
       // flag's presence (that would make ⌃ mean "uncleared records"); unknown (no state file)
       // does not raise it, which is the pre-2026-12-09 behaviour, and a dead producer raises
-      // ⌃ through wslMonitor.token above. The probe pins this exact gated form.
-      wslState.active === true ? wslPressureWarning : '',
+      // ⌃ through wslMonitor.token above. `fault` ignores an acknowledgement: ack hides the
+      // token, never a current critical reading. The probe pins this exact gated form.
+      wslState.active === true ? wslTrip.fault : '',
       wslDisk.fault,           // wsl:disk (critical tier only) — guest under 120 GB now
       claudeCapBypass.fault,   // claude:seam-broken / uncapped — cap bypassed now ('' for
                                // claude:misplaced: capped by the wrong scope, a tracked
@@ -1774,9 +1778,16 @@ function readWslPressure() {
       try { ack = fs.readFileSync(WSL_PRESSURE_ACK, 'utf8'); } catch { ack = null; } // no ack = not acked
     }
     const label = wslTripLabel(body, ack);
-    return label ? `\x1b[31m⚠ ${label}\x1b[0m` : '';
+    // `fault` ignores the ack (2026-12-09 close review): acknowledging a trip hides its TOKEN,
+    // but the meta-glyph's question is whether pressure is critical NOW, which an ack does not
+    // answer. The glyph gates `fault` on the state file's process tier (runMain).
+    const raw = wslTripLabel(body, null);
+    return {
+      token: label ? `\x1b[31m⚠ ${label}\x1b[0m` : '',
+      fault: raw ? `\x1b[31m⚠ ${raw}\x1b[0m` : '',
+    };
   } catch {
-    return ''; // no flag = no trip = silent
+    return { token: '', fault: '' }; // no flag = no trip = silent
   }
 }
 
@@ -1818,8 +1829,9 @@ function readWslProbeBroken() {
 // Format (the producer's header is the source of truth): line 1 `wsl-pressure-state v1`, then
 // `ts <ISO>`, `class ok|warn|crit`, `process none|warn|crit`, and zero or more `disk <marker line>`.
 // Staleness is NOT judged here: the file is written by the same run as pressure.log, so the
-// producer-liveness guard (readWslMonitorState) already vouches for it, and composeWslFront
-// suppresses the disk token when the pressure producer is stale, as it does probe-broken.
+// producer-liveness guard (readWslMonitorState) already vouches for it. composeWslFront renders
+// the disk token even when that producer is stale: the last free-space reading stays true until
+// space is freed, and the liveness token beside it says the reading has stopped updating.
 const WSL_PRESSURE_STATE = path.join(os.homedir(), '.local', 'state', 'wsl-stack', 'wsl-pressure-state');
 // The file is a few hundred bytes; anything past this is not the producer's file.
 const WSL_PRESSURE_STATE_MAX_BYTES = 16 * 1024;
@@ -2384,7 +2396,8 @@ function readWslMonitorState() {
 // and no more:
 //   - trip ALWAYS survives. It is durable and operator-cleared by decision; its whole point is
 //     that it outlives the incident, so staleness is a feature and suppression would be a bug.
-//   - pressure stale → suppress probe-broken and the guest-disk token (same producer).
+//   - pressure stale → suppress probe-broken (same producer). The guest-disk token is NOT
+//     suppressed by any kind: free space does not recover on its own (see the push below).
 //   - census stale   → suppress claude-cap-bypass (same producer).
 //   - WARMING (inside the boot grace) → suppress BOTH, same reason one step earlier in the
 //     lifecycle: no producer has run yet this boot, so a flag that survived the reboot is
@@ -2398,7 +2411,7 @@ function readWslMonitorState() {
 //     is still in progress. No token of its own either.
 //   - `*-missing` / `*-unfinished` → suppress by PRODUCER exactly like the three `-dead`
 //     kinds: the pressure family (monitor, monitor-missing, monitor-unfinished, pressure,
-//     pressure-missing, pressure-unfinished) un-vouches probe-broken and the guest-disk token; the census family
+//     pressure-missing, pressure-unfinished) un-vouches probe-broken; the census family
 //     (monitor, monitor-missing, monitor-unfinished, census, census-missing,
 //     census-unfinished) un-vouches cap-bypass. The table is keyed on `kind`, never on
 //     per-producer status — same as the bash twin's wml_producer_stale / wml_stale_marker.
@@ -2411,7 +2424,10 @@ function readWslMonitorState() {
 // with its own producer's members, ahead of the census's).
 function composeWslFront({ trip, monitor, broken, disk, bypass }) {
   const out = [];
-  if (trip) out.push(trip);
+  // trip is runMain's { token, fault } (2026-12-09); a bare string is still accepted, which is
+  // how the pure-function probes call it.
+  const tripToken = typeof trip === 'string' ? trip : (trip && trip.token);
+  if (tripToken) out.push(tripToken);
   if (monitor && monitor.token) out.push(monitor.token);
   const kind = monitor && monitor.kind;
   // 'warming' and 'inflight' suppress BOTH — unvouched-because-nothing-has-run-yet (or the run
@@ -2422,9 +2438,11 @@ function composeWslFront({ trip, monitor, broken, disk, bypass }) {
   const pressureStale = both || kind === 'pressure' || kind === 'pressure-missing' || kind === 'pressure-unfinished';
   const censusStale   = both || kind === 'census'   || kind === 'census-missing'   || kind === 'census-unfinished';
   if (broken && !pressureStale) out.push(broken);
-  // The guest-disk token (2026-12-09) is pressure's current-state reading: a stale producer
-  // un-vouches it exactly as it does probe-broken.
-  if (disk && disk.token && !pressureStale) out.push(disk.token);
+  // The guest-disk token (2026-12-09) renders whatever the producer's liveness, unlike
+  // probe-broken: guest free space does not recover on its own, so the last reading stays the
+  // honest one, and a stale producer already renders its own RED token beside it. Suppressing it
+  // hid a real warning (2026-12-09 close review, AC-1).
+  if (disk && disk.token) out.push(disk.token);
   if (bypass && bypass.token && !censusStale) out.push(bypass.token);
   return out;
 }

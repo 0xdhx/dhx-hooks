@@ -14,7 +14,8 @@
 //   - a typed disk trip beside disk critical   → `⚠ wsl:disk-trip` then `⚠ wsl:disk 110GB`, one GB
 //                                               figure on the line (2026-12-09 trip schema)
 //   - an unparseable disk line                 → bare `wsl:disk` (never silent on a real line)
-//   - pressure producer stale (pressure-dead)  → disk token suppressed, like probe-broken
+//   - pressure producer stale (pressure-dead)  → disk token STILL renders (last reading stays
+//     or inside the boot grace (warming)          honest; the liveness token says it is stale)
 //   - malformed / oversized / unreadable state → silent, and never a `⚠ wslState?` sigil
 //   - the reader opens only the state file     → no pressure.log read on the render path
 //                                               (the disk brief's criterion 2; D-14)
@@ -61,7 +62,10 @@ const DEAD_MS = 95 * 60 * 1000; // mirrored from the wrapper's WSL_MONITOR_DEAD_
 // Each spawn plants `state` (a string, or { dir: true } for a directory at the path) unless null,
 // plus an optional trip flag and optional producer logs aged by minutes (null = absent: with no
 // logs and no stamp the liveness guard is silent with kind null, so nothing is suppressed).
-function runWith({ state, trip = null, pressureMin = null, censusMin = null }) {
+// LAST: the previous spawn's exit status, signal and spawn error, so a check can tell a clean
+// silent render from a child that crashed with empty stdout (2026-12-09 close review, AC-1).
+let LAST = { status: null, signal: null, error: null };
+function runWith({ state, trip = null, pressureMin = null, censusMin = null, uptimeMs = 72 * 3600 * 1000 }) {
   const tmp = makeFakeHome('dhx-wsl-pressure-state-');
   try {
     const dir = path.join(tmp, '.local', 'state', 'wsl-stack');
@@ -81,13 +85,13 @@ function runWith({ state, trip = null, pressureMin = null, censusMin = null }) {
     plant('claude-cap-census.log', censusMin, '2026-12-09 06:15:16   ok    capped=3 uncapped=0 seam=capbin\n');
     const res = spawnSync(process.execPath, [WRAPPER], {
       input: JSON.stringify({ session_id: 'probe-wsl-pressure-state', version: '2.1.177' }),
-      // DHX_WSL_UPTIME_MS pins the boot grace OUT (72h): inside it the liveness guard reads
-      // 'warming' and suppresses the disk token, so an unpinned run would invert every
-      // render assertion for the first 12 minutes after a WSL2 reboot.
-      env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: String(72 * 3600 * 1000) },
+      // DHX_WSL_UPTIME_MS pins the boot grace OUT (72h) by default, so /proc/uptime is never
+      // consulted; the warming case passes a short uptime on purpose.
+      env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: String(uptimeMs) },
       encoding: 'utf8',
       timeout: _T5000,
     });
+    LAST = { status: res.status, signal: res.signal, error: res.error ? String(res.error) : null };
     return res.stdout || '';
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -165,13 +169,19 @@ const has = (out, tok) => out.includes(tok) && !out.includes(SIGIL);
 }
 {
   const out = runWith({ state: STATE('warn', 'none', LOW), pressureMin: DEAD_MS / 60000 + 10, censusMin: 5 });
-  check('pressure producer stale → disk token suppressed (pressure-dead renders instead)',
-    !out.includes(DISK_LABEL) && out.includes('wsl:pressure-dead') && !out.includes(SIGIL), `output: ${JSON.stringify(out)}`);
+  const tok = `${ORANGE}${DISK_LABEL} 180GB${RESET}`;
+  check('pressure producer stale → disk token STILL renders, beside wsl:pressure-dead',
+    has(out, tok) && out.includes('wsl:pressure-dead'), `output: ${JSON.stringify(out)}`);
+}
+{
+  const tok = `${ORANGE}${DISK_LABEL} 180GB${RESET}`;
+  const out = runWith({ state: STATE('warn', 'none', LOW), uptimeMs: 5 * 60 * 1000 });
+  check('inside the boot grace (warming) → disk token still renders', has(out, tok), `output: ${JSON.stringify(out)}`);
 }
 {
   const tok = `${ORANGE}${DISK_LABEL} 180GB${RESET}`;
   const out = runWith({ state: STATE('warn', 'none', LOW), pressureMin: 5, censusMin: 5 });
-  check('pressure producer fresh → disk token renders (positive control for the suppression case)', has(out, tok), `output: ${JSON.stringify(out)}`);
+  check('pressure producer fresh → disk token renders', has(out, tok), `output: ${JSON.stringify(out)}`);
 }
 
 // --- malformed / unreadable: silent, never a sigil ---
@@ -184,7 +194,11 @@ for (const [name, state] of [
   ['a directory at the path', { dir: true }],
 ]) {
   const out = runWith({ state });
-  check(`malformed state (${name}) → silent, no sigil`, !out.includes(DISK_LABEL) && !out.includes(SIGIL), `output: ${JSON.stringify(out)}`);
+  // A real render, not a crash: exit 0, no spawn error, and the meta-glyph the wrapper always
+  // draws at column 0 (∙ or ⌃) — then no disk token and no sigil.
+  const rendered = LAST.status === 0 && !LAST.error && /^\x1b\[[0-9;]*m[∙⌃]/.test(out);
+  check(`malformed state (${name}) → renders normally, no disk token, no sigil`,
+    rendered && !out.includes(DISK_LABEL) && !out.includes(SIGIL), `last=${JSON.stringify(LAST)} output: ${JSON.stringify(out)}`);
 }
 
 // --- the reader opens only the state file (criterion 2: no pressure.log parse on the render path) ---

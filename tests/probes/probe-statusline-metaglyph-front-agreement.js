@@ -140,10 +140,10 @@ for (const c of contributors) {
 // 2026-12-09: the trip LATCH participates, but only GATED on the producer's current-state
 // field — never bare (a bare entry would make ⌃ mean "uncleared records", the reason it was
 // excluded on 2026-08-15) and never excluded (the active-field brief's criterion).
-const tripGate = gatedEntries.find(g => g.id === 'wslPressureWarning');
-check('§1 wslPressureWarning (the trip LATCH) participates GATED on wslState.active, never bare',
-  !!tripGate && tripGate.gate === 'wslState.active === true' && !bare.includes('wslPressureWarning'),
-  `gated=${JSON.stringify(tripGate)} bare=${bare.includes('wslPressureWarning')}`);
+const tripGate = gatedEntries.find(g => g.id === 'wslTrip.fault');
+check('§1 the trip LATCH (wslTrip.fault) participates GATED on wslState.active, never bare',
+  !!tripGate && tripGate.gate === 'wslState.active === true' && !bare.includes('wslTrip.fault') && !bare.includes('wslTrip'),
+  `gated=${JSON.stringify(tripGate)} bare=${bare.includes('wslTrip.fault') || bare.includes('wslTrip')}`);
 check('§1 the guest-disk member participates through its fault (critical tier only)',
   included.includes('wslDisk.fault'), `included = ${included.join(', ')}`);
 check('§1 the four cross-repo/backlog members are excluded',
@@ -284,7 +284,10 @@ const CASES = [
   // leaves the glyph too, even while the latest run is critical; the next `!!` run writes a new
   // trip_id and both come back. `was: '∙'` — the pinned wrapper read neither state nor ack.
   { name: 'typed trip + pressure ACTIVE',                fx: { trip: TYPED_TRIP_BODY, state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
-  { name: 'typed trip ACKED + pressure ACTIVE',          fx: { trip: TYPED_TRIP_BODY, ack: 'trip_id=20261209T195510Z-4321\n', state: STATE('crit', 'crit') }, expect: '∙', was: '∙' },
+  // 2026-12-09 close review: an acknowledgement hides the trip TOKEN, never a current critical
+  // reading — acked + active stays ⌃; acked + calm is ∙.
+  { name: 'typed trip ACKED + pressure ACTIVE',          fx: { trip: TYPED_TRIP_BODY, ack: 'trip_id=20261209T195510Z-4321\n', state: STATE('crit', 'crit') }, expect: '⌃', was: '∙' },
+  { name: 'typed trip ACKED + latest run calm',          fx: { trip: TYPED_TRIP_BODY, ack: 'trip_id=20261209T195510Z-4321\n', state: STATE('ok', 'none') }, expect: '∙', was: '∙' },
   { name: 'guest-disk critical with its trip',           fx: { trip: DISK_TRIP_BODY, state: STATE('crit', 'none', DISK_CRIT) }, expect: '⌃', was: '∙' },
 ];
 
