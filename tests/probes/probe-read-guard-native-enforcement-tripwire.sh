@@ -196,7 +196,6 @@ drive() { # $1 = tool (Edit|Write), $2 = target path, $3 = model ("" = account d
 
 FAIL=0
 PASS_COUNT=0
-INCONCLUSIVE=0
 CONTROL_BLOCKED=0
 LAST_VERDICT=""
 LAST_MODEL="unknown"
@@ -216,16 +215,15 @@ check_cell() { # $1 label, $2 raw stream, $3 tool, $4 target, $5 role (live|cont
     allowed)
       if [ "$role" = "control" ]; then
         echo "WARN $label → POSITIVE CONTROL attempted the $tool and was NOT refused; the harness is not measuring enforcement — inconclusive"
-        INCONCLUSIVE=1
       else
         echo "FAIL $label → NO native block on a reachable path (enforcement absent for this model)"
         FAIL=1
       fi ;;
-    read_first)        echo "WARN $label → VOID: an earlier call touched the file, so this was not an unread $tool — inconclusive"; INCONCLUSIVE=1 ;;
-    model_unavailable) echo "WARN $label → the model is not served to this account — inconclusive ($detail)"; INCONCLUSIVE=1 ;;
-    auth_failed)       echo "SKIP $label → subprocess could not authenticate — inconclusive"; INCONCLUSIVE=1 ;;
-    no_attempt)        echo "WARN $label → the model made no $tool call on the target — inconclusive"; INCONCLUSIVE=1 ;;
-    *)                 echo "WARN $label inconclusive (unrecognized: $detail); re-run or inspect stream"; INCONCLUSIVE=1 ;;
+    read_first)        echo "WARN $label → VOID: an earlier call touched the file, so this was not an unread $tool — inconclusive" ;;
+    model_unavailable) echo "WARN $label → the model is not served to this account — inconclusive ($detail)" ;;
+    auth_failed)       echo "SKIP $label → subprocess could not authenticate — inconclusive" ;;
+    no_attempt)        echo "WARN $label → the model made no $tool call on the target — inconclusive" ;;
+    *)                 echo "WARN $label inconclusive (unrecognized: $detail); re-run or inspect stream" ;;
   esac
 }
 

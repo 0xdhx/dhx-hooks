@@ -83,7 +83,7 @@ if [ -n "${CC_BINARY:-}" ]; then
     echo "---"; echo "$pass passed, $fail failed"; exit 1; }
   LIVE=$(resolve_cc_version "$EXE" || basename -- "$EXE")  # mkdir-gate: prints a version string or nothing, never a path
 elif [ -d "$VERSIONS_DIR" ]; then
-  LIVE=$(ls -1 "$VERSIONS_DIR" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+  LIVE=$(for v in "$VERSIONS_DIR"/*; do v=${v##*/}; [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && printf '%s\n' "$v"; done | sort -V | tail -1)
   [ -n "$LIVE" ] && [ -f "$VERSIONS_DIR/$LIVE" ] && EXE="$VERSIONS_DIR/$LIVE"
 fi
 # Only a POSITIVE `aot` verdict skips; `unknown` (or no node) falls through to the anchors, which red.
