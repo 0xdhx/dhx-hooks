@@ -62,6 +62,11 @@
 #   [X] scripts/install-dhx-tools.sh: creates the ~/.claude/dhx-tools link when absent, a rerun changes nothing,
 #       a foreign link, a dangling link and a real file are refused and left untouched, a linked worktree is
 #       refused; stage refuses before any hook link when it does ([W8b]: stage made the link)
+#   [Y] scripts/seed-shared-settings.js over the real snapshot and inventory: every entry classified; the seed
+#       carries deny, statusLine, load-assert, env and removes only the named machine-bound entries, values
+#       unchanged; unclassified entries and planted foreign paths refuse; the merge fills a fresh file (mode
+#       kept), is idempotent, refuses a differing deny set / statusLine / env value / profile link / shape /
+#       missing file, keeps a reordered equal deny list, target keys and hooks, and adds load-assert once
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -703,5 +708,118 @@ R3="$T/x-repo" H5="$T/x-home3"; git clone -q "$R" "$R3" && mkdir -p "$H5/.claude
     bash "$R3/scripts/first-activation.sh" stage ) >"$T/x7.out" 2>&1; rc=$?
 [[ $rc -eq 1 ]] && grep -q 'install-dhx-tools.sh refused' "$T/x7.out" && [ -z "$(ls -A "$H5/.claude/hooks" 2>/dev/null)" ] \
   && ok "[X7] stage stops on the installer's refusal and links no hook" || bad "[X7] stage on a foreign tools link" "rc=$rc $(tail -c 400 "$T/x7.out")"
+
+# [Y] -----------------------------------------------------------------------------------------
+# scripts/seed-shared-settings.js (operator rulings F2-F4, 2026-12-11): the real snapshot and inventory, run
+# against scratch homes laid out as CCS lays them out (~/.claude/settings.json -> ~/.ccs/shared/settings.json).
+echo "=== [Y] seed-shared-settings.js: the fresh-host settings seed ==="
+SEED="$REAL/scripts/seed-shared-settings.js" SNAP="$REAL/config/settings.json"
+y_home() {  # <dir> <initial json> — a CCS-shaped home whose shared settings hold <initial json>, mode 600
+  rm -rf "$1"; mkdir -p "$1/.ccs/shared" "$1/.claude" && printf '%s\n' "$2" > "$1/.ccs/shared/settings.json" \
+    && chmod 600 "$1/.ccs/shared/settings.json" && ln -s ../.ccs/shared/settings.json "$1/.claude/settings.json"
+}
+YS() { ( cd "$T" && env -u CLAUDE_CONFIG_DIR HOME="$1" node "$SEED" ); }
+ysum() { sha256sum "$1/.ccs/shared/settings.json" 2>/dev/null | cut -c1-16; }
+node "$SEED" --check >"$T/y1.out" 2>&1; ck 0 "$?" "[Y1] the inventory classifies every snapshot key, env key, marketplace and hook command; no leak"
+# [Y2] the seed against the snapshot: what it must carry, what it must not, and that it changes no value it copies.
+node "$SEED" --print >"$T/y.seed" 2>"$T/y2.err" || bad "[Y2] --print" "$(head -c 300 "$T/y2.err")"
+node - "$SNAP" "$T/y.seed" >"$T/y2.out" 2>&1 <<'NODE'
+const [snap, seed] = process.argv.slice(2).map((f) => JSON.parse(require('fs').readFileSync(f, 'utf8')));
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b), out = [];
+const t = (ok, what) => out.push(`${ok ? 'ok' : 'bad'} ${what}`);
+const minus = (a, b) => a.filter((x) => !b.includes(x));
+const cmds = (h) => Object.values(h || {}).flat().flatMap((g) => g.hooks.map((x) => x.command));
+t(eq(minus(Object.keys(snap), Object.keys(seed)), ['processWrapper']), 'top-level keys removed: processWrapper only');
+t(minus(snap.permissions.deny, seed.permissions.deny).length === 2 && minus(snap.permissions.deny, seed.permissions.deny).every((r) => r.startsWith('Read(//mnt/')), 'deny rules removed: the two /mnt/ reads only');
+t(eq(seed.permissions.deny, snap.permissions.deny.filter((r) => !r.startsWith('Read(//mnt/'))), 'deny list otherwise whole, in order');
+t(eq(minus(snap.permissions.allow, seed.permissions.allow), ['Bash(wsl:*)']), 'allow rules removed: Bash(wsl:*) only');
+t(eq(minus(Object.keys(snap.extraKnownMarketplaces), Object.keys(seed.extraKnownMarketplaces)).sort(), ['chrome-devtools-plugins', 'dhx-local']), 'marketplaces removed: chrome-devtools-plugins, dhx-local (heal-owned)');
+t(eq(minus(Object.keys(snap.enabledPlugins), Object.keys(seed.enabledPlugins)), ['chrome-devtools-mcp@chrome-devtools-plugins']), 'plugins removed: the chrome-devtools fork plugin only');
+t(cmds(seed.hooks).length === 2 && cmds(seed.hooks).every((c) => c.includes('dhx-guard-load-assert.sh')) && Object.keys(seed.hooks).sort().join() === 'SessionStart,UserPromptSubmit', 'hooks: the load-assert entry at SessionStart and UserPromptSubmit, nothing else');
+t(minus(cmds(snap.hooks), cmds(seed.hooks)).every((c) => /gsd-|ttsfilter/.test(c)), 'hook commands removed: GSD and ttsfilter only');
+t(eq(seed.env, snap.env) && eq(seed.statusLine, snap.statusLine), 'env block and statusLine copied unchanged');
+const special = ['env', 'hooks', 'permissions', 'extraKnownMarketplaces', 'enabledPlugins'];
+t(Object.keys(seed).filter((k) => !special.includes(k)).every((k) => eq(seed[k], snap[k])), 'every other copied key equals the snapshot value');
+t(!/\/mnt\/|\.nvm\/|\bwsl\b|clodex-bridge|ttsfilter|chrome-devtools-mcp-fork/i.test(JSON.stringify(seed)), 'no /mnt, .nvm, wsl, clodex-bridge, ttsfilter or devtools-fork string survives');
+console.log(out.join('\n'));
+NODE
+y2bad=$(grep -c '^bad' "$T/y2.out"); y2ok=$(grep -c '^ok' "$T/y2.out")
+[[ $y2bad -eq 0 && $y2ok -eq 11 ]] && ok "[Y2] the seed carries deny, statusLine, load-assert and env; removes only the named entries; copies values unchanged (11 checks)" \
+  || bad "[Y2] seed content" "$(grep -v '^ok' "$T/y2.out" | head -c 600)"
+# [Y3] an unclassified snapshot entry, at each level the inventory covers, refuses (no silent copy).
+y3=0
+for plant in '.newKey = 1' '.env.NEW_VAR = "1"' '.extraKnownMarketplaces.newmkt = {"source":{"source":"github","repo":"a/b"}}' \
+             '.hooks.Stop += [{"hooks":[{"type":"command","command":"bash new-hook.sh"}]}]'; do
+  jq "$plant" "$SNAP" > "$T/y3.snap" && DHX_SEED_SNAPSHOT="$T/y3.snap" node "$SEED" --check >"$T/y3.out" 2>&1
+  [[ $? -eq 1 ]] && grep -q 'unclassified' "$T/y3.out" || { y3=$((y3 + 1)); echo "      [Y3] not refused: $plant"; }
+done
+ck 0 "$y3" "[Y3] an unclassified top-level key, env key, marketplace or hook command refuses"
+# [Y4] a machine-bound path the drop rules do not catch is refused by the leak scan (another user's home,
+# a /mnt drive, a pinned nvm node, a Windows path), before anything is written.
+y4=0
+for v in '/home/someoneelse/bin/x' '/mnt/d/tools' '/opt/x/.nvm/versions/node/v1/bin/node' 'C:\Tools\x'; do
+  jq --arg v "$v" '.env.DEBUG_SDK = $v' "$SNAP" > "$T/y4.snap" && y_home "$T/y4-home" '{}'
+  ( cd "$T" && env -u CLAUDE_CONFIG_DIR HOME="$T/y4-home" DHX_SEED_SNAPSHOT="$T/y4.snap" node "$SEED" ) >"$T/y4.out" 2>&1
+  [[ $? -eq 1 ]] && grep -q 'leak' "$T/y4.out" && [[ "$(cat "$T/y4-home/.ccs/shared/settings.json")" == '{}' ]] || { y4=$((y4 + 1)); echo "      [Y4] not refused: $v"; }
+done
+ck 0 "$y4" "[Y4] a planted foreign path (another home, /mnt, .nvm, a Windows drive) refuses and writes nothing"
+# [Y5]-[Y6] a fresh CCS file ({}): seeded, mode kept; a rerun changes nothing.
+y_home "$T/y5" '{}'
+YS "$T/y5" >"$T/y5.out" 2>&1; rc=$?
+[[ $rc -eq 0 && "$(jq -S -c . "$T/y5/.ccs/shared/settings.json")" == "$(jq -S -c . "$T/y.seed")" ]] \
+  && [[ "$(stat -c %a "$T/y5/.ccs/shared/settings.json")" == 600 && -L "$T/y5/.claude/settings.json" ]] \
+  && ok "[Y5] an empty CCS file is seeded to exactly the seed, mode 600 kept, the profile link intact" || bad "[Y5] seed {}" "rc=$rc $(head -c 300 "$T/y5.out")"
+y_before="$(stat -c '%i %Y' "$T/y5/.ccs/shared/settings.json") $(ysum "$T/y5")"
+YS "$T/y5" >"$T/y6.out" 2>&1; rc=$?
+[[ $rc -eq 0 && "$(stat -c '%i %Y' "$T/y5/.ccs/shared/settings.json") $(ysum "$T/y5")" == "$y_before" ]] && grep -q unchanged "$T/y6.out" \
+  && ok "[Y6] a rerun writes nothing (same inode, mtime, content)" || bad "[Y6] idempotent" "rc=$rc $(head -c 300 "$T/y6.out")"
+# [Y7] deny lists that differ as a set refuse and leave the file untouched; [Y8] a reordered equal one keeps its order.
+DENY=$(jq -c '.permissions.deny' "$T/y.seed")
+y7=0
+for d in "$(jq -c '.[1:]' <<<"$DENY")" "$(jq -c '. + ["Bash(extra *)"]' <<<"$DENY")" '[]'; do
+  y_home "$T/y7" "{\"permissions\":{\"deny\":$d}}"; b=$(ysum "$T/y7")
+  YS "$T/y7" >"$T/y7.out" 2>&1
+  [[ $? -eq 1 ]] && grep -q 'permissions.deny differs' "$T/y7.out" && [[ "$(ysum "$T/y7")" == "$b" ]] || { y7=$((y7 + 1)); echo "      [Y7] not refused: deny of $(jq length <<<"$d")"; }
+done
+ck 0 "$y7" "[Y7] a subset, a superset and an empty deny list each refuse, file untouched"
+REV=$(jq -c 'reverse' <<<"$DENY"); y_home "$T/y8" "{\"permissions\":{\"deny\":$REV}}"
+YS "$T/y8" >"$T/y8.out" 2>&1; rc=$?
+[[ $rc -eq 0 && "$(jq -c '.permissions.deny' "$T/y8/.ccs/shared/settings.json")" == "$REV" ]] \
+  && ok "[Y8] a reordered equal deny list passes and keeps its own order" || bad "[Y8] reordered deny" "rc=$rc $(head -c 300 "$T/y8.out")"
+# [Y9] a conflicting required value (statusLine, an env value) refuses, file untouched.
+y9=0
+for init in '{"statusLine":{"type":"command","command":"other"}}' '{"env":{"DISABLE_AUTOUPDATER":"0"}}'; do
+  y_home "$T/y9" "$init"; b=$(ysum "$T/y9")
+  YS "$T/y9" >"$T/y9.out" 2>&1
+  [[ $? -eq 1 ]] && grep -q REFUSED "$T/y9.out" && [[ "$(ysum "$T/y9")" == "$b" ]] || { y9=$((y9 + 1)); echo "      [Y9] not refused: $init"; }
+done
+ck 0 "$y9" "[Y9] a conflicting statusLine or env value refuses, file untouched"
+# [Y10] unrelated target keys, a differing non-required value, other env vars and existing hooks stay; the
+# load-assert entry is not duplicated where it already runs.
+LA='{"type":"command","command":"bash \"$HOME/.claude/hooks/dhx-guard-load-assert.sh\""}'
+y_home "$T/y10" "{\"theme\":\"light\",\"ccsOwn\":{\"a\":1},\"env\":{\"MINE\":\"x\"},\"hooks\":{\"UserPromptSubmit\":[{\"matcher\":\"*\",\"hooks\":[$LA]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"gsd-x\"}]}]}}"
+YS "$T/y10" >"$T/y10.out" 2>&1; rc=$?
+Y10F="$T/y10/.ccs/shared/settings.json"
+[[ $rc -eq 0 && "$(jq -r .theme "$Y10F")" == light && "$(jq -c .ccsOwn "$Y10F")" == '{"a":1}' && "$(jq -r .env.MINE "$Y10F")" == x \
+   && "$(jq '.hooks.UserPromptSubmit|length' "$Y10F")" == 1 && "$(jq -r '.hooks.Stop[0].hooks[0].command' "$Y10F")" == gsd-x \
+   && "$(jq '.hooks.SessionStart|length' "$Y10F")" == 1 ]] && grep -q "kept the target's value for 1: theme" "$T/y10.out" \
+  && ok "[Y10] target keys and hooks are kept (theme reported), load-assert added once per event" || bad "[Y10] merge keeps" "rc=$rc $(head -c 400 "$T/y10.out")"
+# [Y11] the active profile's settings must resolve to the shared file; [Y12] a malformed target refuses.
+y_home "$T/y11" '{}'; rm "$T/y11/.claude/settings.json"; echo '{}' > "$T/y11/.claude/settings.json"
+YS "$T/y11" >"$T/y11.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'resolve to' "$T/y11.out" && [[ "$(cat "$T/y11/.ccs/shared/settings.json")" == '{}' ]] \
+  && ok "[Y11] a profile whose settings are not the shared file refuses" || bad "[Y11] profile link" "rc=$rc $(head -c 300 "$T/y11.out")"
+y12=0
+for init in '[]' '{"permissions":[]}' '{"permissions":{"deny":"x"}}' '{"hooks":{"Stop":{}}}' 'not json'; do
+  y_home "$T/y12" "$init"; b=$(ysum "$T/y12")
+  YS "$T/y12" >"$T/y12.out" 2>&1
+  [[ $? -eq 1 ]] && grep -q REFUSED "$T/y12.out" && [[ "$(ysum "$T/y12")" == "$b" ]] || { y12=$((y12 + 1)); echo "      [Y12] not refused: $init"; }
+done
+ck 0 "$y12" "[Y12] a target that is not a JSON object of the expected shape refuses, file untouched"
+# [Y13] no shared file yet (CCS not run): refuses, creates nothing.
+rm -rf "$T/y13"; mkdir -p "$T/y13/.claude"
+YS "$T/y13" >"$T/y13.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'ccs auth add' "$T/y13.out" && [[ ! -e "$T/y13/.ccs/shared/settings.json" ]] \
+  && ok "[Y13] no shared settings file: refuses, naming ccs auth add, creates nothing" || bad "[Y13] no shared file" "rc=$rc $(head -c 300 "$T/y13.out")"
 
 finish
