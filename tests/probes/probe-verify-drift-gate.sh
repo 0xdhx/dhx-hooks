@@ -30,7 +30,8 @@
 # GIT_CEILING_DIRECTORIES entry, as git's own discovery does; [20o] a dangling
 # .git symlink still counts as an entry; [20p]/[20q] the physical cwd and a
 # symlinked ceiling entry, as git resolves both; [20r] an ancestor .git file
-# to a missing dir; [20s] a ceiling spelled link/.., resolved physically.
+# to a missing dir; [20s] a ceiling spelled link/.., resolved physically;
+# [20t] the skip line is written verbatim (printf), whatever echo options.
 #
 # Backs:
 #   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
@@ -969,6 +970,23 @@ else
   check_run "[20r] ancestor .git file to a missing dir, no ceiling → fail open, stderr names it" empty "git found no repository but $W5/outer/.git exists"
   run_hook_in "$W6/outer/sub/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W6/link/.."
   check_run "[20s] ceiling link/.. resolves physically to outer, .git in outer → block" block empty
+fi
+# [20t] the skip line is written verbatim: the PHYSICAL ancestor is named with a
+#       backslash escape ("out\cut"), the cwd is entered through an alias with
+#       none (a backslash in the payload's own cwd is a different input), and
+#       xpg_echo is inherited through BASHOPTS, no ceiling → fail open, stderr
+#       names the whole path (close-review round 4, 2026-12-11).
+W7="$LANES/w-escape"
+D7="$W7/out\\cut"
+mkdir -p "$D7"
+make_phase_tree "$D7/inner" 12
+mkdir "$D7/.git"
+ln -s "$D7/inner" "$W7/alias"
+if [[ ! -d "$D7/.git" || "$D7" != *'\cut' || ! -L "$W7/alias" ]]; then
+  fixture_fail "[20t]" "no backslash-named ancestor at $D7"
+else
+  RUN_NO_CEILING=1 run_hook_in "$W7/alias" "/dhx:test 12" BASHOPTS=xpg_echo
+  check_run "[20t] backslash in an ancestor name, xpg_echo inherited → stderr names the whole path" empty "git found no repository but $D7/.git exists; gate skipped"
 fi
 
 echo

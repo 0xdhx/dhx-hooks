@@ -159,7 +159,9 @@ if [[ -r "$VERIFICATION" ]]; then exit 0; fi   # gate passes — silent allow
 # while Step 5 globs the unpadded `{N}-*` (separate brief, 2026-12-06).
 # Ruling: docs/decisions.md 2026-12-06 row; probe scenarios [20]-[20k].
 _lane_skip() {
-  echo "dhx-verify-drift-gate: $1; gate skipped" >&2
+  # printf, not echo: the message carries paths, and an inherited xpg_echo
+  # would read a backslash in one as an escape (close-review round 4, [20t]).
+  printf '%s\n' "dhx-verify-drift-gate: $1; gate skipped" >&2
   exit 0
 }
 _lane_git() {
