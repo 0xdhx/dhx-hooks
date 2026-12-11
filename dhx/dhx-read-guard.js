@@ -162,8 +162,9 @@ process.stdin.on('end', () => {
     // accepted, not an oversight: reviving the strong advisory was considered and
     // declined (.planning/backlog/2026-08-29-read-before-edit-advisory-revival-declined.md,
     // which names its revisit triggers). Watchers:
-    // tests/probes/probe-read-guard-model-set-pin.sh (reds when the model set moves)
-    // and tests/probes/probe-read-guard-native-enforcement-tripwire.sh.
+    // tests/probes/probe-read-guard-model-set-pin.sh (reds when the model set moves on a
+    // JavaScript build; SKIPs on a compiled one, 2.1.341 onward) and
+    // tests/probes/probe-read-guard-native-enforcement-tripwire.sh (run by /ccup per release).
     if (!hasPartialRead) process.exit(0);
 
     // DEDUP: once-per-(session_id, ticks) — Q4 keep-as-is. null ticks (non-Linux /

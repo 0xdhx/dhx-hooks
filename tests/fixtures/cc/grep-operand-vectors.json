@@ -1,0 +1,11 @@
+[
+  ["rg pipeline filter, no operand", "rg", ["-v", "zzz"], ["."]],
+  ["rg + ARM 2 marker after the pattern", "rg", ["-v", "zzz", "--", "-"], ["--", "-", "."]],
+  ["grep NON-recursive, no operand", "grep", ["-n", "zzz"], []],
+  ["grep NON-recursive + ARM 2 marker", "grep", ["-n", "zzz", "--", "-"], ["--", "-"]],
+  ["grep -rn bundle, no operand", "grep", ["-rn", "zzz"], ["."]],
+  ["grep post-pattern -A12 read as a path", "grep", ["pat", "-A12", "file"], ["-A12", "file"]],
+  ["grep post-pattern --include= as a path", "grep", ["-rn", "pat", "--include=*.sh", "dir"], ["--include=*.sh", "dir"]],
+  ["rg marker BEFORE the pattern", "rg", ["-v", "--", "zzz", "-"], ["-"]],
+  ["rg with a real file operand", "rg", ["-n", "pat", "src/a.py"], ["src/a.py"]]
+]

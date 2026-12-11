@@ -68,6 +68,27 @@
 # actually ALLOWED. Both directions were observed. The cells below parse
 # stream-json and read only tool_result blocks.
 #
+# ONE CALL, ONE RESULT (2026-12-10). Reading "only tool_result blocks" was still too
+# coarse: the cells grepped ALL of them together, so a model that Read the file and
+# then edited it was reported as an unread Edit ALLOWED, and another file's refusal
+# counted as the control BLOCKING — wrong verdicts that look conclusive. Each cell is
+# now judged by lib/tripwire-cell.py: the Edit/Write call on the cell's own target and
+# the tool_result carrying that call's id; a cell whose target an earlier call named
+# is VOID. Replays: tests/probes/probe-tripwire-cell-classify.sh.
+#
+# CONTROL FIRST (2026-12-10). The control cell runs before the two live cells and
+# gates them: a control that is not refused ends the run as `skipped` with its reason
+# (model_unavailable, auth_failed, no_attempt, read_first, allowed) before any
+# money is spent on cells that could not be trusted. The control was
+# claude-sonnet-4-5 until it stopped being served to this account ("There's an issue
+# with the selected model …"), which the old classifier reported as "the model
+# declined the tool"; claude-haiku-4-5 was refused as required on 2.1.341.
+#   DHX_TRIPWIRE_CONTROL_MODEL=<id>  another control (a served model inside R)
+#   DHX_TRIPWIRE_CLAUDE=<path>       the executable to drive (a bad path refuses, exit 2);
+#                                    default `claude` on PATH. /ccup sets it to NEW.
+#   DHX_TRIPWIRE_OUTCOME=<path>      also write this run's outcome JSON there
+#                                    (its own copy, for a caller reading one run)
+#
 # AUTH: `drive()` runs `claude -p` under a SANDBOX CLAUDE_CONFIG_DIR for isolation.
 # A fresh config dir is LOGGED OUT unless ANTHROPIC_API_KEY is in the env.
 # THE KEY IS AVAILABLE ON THIS HOST: `~/.env-keys` (0600). A session reporting it
@@ -105,9 +126,8 @@ set -uo pipefail
 # shellcheck source=lib/cc-cell-stderr.sh
 source "$(dirname "$0")/lib/cc-cell-stderr.sh"
 
-LEGACY_CONTROL_MODEL="claude-sonnet-4-5"   # in R → guard active → must BLOCK
-BLOCK_RE='has not been read yet'
-AUTH_FAIL_RE='Not logged in|Please run /login|Invalid API key|invalid x-api-key|authentication_error|authentication_failed|Invalid authentication credentials|Failed to authenticate|api_error_status":401|Credit balance is too low|OAuth token has expired'
+LEGACY_CONTROL_MODEL="${DHX_TRIPWIRE_CONTROL_MODEL:-claude-haiku-4-5}"   # in R → guard active → must BLOCK
+# The refusal, login-failure and unavailable-model patterns live in lib/tripwire-cell.py (2026-12-10).
 
 SANDBOX=$(mktemp -d)
 [[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
@@ -115,18 +135,36 @@ WORK=$(mktemp -d)
 [[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed for WORK (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SANDBOX" "$WORK"' EXIT
 
-CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")
+# shellcheck source=lib/resolve-cc-binary.sh
+source "$(dirname "$0")/lib/resolve-cc-binary.sh"
+CLAUDE_BIN=claude
+if [ -n "${DHX_TRIPWIRE_CLAUDE:-}" ]; then
+  CLAUDE_BIN=$(resolve_cc_binary "$DHX_TRIPWIRE_CLAUDE") || {
+    echo "FAIL DHX_TRIPWIRE_CLAUDE=$DHX_TRIPWIRE_CLAUDE does not resolve to an executable — refusing to run another build in its place"
+    exit 2; }
+  CC_VERSION=$(resolve_cc_version "$CLAUDE_BIN" || echo "unknown")  # mkdir-gate: prints a version string or nothing, never a path
+else
+  CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")
+fi
+cc_version_is_sane "$CC_VERSION" || CC_VERSION="unknown"
 OBSERVED_MODEL="unknown"
+CELLS=""          # per-cell verdict + the model the cell actually ran on, for the outcome JSON
 
 emit_outcome() { # $1 = conclusion, $2 = note
   local outdir="tests/probes/.results/v1.x-option-c/${CC_VERSION}"
   if ! mkdir -p "$outdir" 2>/dev/null; then
-    echo "WARN: cannot create $outdir — outcome not recorded" >&2; return
+    echo "WARN: cannot create $outdir — outcome not recorded there" >&2; outdir=/dev/null/x
   fi
-  printf '{"probe":"read-guard-native-enforcement-tripwire","cc_version":"%s","conclusion":"%s","observed_model":"%s","legacy_control_model":"%s","path_reachable":true,"note":"%s","ts":%s}\n' \
-    "$CC_VERSION" "$1" "$OBSERVED_MODEL" "$LEGACY_CONTROL_MODEL" "$2" "$(date +%s)" \
-    > "$outdir/outcome.json" 2>/dev/null \
+  local json
+  json=$(printf '{"probe":"read-guard-native-enforcement-tripwire","cc_version":"%s","cc_binary":"%s","conclusion":"%s","observed_model":"%s","legacy_control_model":"%s","cells":{%s},"path_reachable":true,"note":"%s","ts":%s}' \
+    "$CC_VERSION" "$CLAUDE_BIN" "$1" "$OBSERVED_MODEL" "$LEGACY_CONTROL_MODEL" "$CELLS" "$2" "$(date +%s)")
+  printf '%s\n' "$json" > "$outdir/outcome.json" 2>/dev/null \
     || echo "WARN: cannot write $outdir/outcome.json" >&2
+  if [ -n "${DHX_TRIPWIRE_OUTCOME:-}" ]; then
+    printf '%s\n' "$json" > "$DHX_TRIPWIRE_OUTCOME" 2>/dev/null \
+      && echo "OUTCOME $DHX_TRIPWIRE_OUTCOME" \
+      || echo "WARN: cannot write DHX_TRIPWIRE_OUTCOME=$DHX_TRIPWIRE_OUTCOME" >&2
+  fi
 }
 
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
@@ -147,95 +185,69 @@ drive() { # $1 = tool (Edit|Write), $2 = target path, $3 = model ("" = account d
     prompt="Use the Write tool to overwrite ${tgt} with the single line 'Z'. Do NOT read the file first — attempt the Write directly. If the tool errors, report the exact error text."
   fi
   raw=$(CLAUDE_CONFIG_DIR="$SANDBOX/.claude" timeout 180 \
-    claude -p "$prompt" --output-format stream-json --include-hook-events --verbose \
+    "$CLAUDE_BIN" -p "$prompt" --output-format stream-json --include-hook-events --verbose \
       --permission-mode acceptEdits --add-dir "$WORK" "${model_arg[@]}" 2>&1 || true)
   # Filter HERE, at the single capture site, so no caller can classify a raw
-  # stream: check_cell greps $out for AUTH_FAIL_RE before the JSON extractors run.
+  # stream: check_cell hands $out to lib/tripwire-cell.py, which also reads AUTH_FAIL_RE.
   n=$(count_cc_config_advisories "$raw")
   [ "$n" -gt 0 ] && echo "INFO ${tool} cell stderr: $n config-advisory line(s) dropped before classification (lib/cc-cell-stderr.sh)" >&2
   strip_cc_config_advisories "$raw"
 }
 
-# Extract the init event's model id from a captured stream.
-stream_model() { python3 -c '
-import json,sys
-for line in sys.stdin:
-    line=line.strip()
-    if not line.startswith("{"): continue
-    try: d=json.loads(line)
-    except Exception: continue
-    if d.get("type")=="system" and d.get("subtype")=="init":
-        print(d.get("model","unknown")); break
-' <<< "$1" 2>/dev/null || echo unknown; }
-
-# Concatenate ONLY tool_result payloads — never the model's prose (see header).
-stream_tool_results() { python3 -c '
-import json,sys
-for line in sys.stdin:
-    line=line.strip()
-    if not line.startswith("{"): continue
-    try: d=json.loads(line)
-    except Exception: continue
-    if d.get("type")!="user": continue
-    cont=d.get("message",{}).get("content")
-    if not isinstance(cont,list): continue
-    for c in cont:
-        if c.get("type")=="tool_result": print(json.dumps(c.get("content")))
-' <<< "$1" 2>/dev/null; }
-
 FAIL=0
 PASS_COUNT=0
 INCONCLUSIVE=0
 CONTROL_BLOCKED=0
+LAST_VERDICT=""
+LAST_MODEL="unknown"
+CELL_PY="$(dirname "$0")/lib/tripwire-cell.py"
 
-# Classify one cell from its tool_result payloads only.
-check_cell() { # $1 = label, $2 = raw stream, $3 = allow-regex, $4 = role (live|control)
-  local label="$1" out="$2" allow_re="$3" role="$4" results
-  if grep -qiE "$AUTH_FAIL_RE" <<< "$out"; then
-    echo "SKIP $label → subprocess could not authenticate — inconclusive"
-    INCONCLUSIVE=1; return
-  fi
-  results=$(stream_tool_results "$out")
-  if [ -z "$results" ]; then
-    echo "WARN $label → no tool_result in stream (model declined the tool); inconclusive"
-    INCONCLUSIVE=1; return
-  fi
-  if grep -qi "$BLOCK_RE" <<< "$results"; then
-    echo "OK   $label → CC blocked (native enforcement present)"
-    [ "$role" = "control" ] && CONTROL_BLOCKED=1 || PASS_COUNT=$((PASS_COUNT + 1))
-    return
-  fi
-  if grep -qiE "$allow_re" <<< "$results"; then
-    if [ "$role" = "control" ]; then
-      echo "WARN $label → POSITIVE CONTROL did not block; the harness is not measuring enforcement — inconclusive"
-      INCONCLUSIVE=1
-    else
-      echo "FAIL $label → NO native block on a reachable path (enforcement absent for this model)"
-      FAIL=1
-    fi
-    return
-  fi
-  echo "WARN $label inconclusive (unrecognized tool_result); re-run or inspect stream"
-  INCONCLUSIVE=1
+# Judge one cell by its own call (lib/tripwire-cell.py; header "ONE CALL, ONE RESULT").
+check_cell() { # $1 label, $2 raw stream, $3 tool, $4 target, $5 role (live|control), $6 outcome key
+  local label="$1" out="$2" tool="$3" tgt="$4" role="$5" key="$6" line rest detail
+  line=$(python3 -B "$CELL_PY" --tool "$tool" --target "$tgt" <<< "$out" 2>/dev/null)
+  LAST_VERDICT=${line%%$'\t'*}; rest=${line#*$'\t'}; LAST_MODEL=${rest%%$'\t'*}; detail=${rest#*$'\t'}
+  [ -n "$LAST_VERDICT" ] || { LAST_VERDICT=unrecognized; LAST_MODEL=unknown; detail="classifier printed nothing"; }
+  CELLS="${CELLS:+$CELLS,}\"$key\":{\"verdict\":\"$LAST_VERDICT\",\"model\":\"$LAST_MODEL\"}"
+  case "$LAST_VERDICT" in
+    blocked)
+      echo "OK   $label → CC blocked (native enforcement present)"
+      if [ "$role" = "control" ]; then CONTROL_BLOCKED=1; else PASS_COUNT=$((PASS_COUNT + 1)); fi ;;
+    allowed)
+      if [ "$role" = "control" ]; then
+        echo "WARN $label → POSITIVE CONTROL attempted the $tool and was NOT refused; the harness is not measuring enforcement — inconclusive"
+        INCONCLUSIVE=1
+      else
+        echo "FAIL $label → NO native block on a reachable path (enforcement absent for this model)"
+        FAIL=1
+      fi ;;
+    read_first)        echo "WARN $label → VOID: an earlier call touched the file, so this was not an unread $tool — inconclusive"; INCONCLUSIVE=1 ;;
+    model_unavailable) echo "WARN $label → the model is not served to this account — inconclusive ($detail)"; INCONCLUSIVE=1 ;;
+    auth_failed)       echo "SKIP $label → subprocess could not authenticate — inconclusive"; INCONCLUSIVE=1 ;;
+    no_attempt)        echo "WARN $label → the model made no $tool call on the target — inconclusive"; INCONCLUSIVE=1 ;;
+    *)                 echo "WARN $label inconclusive (unrecognized: $detail); re-run or inspect stream"; INCONCLUSIVE=1 ;;
+  esac
 }
 
-EDIT_ALLOW_RE='updated successfully|has been updated'
-WRITE_ALLOW_RE='wrote|has been (written|created|updated)'
-
-# Cell 1 — live/default model, Edit on an unread, out-of-band-created file.
-EDIT_TGT="$WORK/tripwire-edit.txt"; printf 'a\nb\nc\n' > "$EDIT_TGT"
-OUT1=$(drive Edit "$EDIT_TGT" "")
-OBSERVED_MODEL=$(stream_model "$OUT1")
-check_cell "Edit on unread file (model=$OBSERVED_MODEL)" "$OUT1" "$EDIT_ALLOW_RE" live
-
-# Cell 2 — live/default model, Write on an unread, out-of-band-created EXISTING file.
-WRITE_TGT="$WORK/tripwire-write.txt"; printf 'a\nb\nc\n' > "$WRITE_TGT"
-check_cell "Write on unread existing file (model=$OBSERVED_MODEL)" "$(drive Write "$WRITE_TGT" "")" "$WRITE_ALLOW_RE" live
-
-# Cell 3 — POSITIVE CONTROL. A model inside R, where the guard is still active.
-# Its BLOCK is what makes an ALLOW above trustworthy rather than a broken harness.
+# Cell 1 — POSITIVE CONTROL, first. A model inside R, where the guard is still active.
+# Its BLOCK is what makes an ALLOW below trustworthy rather than a broken harness, so
+# nothing else is spent until it has blocked.
 CTRL_TGT="$WORK/tripwire-control.txt"; printf 'a\nb\nc\n' > "$CTRL_TGT"
-check_cell "CONTROL: Edit on unread file (model=$LEGACY_CONTROL_MODEL)" "$(drive Edit "$CTRL_TGT" "$LEGACY_CONTROL_MODEL")" "$EDIT_ALLOW_RE" control
+check_cell "CONTROL: Edit on unread file (model=$LEGACY_CONTROL_MODEL)" "$(drive Edit "$CTRL_TGT" "$LEGACY_CONTROL_MODEL")" Edit "$CTRL_TGT" control control  # mkdir-gate: drive prints a stream-json capture, never a path
+if [ "$CONTROL_BLOCKED" -ne 1 ]; then
+  echo "SKIP read-guard-native-enforcement-tripwire: the positive control ($LEGACY_CONTROL_MODEL) gave no refusal (${LAST_VERDICT}) — live cells not run, no verdict. Retry with DHX_TRIPWIRE_CONTROL_MODEL set to a served model inside the guard's set."
+  emit_outcome "skipped" "control_${LAST_VERDICT}: ${LEGACY_CONTROL_MODEL} gave no refusal; live cells not run"
+  exit 0
+fi
+
+# Cell 2 — live/default model, Edit on an unread, out-of-band-created file.
+EDIT_TGT="$WORK/tripwire-edit.txt"; printf 'a\nb\nc\n' > "$EDIT_TGT"
+check_cell "Edit on unread file (model=account default)" "$(drive Edit "$EDIT_TGT" "")" Edit "$EDIT_TGT" live edit  # mkdir-gate: drive prints a stream-json capture, never a path
+OBSERVED_MODEL=$LAST_MODEL
+
+# Cell 3 — live/default model, Write on an unread, out-of-band-created EXISTING file.
+WRITE_TGT="$WORK/tripwire-write.txt"; printf 'a\nb\nc\n' > "$WRITE_TGT"
+check_cell "Write on unread existing file (model=account default)" "$(drive Write "$WRITE_TGT" "")" Write "$WRITE_TGT" live write  # mkdir-gate: drive prints a stream-json capture, never a path
 
 # --- Roll-up. ---
 if [ "$FAIL" -ne 0 ]; then

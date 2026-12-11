@@ -59,10 +59,31 @@
 # HP-058 + the memory `reference-cc-native-read-block-vs-dhx-advisory`, then
 # re-pin PINNED_SET below and stamp PINNED_AGAINST.
 #
+# COMPILED BUILDS (2026-12-10, CC 2.1.341 — the first build here compiled ahead of
+# time). Such a build embeds no JavaScript source: the ten ids above sit one by one
+# in a shared string pool and no byte run spells the set, so there is nothing for
+# [2] to find. scripts/lib/cc-build-kind.js reads Bun's module table; on a POSITIVE
+# `aot` verdict this probe prints a SKIP saying the pin is UNMEASURED (never
+# "unchanged") and names the tripwire as the replacement, which /ccup's per-bump
+# checks run whenever this probe does not pass with cells. `js-bundle` and `unknown`
+# run the cells below unchanged, so an unrecognised format still reds at [2].
+#
+# WHICH EXECUTABLE. CC_BINARY=<path> names it explicitly (a bad path FAILS, it never
+# falls back); otherwise $CLAUDE_CODE_EXECPATH, else versions/<`claude --version`>.
+# The version label is read from the executable actually scanned
+# (lib/resolve-cc-binary.sh), not from `claude` on PATH — before 2026-12-10 a scan of
+# 2.1.337 printed "running 2.1.341".
+#
 # Run: bash tests/probes/probe-read-guard-model-set-pin.sh
+#      CC_BINARY=~/.local/share/claude/versions/2.1.337 bash tests/probes/probe-read-guard-model-set-pin.sh
 #
 # SAFE_FOR_LIVE: yes   (read-only: greps the installed CC binary; touches no
-#                       live config, no repo state, spawns no subprocess)
+#                       live config, no repo state; spawns only `claude --version`
+#                       and the node build-kind reader)
+# LIVE_RUNTIME: yes    (a Claude Code install flips it with the repo unchanged —
+#                       measured 2026-12-10: 2.1.341 reds [2] at the same commit
+#                       that is 5/5 on 2.1.337; docs/decisions.md 2026-12-10 row)
+# LIVE_SUBJECT: scripts/lib/cc-build-kind.js
 # RUNTIME: ~4-8s    (one regex scan of the bundle — ~214MB through 2.1.269,
 #                    ~409MB from 2.1.270 with its doubled payload; a fixed-string
 #                    scan of the same file is ~0.1s, the -P run is the cost of
@@ -77,6 +98,10 @@
 #
 
 set -uo pipefail
+
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-10-presteer-aot-blind-probes-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 # Sorted, space-separated. Re-pin ONLY after re-measuring with the tripwire.
 PINNED_SET="claude-3-5-haiku claude-3-5-sonnet claude-3-7-sonnet claude-haiku-4-5 claude-opus-4-0 claude-opus-4-1 claude-opus-4-5 claude-opus-4-6 claude-sonnet-4-0 claude-sonnet-4-5"
@@ -100,14 +125,37 @@ _assert() { # $1 label, $2 expected, $3 actual
   fi
 }
 
-CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "")
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=lib/resolve-cc-binary.sh
+source "$REPO/tests/probes/lib/resolve-cc-binary.sh"
 
 # Locate the bundle. NOT via `command -v claude` — on this machine that resolves
 # to a cap wrapper shell script, not the binary carrying the literals.
 BIN=""
-for cand in "${CLAUDE_CODE_EXECPATH:-}" "$HOME/.local/share/claude/versions/$CC_VERSION"; do
-  [[ -n "$cand" && -f "$cand" && -r "$cand" ]] && { BIN="$cand"; break; }
-done
+if [[ -n "${CC_BINARY:-}" ]]; then
+  BIN=$(resolve_cc_binary "$CC_BINARY") || {
+    echo "FAIL CC_BINARY=$CC_BINARY does not resolve to an executable — refusing to scan another build in its place"
+    echo "---"; echo "0 passed, 1 failed"; exit 1; }
+else
+  PATH_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "")
+  for cand in "${CLAUDE_CODE_EXECPATH:-}" "$HOME/.local/share/claude/versions/$PATH_VERSION"; do
+    [[ -n "$cand" && -f "$cand" && -r "$cand" ]] && { BIN="$cand"; break; }
+  done
+fi
+CC_VERSION=""
+[[ -n "$BIN" ]] && CC_VERSION=$(resolve_cc_version "$BIN" || true)  # mkdir-gate: prints a version string or nothing, never a path
+
+# Compiled build → nothing to scan. Only a POSITIVE `aot` verdict skips; a missing
+# node or an `unknown` verdict falls through to the cells, which red on their own.
+if [[ -n "$BIN" ]]; then
+  KIND_LINE=$(node "$REPO/scripts/lib/cc-build-kind.js" "$BIN" 2>/dev/null || true)
+  if [[ "${KIND_LINE%%$'\t'*}" == "aot" ]]; then
+    echo "SKIP read-guard-model-set-pin: ${CC_VERSION:-?} ($BIN) is compiled ahead of time — the guard's model list is not stored as text, so the pin is UNMEASURED, not unchanged. Replacement: bash tests/probes/probe-read-guard-native-enforcement-tripwire.sh with DHX_TRIPWIRE_CLAUDE=$BIN (paid; /ccup runs it per update)"
+    echo "---"
+    echo "0 passed, 0 failed (skipped: compiled build)"
+    exit 0
+  fi
+fi
 
 if [[ -z "$BIN" ]]; then
   # A machine without this install layout must SKIP, not red — an unlocatable
