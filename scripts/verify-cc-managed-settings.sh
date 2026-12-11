@@ -44,6 +44,10 @@
 #   2  an extraction came back EMPTY on at least one build (an anchor stopped matching, or a
 #      name did not resolve to exactly one definition), or nothing was inspected
 #   3  usage / baseline missing
+#   4  every build that could be read matches, and at least one build is compiled ahead of time
+#      (scripts/lib/cc-build-kind.js says `aot`): its read order is NOT measured. Not a clean pass.
+#      2026-12-10, operator pick "Skip + brief snapshot": the replacement, a policy snapshot asked of
+#      Claude Code itself, is .planning/backlog/2026-12-10-managed-policy-snapshot-for-compiled-cc-builds.md.
 
 set -uo pipefail
 
@@ -69,17 +73,22 @@ done
 command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — nothing was inspected (not a pass)" >&2; exit 2; }
 
 snapshot() { node "$FP" "$1"; }
+# build_kind <exe> — aot | js-bundle | unknown; any failure answers unknown, which extracts as before.
+build_kind() { local k; k=$(node "$REPO/scripts/lib/cc-build-kind.js" "$1" 2>/dev/null) || { echo unknown; return 0; }; printf '%s\n' "${k%%$'\t'*}"; }
 
 # The extractor revision for the cache key. An unlistable dependency set disables the cache
 # rather than reusing a verdict an unknown extractor gave.
 EXTRACTOR_REV=""
 if deps=$(node "$FP" --deps 2>/dev/null) && [ -n "$deps" ]; then
-  EXTRACTOR_REV=$( { cat "${BASH_SOURCE[0]}" "$BASELINE"; while IFS= read -r f; do cat "$f"; done <<<"$deps"; } 2>/dev/null | sha256sum | cut -c1-12)
+  EXTRACTOR_REV=$( { cat "${BASH_SOURCE[0]}" "$BASELINE" "$REPO/scripts/lib/cc-build-kind.js"; while IFS= read -r f; do cat "$f"; done <<<"$deps"; } 2>/dev/null | sha256sum | cut -c1-12)
 fi
 CACHE_USABLE=1; [ -n "$EXTRACTOR_REV" ] || CACHE_USABLE=0
 
 if [ "$MODE" = print ]; then
   [ -f "$PRINT_TARGET" ] || { echo "$TAG --print needs an executable path" >&2; exit 3; }
+  if [ "$(build_kind "$PRINT_TARGET")" = aot ]; then
+    echo "$TAG --print refused: $(basename "$PRINT_TARGET") is compiled ahead of time; there is no read order to snapshot" >&2; exit 4
+  fi
   out=$(snapshot "$PRINT_TARGET"); rc=$?
   if [ $rc -ne 0 ] || [ -z "$out" ]; then
     echo "$TAG EMPTY EXTRACTION from $PRINT_TARGET — anchors need re-deriving" >&2; exit 2
@@ -95,7 +104,7 @@ baseline_core=$(command grep -v '^#' "$BASELINE")
 baseline_build=$(sed -n 's/^# baseline-build: *//p' "$BASELINE" | head -1)
 [ -n "$baseline_core" ] || { echo "$TAG baseline has no fingerprint lines: $BASELINE" >&2; exit 3; }
 
-DRIFT=0; EMPTY=0; SEEN=0
+DRIFT=0; EMPTY=0; SEEN=0; COMPILED=0
 shopt -s nullglob
 for exe in "$VERSIONS_DIR"/*; do
   [ -f "$exe" ] || continue
@@ -110,6 +119,15 @@ for exe in "$VERSIONS_DIR"/*; do
   ident="$ver.$(stat -c '%s.%Y' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
   cache="$CACHE_DIR/$ident.ok"
   if [ "$NO_CACHE" -eq 0 ] && [ "$CACHE_USABLE" -eq 1 ] && [ -f "$cache" ] && [ "$cache" -nt "$BASELINE" ]; then continue; fi
+  # Compiled ahead of time (docs/decisions.md 2026-12-10): no JavaScript to read, so a named
+  # UNMEASURED and no extraction; the answer is memoised under the same identity as a clean verdict.
+  aotm="$CACHE_DIR/$ident.aot"
+  if { [ "$NO_CACHE" -eq 0 ] && [ "$CACHE_USABLE" -eq 1 ] && [ -f "$aotm" ]; } || [ "$(build_kind "$exe")" = aot ]; then
+    [ "$NO_CACHE" -eq 1 ] || [ "$CACHE_USABLE" -eq 0 ] || { mkdir -p "$CACHE_DIR" && : > "$aotm"; } 2>/dev/null
+    COMPILED=$((COMPILED + 1))
+    echo "$TAG UNMEASURED on $ver — compiled ahead of time: the managed-settings read order is not readable from it, so scripts/lib/mod-policy.js is unverified on this build (docs/decisions.md 2026-12-10); replacement filed: .planning/backlog/2026-12-10-managed-policy-snapshot-for-compiled-cc-builds.md" >&2
+    continue
+  fi
 
   snap=$(snapshot "$exe" 2>/dev/null); rc=$?
   if [ $rc -ne 0 ] || [ -z "$snap" ]; then
@@ -134,4 +152,5 @@ if [ "$SEEN" -eq 0 ]; then
 fi
 [ "$EMPTY" -eq 1 ] && exit 2
 [ "$DRIFT" -eq 1 ] && exit 1
+[ "$COMPILED" -gt 0 ] && exit 4
 exit 0

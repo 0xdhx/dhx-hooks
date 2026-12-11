@@ -166,6 +166,19 @@ ck $? "[13b] the banner hook turns a drift into a systemMessage naming the regio
 out=$(echo '{}' | CC_LCW_BASELINE="$TMP/base.txt" CC_LCW_CACHE_DIR="$TMP/cache" CLAUDE_CODE_EXECPATH="$TMP/good" bash "$REPO/dhx/dhx-cc-wording-banner.sh" 2>/dev/null); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ]; ck $? "[13c] ...and stays silent on a matching build (rc=$rc)"
 
+# A build compiled ahead of time (docs/decisions.md 2026-12-10): $TMP/aot wraps the good fixture in a
+# module table whose one JavaScript module is empty, so every anchor is in the file and only the build
+# kind stops the read. Every fixture above has no table (kind `unknown`) and still extracts.
+node "$REPO/tests/probes/lib/synth-cc-exe.js" "$TMP/aot" aot --prefix "$TMP/good" 2>/dev/null
+run "$TMP/aot"
+[ "$RC" -eq 4 ] && grep -q 'UNMEASURED on aot — compiled ahead of time' <<<"$ERR" && ! grep -qE 'DRIFT|EMPTY' <<<"$ERR"
+ck $? "[14] a compiled build: exit 4, one named UNMEASURED, no region read (rc=$RC)"
+out=$(CC_LCW_CACHE_DIR="$TMP/cache" bash "$PIN" --print --binary "$TMP/aot" 2>"$TMP/print.err"); rc=$?
+[ "$rc" -eq 4 ] && [ -z "$out" ] && grep -q 'compiled ahead of time' "$TMP/print.err"
+ck $? "[14b] --print on a compiled build refuses with exit 4 and prints nothing (rc=$rc)"
+out=$(echo '{}' | CC_LCW_BASELINE="$TMP/base.txt" CC_LCW_CACHE_DIR="$TMP/cache" CLAUDE_CODE_EXECPATH="$TMP/aot" bash "$REPO/dhx/dhx-cc-wording-banner.sh" 2>/dev/null); rc=$?
+[ "$rc" -eq 0 ] && [ -z "$out" ]; ck $? "[14c] the banner hook stays silent on a compiled build: no systemMessage every session start (rc=$rc)"
+
 echo "---"
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

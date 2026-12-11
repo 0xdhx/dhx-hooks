@@ -47,7 +47,10 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 echo "--- the LIVE baseline still matches the installed builds (informational if none) ---"
 if ls "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"/* >/dev/null 2>&1; then
   out=$(CC_CB_CACHE_DIR="$TMP/livecache" bash "$MON" --no-cache 2>&1); rc=$?
-  [ $rc -eq 0 ]; ck $? "live monitor against the committed baseline: exit $rc${out:+ — $out}"
+  # Exit 4: every readable build matches and only builds compiled ahead of time went unread
+  # (docs/decisions.md 2026-12-10). The readable builds pass; each compiled one is a named SKIP.
+  [ $rc -eq 0 ] || [ $rc -eq 4 ]; ck $? "live monitor against the committed baseline: exit $rc${out:+ — $out}"
+  [ $rc -ne 4 ] || printf '%s\n' "$out" | sed -n 's/^\[cc-circuit-breakers\] UNMEASURED on \([^ ]*\) .*/SKIP \1: compiled ahead of time, registry not measured/p'
 else
   echo "NOTE no installed CC builds — live cell skipped"
 fi

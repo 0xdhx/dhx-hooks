@@ -197,7 +197,9 @@ source_of() {
 # exit 0 on a match, writes its diff to stderr with exit 1 (DRIFT) or 2 (EMPTY), and exits 3 on usage or a
 # missing baseline. It ALSO exits 2 when there is no versions dir or no executable in it ("nothing was
 # inspected"), which is no verdict at all, so that case is tested here first, the way
-# tests/probes/probe-cc-circuit-breakers-live.sh tests it, and answered undecided (exit 3).
+# tests/probes/probe-cc-circuit-breakers-live.sh tests it, and answered undecided (exit 3). Exit 4 (2026-12-10)
+# means only builds compiled ahead of time went unread and every readable build matches: also undecided,
+# never ok, because an ok closes this check's open alert while the newest build was never measured.
 cmd_cb_verdict() {
   local vd=${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions} err rc
   ls "$vd"/* >/dev/null 2>&1 || { say "cc-circuit-breakers: no installed build under $vd"; return 3; }
@@ -208,6 +210,7 @@ cmd_cb_verdict() {
       printf '%s\n' "$err"
       printf '%s\n' "Review: bash ~/repos/hooks/scripts/verify-cc-circuit-breakers.sh --no-cache. Accept only in a commit whose docs/decisions.md row records the operator's acceptance, re-cutting config/cc-circuit-breakers.txt with --print."
       return 0 ;;
+    4) say "cc-circuit-breakers: compiled build(s) not measured, every readable build matches: ${err%%$'\n'*}"; return 3 ;;
     *) say "cc-circuit-breakers: monitor exit $rc: ${err%%$'\n'*}"; return "$rc" ;;
   esac
 }

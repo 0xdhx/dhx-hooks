@@ -34,7 +34,10 @@ PIN="$ROOT/scripts/verify-cc-leak-check-wording.sh"
 [ -f "$PIN" ] && command -v jq >/dev/null 2>&1 || exit 0
 
 msg=$(timeout 60 bash "$PIN" --banner 2>/dev/null); rc=$?
-[ "$rc" -eq 0 ] && exit 0
+# 4: the build is compiled ahead of time, so the pin measured nothing (docs/decisions.md 2026-12-10).
+# Not a drift and not a failure to run: the update run reports it, and every session start would
+# otherwise repeat a banner nobody can act on.
+[ "$rc" -eq 0 ] || [ "$rc" -eq 4 ] && exit 0
 if [ -z "$msg" ]; then   # usage, baseline or node missing, a timeout: the pin did not run
   msg=$(printf '⚠ leak-check wording pin could not run (exit %s).\nCheck: bash ~/repos/hooks/scripts/verify-cc-leak-check-wording.sh' "$rc")
 fi

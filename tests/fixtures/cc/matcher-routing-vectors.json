@@ -1,0 +1,25 @@
+{
+  "about": "Hook `matcher` forms served one Bash tool call by tests/probes/probe-cc-matcher-routing-live.sh. `fires` is whether the matcher routes a Bash call under the production selector routes_bash / BASH_MATCHER_FILTER (tests/probes/probe-updatedinput-producer-disjointness.sh); tests/probes/probe-cc-matcher-routing-fingerprint.sh section V checks every expectation against that selector with jq, no Claude Code run. A vector without a `matcher` key is the omitted form. Labels are unique, [a-z0-9-]+.",
+  "tool": "Bash",
+  "required_forms": ["exact", "pipe", "comma", "spaced-pipe", "star", "regex-anchored", "regex-partial", "empty", "omitted", "negative-other-tool", "negative-case", "negative-mcp"],
+  "vectors": [
+    {"label": "exact",              "matcher": "Bash",             "fires": true,  "form": "exact"},
+    {"label": "pipe",               "matcher": "Edit|Bash",        "fires": true,  "form": "pipe"},
+    {"label": "comma",              "matcher": "Edit, Bash",       "fires": true,  "form": "comma"},
+    {"label": "spaced-pipe",        "matcher": "Bash | Edit",      "fires": true,  "form": "spaced-pipe"},
+    {"label": "padded",             "matcher": "  Bash  ",         "fires": true,  "form": "padded"},
+    {"label": "star",               "matcher": "*",                "fires": true,  "form": "star"},
+    {"label": "empty",              "matcher": "",                 "fires": true,  "form": "empty"},
+    {"label": "omitted",                                           "fires": true,  "form": "omitted"},
+    {"label": "regex-anchored",     "matcher": "^Ba.h$",           "fires": true,  "form": "regex-anchored"},
+    {"label": "regex-partial",      "matcher": "as.",              "fires": true,  "form": "regex-partial"},
+    {"label": "regex-dotstar",      "matcher": ".*",               "fires": true,  "form": "regex-dotstar"},
+    {"label": "regex-alt",          "matcher": "^(Bash|Write)$",   "fires": true,  "form": "regex-alternation"},
+    {"label": "neg-other",          "matcher": "Write",            "fires": false, "form": "negative-other-tool"},
+    {"label": "neg-pipe-other",     "matcher": "Edit|Write",       "fires": false, "form": "negative-pipe"},
+    {"label": "neg-case",           "matcher": "bash",             "fires": false, "form": "negative-case"},
+    {"label": "neg-prefix",         "matcher": "Bas",              "fires": false, "form": "negative-simple-prefix"},
+    {"label": "neg-mcp",            "matcher": "mcp__fixture__.*", "fires": false, "form": "negative-mcp"},
+    {"label": "neg-regex-anchored", "matcher": "^Bas$",            "fires": false, "form": "negative-regex-anchored"}
+  ]
+}

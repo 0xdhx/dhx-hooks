@@ -51,7 +51,11 @@ for cand in "${CLAUDE_CODE_EXECPATH:-}" "$(readlink -f "$HOME/.local/bin/claude"
 done
 if [ -n "$BIN" ]; then
   out=$(CC_LCW_CACHE_DIR="$TMP/livecache" bash "$PIN" --binary "$BIN" 2>&1); rc=$?
-  [ "$rc" -eq 0 ]; ck $? "[L1] the committed baseline matches the installed build $(basename "$BIN") (rc=$rc)${out:+ — $(head -1 <<<"$out")}"
+  if [ "$rc" -eq 4 ]; then   # compiled ahead of time: nothing to compare (docs/decisions.md 2026-12-10)
+    echo "SKIP [L1] $(basename "$BIN") is compiled ahead of time — the pin is not measured on it (not a pass)"
+  else
+    [ "$rc" -eq 0 ]; ck $? "[L1] the committed baseline matches the installed build $(basename "$BIN") (rc=$rc)${out:+ — $(head -1 <<<"$out")}"
+  fi
 else
   echo "NOTE no installed CC binary — live cell [L1] skipped (not measured, not a pass)"
 fi

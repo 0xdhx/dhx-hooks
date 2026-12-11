@@ -522,5 +522,30 @@ console.log('H. cache key');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
+console.log('L. a build compiled ahead of time (docs/decisions.md 2026-12-10)');
+{
+  // The clean bundle wrapped in a module table whose one JavaScript module is empty: every anchor
+  // is in the file and only the build-kind verdict stops the extraction. L5 is the control.
+  const { synth } = require(path.join(__dirname, 'lib', 'synth-cc-exe.js'));
+  const t = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-ccms-aot-'));
+  try {
+    const f = path.join(t, '2.1.341');
+    synth(f, 'aot', { prefix: Buffer.from(bundle()) });
+    const aot = fs.readFileSync(f);
+    const r = run({ '2.1.287': bundle(), '2.1.341': aot });
+    check('L1 a compiled build beside a clean JavaScript build → 4, one named UNMEASURED, no EMPTY or DRIFT',
+      r.rc === 4 && /UNMEASURED on 2\.1\.341 — compiled ahead of time/.test(r.err) && !/EMPTY|DRIFT/.test(r.err), `rc ${r.rc} ${r.err.slice(0, 300)}`);
+    check('L2 the compiled answer is memoised beside the JavaScript build\'s clean verdict',
+      r.cached.some((x) => /^2\.1\.341\..*\.aot$/.test(x)) && r.cached.some((x) => /^2\.1\.287\..*\.ok$/.test(x)), JSON.stringify(r.cached));
+    const e = run({ '2.1.288': 'no anchors here', '2.1.341': aot });
+    check('L3 an EMPTY JavaScript-side extraction beside a compiled build → 2 (the compiled status never hides it)',
+      e.rc === 2 && /EMPTY EXTRACTION on 2\.1\.288/.test(e.err), `rc ${e.rc}`);
+    const pr = spawnSync('bash', [VERIFY, '--print', f], { encoding: 'utf8', timeout: _T60000 });
+    check('L4 --print on a compiled build → 4 and nothing on stdout', pr.status === 4 && pr.stdout === '', `rc ${pr.status}`);
+    const c = run({ '2.1.341': bundle() });
+    check('L5 control: the same anchors with no module table extract as before → 0', c.rc === 0, `rc ${c.rc} ${c.err.slice(0, 200)}`);
+  } finally { fs.rmSync(t, { recursive: true, force: true }); }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

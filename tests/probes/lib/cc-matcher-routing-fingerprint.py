@@ -8,6 +8,17 @@ Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or
 cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
+COMPILED BUILDS (2026-12-10). From 2.1.341 Claude Code ships compiled ahead of time: the executable
+keeps Bun's module table but its JavaScript modules carry no source, so there is no cluster to hash.
+Before any anchor search the input is classified by scripts/lib/cc-build-kind.js (the repo's one
+classifier; it is asked only when the file's last 16 MiB hold Bun's trailer, the same window it
+scans, so a bundle or fixture never pays a node start). On a POSITIVE `aot` verdict the lib prints
+  UNMEASURED <ver>: compiled ahead of time — routing fingerprint not readable; measured by
+  tests/probes/probe-cc-matcher-routing-live.sh
+(one line, on stderr) and exits 4. `js-bundle`, `unknown`, no node, or a classifier that fails take
+the anchor path unchanged, so an unparseable file still reds UNRESOLVED (exit 2) on a moved anchor.
+<ver> is the file's name when it is a dotted triple (the installed layout), else its path.
+
 WHAT IS FINGERPRINTED — the functions CC routes a hook matcher through (the routine the
 disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3-v5, seven under v6:
   S splitter    the simple-path member splitter (its two regex literals)
@@ -165,8 +176,32 @@ The concatenation order S,R,C,N,A[,D][,X] is fixed (under v1 it reproduces the s
 byte-for-byte).
 """
 import hashlib
+import os
 import re
+import subprocess
 import sys
+
+BUN_TRAILER = b'\n---- Bun! ----\n'
+BUILD_KIND_TAIL = 16 * 1024 * 1024   # cc-build-kind.js TAIL_SCAN: a trailer outside it reads `unknown` there too
+BUILD_KIND_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'scripts', 'lib', 'cc-build-kind.js')
+UNMEASURED_EXIT = 4
+
+
+def build_kind(path):
+    """cc-build-kind.js's verdict for path: 'aot', 'js-bundle' or 'unknown'. Never infers `aot`: a file
+    without Bun's trailer in its last 16 MiB, a missing node, a non-zero exit or unparseable output all
+    read 'unknown', which callers treat exactly as before this check existed."""
+    try:
+        with open(path, 'rb') as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - BUILD_KIND_TAIL))
+            if BUN_TRAILER not in f.read():
+                return 'unknown'
+        r = subprocess.run(['node', BUILD_KIND_JS, path], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
+    kind = r.stdout.split('\t', 1)[0] if r.returncode == 0 else ''
+    return kind if kind in ('aot', 'js-bundle') else 'unknown'
 
 KW = set("function return let const var if else for of in new try catch await async void true false null this typeof instanceof throw while do switch case break default".split())
 
@@ -856,6 +891,12 @@ def main(argv):
     if len(args) != 1:
         print(f'usage: cc-matcher-routing-fingerprint.py [--nv {"|".join(KNOWN_NV)}] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
+    if build_kind(args[0]) == 'aot':
+        base = os.path.basename(args[0])
+        ver = base if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', base) else args[0]
+        print(f'UNMEASURED {ver}: compiled ahead of time — routing fingerprint not readable; '
+              'measured by tests/probes/probe-cc-matcher-routing-live.sh', file=sys.stderr)
+        return UNMEASURED_EXIT
     try:
         data = open(args[0], 'rb').read()
     except OSError as e:

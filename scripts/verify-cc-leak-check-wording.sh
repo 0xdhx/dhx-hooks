@@ -66,6 +66,8 @@
 #   1  DRIFT — the changed regions and lines are on stderr (a field or constant gone included)
 #   2  EMPTY — a region could not be read (not a pass), or no binary to read
 #   3  usage / baseline missing / node missing
+#   4  UNMEASURED — the build is compiled ahead of time (scripts/lib/cc-build-kind.js says `aot`): there
+#      are no regions to read. Not a pass; --banner stays silent on it, the update run reports it.
 
 set -uo pipefail
 
@@ -100,6 +102,27 @@ fi
 [ -n "$BIN" ] && [ -f "$BIN" ] && [ -r "$BIN" ] || { echo "$TAG no CC binary to read (${BIN:-none}) — nothing was inspected (not a pass)" >&2; exit 2; }
 command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the regions cannot be read" >&2; exit 3; }
 VER=$(basename "$BIN")
+
+# Compiled ahead of time (docs/decisions.md 2026-12-10, operator pick "Skip + type-check"): the regions
+# are JavaScript functions a compiled build does not carry, and finding the hook's strings somewhere in
+# the file proves nothing, so a named UNMEASURED and exit 4 — never 0, never an extraction. The answer
+# is kept per file identity and classifier revision, so a session start pays the ~0.2 s read once.
+# The replacement, replaying real notification samples through the hook, is
+# .planning/backlog/2026-12-10-event-sample-replay-for-compiled-cc-builds.md.
+build_kind() {
+  local id f k
+  id=$(stat -L -c '%d.%i.%s.%.9Y' -- "$BIN" 2>/dev/null).$(sha256sum "$REPO/scripts/lib/cc-build-kind.js" 2>/dev/null | cut -c1-12)
+  f="$CACHE_DIR/$id.kind"
+  if [ "${CC_LCW_NO_CACHE:-0}" != 1 ] && [ -r "$f" ]; then cat -- "$f"; return 0; fi
+  k=$(node "$REPO/scripts/lib/cc-build-kind.js" "$BIN" 2>/dev/null | cut -f1)
+  case "$k" in aot|js-bundle) mkdir -p "$CACHE_DIR" 2>/dev/null && printf '%s\n' "$k" > "$f" 2>/dev/null ;; *) k=unknown ;; esac
+  printf '%s\n' "$k"
+}
+if [ "$(build_kind)" = aot ]; then
+  if [ "$PRINT" = 1 ]; then echo "$TAG --print refused: $VER is compiled ahead of time; there are no regions to pin" >&2; exit 4; fi
+  [ "$BANNER" = 1 ] || echo "$TAG UNMEASURED on $VER — compiled ahead of time: the regions live_background_work depends on are not readable from it (docs/decisions.md 2026-12-10); replacement filed: .planning/backlog/2026-12-10-event-sample-replay-for-compiled-cc-builds.md" >&2
+  exit 4
+fi
 
 snapshot() {   # stdout: the lib's snapshot of $BIN, from the cache when the key matches
   local key="" deps rev ident entry out

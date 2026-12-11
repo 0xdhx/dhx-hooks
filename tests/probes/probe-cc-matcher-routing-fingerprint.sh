@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-fingerprint.sh
-# SUITE_TIMEOUT: 240  (64 cells: 51 s standalone at load ~7-10, 2.1.307/309/310 installed, 2026-10-24, metadata hashed on first read (22 min 48 s before, eager); 63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
+# SUITE_TIMEOUT: 240  (93 cells: 101 s standalone at load 40-50, 2.1.334/336/337/341 installed, 2026-12-10 — 84 before plus H0-H4, D8, V1-V3, under 1 CPU-s together; 2.1.341 is a section-C SKIP; 64 cells: 51 s standalone at load ~7-10, 2.1.307/309/310 installed, 2026-10-24, metadata hashed on first read (22 min 48 s before, eager); 63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
 # SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them; for a
 #   linked-bytecode build the inert lib also reads ~/.tweakcc/claude-<ver>-*.orig and
@@ -70,6 +70,15 @@
 #    Section F (docs/decisions.md 2026-10-21 inert-verdict memory row) checks the inert lib's positional
 #    binary loader against its whole-file loader on every installed build: the lib reads real binaries
 #    only here and in --record-if-inert, so this live probe, not the fixture-only inert probe, owns it.
+#
+#    Compiled builds (2026-12-10, operator pick "Local fake-API differential", reports/2026-12-10-presteer-aot-blind-
+#    verifiers-evidence/presteer-resolution-2.json): from 2.1.341 Claude Code is compiled ahead of time and carries no
+#    JavaScript, so the lib exits 4 UNMEASURED on a positive `aot` verdict (scripts/lib/cc-build-kind.js) before any
+#    anchor search, and section C prints a named SKIP for that build — not a pass, not a fail. Its routing is MEASURED
+#    by tests/probes/probe-cc-matcher-routing-live.sh (a live fake-API run); this ledger keeps recording resolved
+#    JavaScript fingerprints only. Section H proves the gate on synthetic executables (aot exits 4 with anchors in its
+#    bytes; js-bundle and unknown keep the anchor path, unknown still UNRESOLVED), D8 section C's SKIP, and section V
+#    that the live probe's vector fixture agrees with BASH_MATCHER_FILTER (jq only).
 #
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
 # A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
@@ -788,6 +797,80 @@ grep -qF '...y.hookMatcherFamilyNames' "$TMP/recv.js" && ! grep -qF '...h.hookMa
   && ok "D7 receiver-identifier rename alone (locals g->h, h->y; \`...h.\` -> \`...y.\`, the 2.1.295 shape): NOT changed" \
   || { bad "D7 rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
 
+echo "--- H. compiled builds: the lib's build-kind gate (synthetic executables; no installed build read) ---"
+# 2026-12-10 (operator pick "Local fake-API differential"): a build compiled ahead of time carries no JavaScript, so
+# the lib prints UNMEASURED and exits 4 BEFORE any anchor search, and section C reads that as a named SKIP pointing at
+# probe-cc-matcher-routing-live.sh. Only a POSITIVE `aot` verdict (scripts/lib/cc-build-kind.js) does that: js-bundle
+# and unknown keep the anchor path, so an unparseable file still reds on a moved anchor. Each synthetic executable
+# wraps a section-A fixture (tests/probes/lib/synth-cc-exe.js --prefix), so the cluster's anchors ARE in the bytes:
+# only the module table decides.
+SYNTH="$REPO/tests/probes/lib/synth-cc-exe.js"
+KINDJS="$REPO/scripts/lib/cc-build-kind.js"
+AOTLINE='compiled ahead of time — routing fingerprint not readable; measured by tests/probes/probe-cc-matcher-routing-live.sh'
+mkdir "$TMP/hx" || { echo "FAIL fixture setup: mkdir $TMP/hx"; exit 1; }
+node "$SYNTH" "$TMP/hx/9.9.9" aot --prefix "$TMP/base.js" \
+  && node "$SYNTH" "$TMP/hx/js.exe" js-bundle --prefix "$TMP/base.js" \
+  && node "$SYNTH" "$TMP/hx/unknown.exe" aot --prefix "$TMP/noanchor.js" \
+  && python3 -c 'import sys; p=sys.argv[1]; b=bytearray(open(p,"rb").read()); b[-51]=7; open(p,"wb").write(b)' "$TMP/hx/unknown.exe" \
+  || { echo "FAIL fixture setup: synthetic executables (synth-cc-exe.js)"; exit 1; }
+# Prove each fixture has the kind its cell names (the 1-byte patch turns the one JavaScript module into a non-JS loader).
+hk=$(node "$KINDJS" "$TMP/hx/9.9.9" "$TMP/hx/js.exe" "$TMP/hx/unknown.exe" | cut -f1 | tr '\n' ' ')
+[ "$hk" = "aot js-bundle unknown " ] && grep -qF '"PreModelSwitch"&&' "$TMP/hx/9.9.9" \
+  && ok "H0 synthetic fixtures classify aot / js-bundle / unknown, and the aot one still holds the cluster's anchors" \
+  || { echo "FAIL fixture setup: synthetic executables classify '$hk' (want 'aot js-bundle unknown ')"; exit 1; }
+hout=$(python3 "$LIB" "$TMP/hx/9.9.9" 2>"$TMP/hx/err"); hrc=$?
+[ "$hrc" = 4 ] && [ -z "$hout" ] && [ "$(cat "$TMP/hx/err")" = "UNMEASURED 9.9.9: $AOTLINE" ] \
+  && ok "H1 aot executable (anchors present in its bytes): exit 4, the one UNMEASURED line on stderr, no sha — decided before any anchor search" \
+  || bad "H1 aot: rc=$hrc stdout='$hout' stderr='$(head -c 300 "$TMP/hx/err")'"
+cp "$TMP/hx/9.9.9" "$TMP/hx/cc-aot.bin"
+python3 "$LIB" --norm "$TMP/hx/cc-aot.bin" >/dev/null 2>"$TMP/hx/err"; hrc=$?
+[ "$hrc" = 4 ] && [ "$(cat "$TMP/hx/err")" = "UNMEASURED $TMP/hx/cc-aot.bin: $AOTLINE" ] \
+  && ok "H2 aot under --norm, at a path not named x.y.z: exit 4, labelled by its path" \
+  || bad "H2 aot --norm: rc=$hrc stderr='$(head -c 300 "$TMP/hx/err")'"
+fp "$TMP/hx/js.exe"
+[ "$FP_RC" = 0 ] && [ -n "$S281" ] && [ "$FP_SHA" = "$S281" ] \
+  && ok "H3 js-bundle executable wrapping the 2.1.281 fixture: the anchor path, unchanged — its v$NV sha is the ledger's 2.1.281 row" \
+  || bad "H3 js-bundle: rc=$FP_RC sha='${FP_SHA:0:12}' want='${S281:0:12}' err='$FP_ERR'"
+fp "$TMP/hx/unknown.exe"
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED ' <<<"$FP_ERR" && ! grep -q 'UNMEASURED' <<<"$FP_ERR" \
+  && ok "H4 unknown executable (Bun trailer, no JavaScript module) with a moved anchor: exit 2 UNRESOLVED, never UNMEASURED" \
+  || bad "H4 unknown: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+# D8 — section C's own reading of an aot newest build: a named SKIP, no OK and no FAIL for it, exit 0.
+mkdir "$TMP/v8" || { echo "FAIL fixture setup: mkdir $TMP/v8"; exit 1; }
+cp "$TMP/hx/9.9.9" "$TMP/v8/9.9.9"
+cp "$TMP/ledger.orig" "$TMP/ledger.tsv"
+live "$TMP/v8"
+[ "$LV_RC" = 0 ] && grep -q '^SKIP 9\.9\.9: compiled ahead of time — routing fingerprint UNMEASURED (not a pass, not a fail); measured by tests/probes/probe-cc-matcher-routing-live\.sh' <<<"$LV_OUT" \
+  && ! grep -qE '^(OK   |FAIL )9\.9\.9' <<<"$LV_OUT" && grep -q '^0 passed, 0 failed$' <<<"$LV_OUT" \
+  && ok "D8 section C on an aot newest build: named SKIP pointing at the live probe, no cell counted, exit 0" \
+  || { bad "D8 rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
+
+echo "--- V. the live probe's vector fixture agrees with the production selector (jq only, no Claude Code run) ---"
+# tests/fixtures/cc/matcher-routing-vectors.json is what probe-cc-matcher-routing-live.sh serves; its `fires` must be
+# what BASH_MATCHER_FILTER — lifted from probe-updatedinput-producer-disjointness.sh by the live harness, never
+# copied — selects, so the live probe's fixture column and selector column start equal and a live red is about
+# Claude Code. V3 is this cell's own negative control.
+MRL="$REPO/tests/probes/lib/matcher-routing-live.py"
+VEC="$REPO/tests/fixtures/cc/matcher-routing-vectors.json"
+DISJ="$REPO/tests/probes/probe-updatedinput-producer-disjointness.sh"
+mkdir "$TMP/vx" || { echo "FAIL fixture setup: mkdir $TMP/vx"; exit 1; }
+vout=$(python3 "$MRL" expect --vectors "$VEC" --routes-source "$DISJ" --scratch "$TMP/vx" 2>&1); vrc=$?
+nvec=$(jq '.vectors | length' "$VEC" 2>/dev/null)
+[ "$vrc" = 0 ] && [ -n "$nvec" ] && [ "$nvec" -gt 0 ] && [ "$(grep -c '^AGREE ' <<<"$vout")" = "$nvec" ] \
+  && ok "V1 all $nvec vectors: fixture fires/no-fire = routes_bash (BASH_MATCHER_FILTER run by jq)" \
+  || { bad "V1 rc=$vrc ($nvec vectors):"; sed 's/^/     | /' <<<"$vout" | grep -v AGREE; }
+missing=$(jq -r '(.required_forms - [.vectors[].form])[]' "$VEC" 2>/dev/null | tr '\n' ' ')
+nneg=$(jq '[.vectors[] | select(.fires == false)] | length' "$VEC" 2>/dev/null)
+nomit=$(jq '[.vectors[] | select(has("matcher") | not)] | length' "$VEC" 2>/dev/null)
+[ -z "$missing" ] && [ "${nneg:-0}" -ge 3 ] && [ "${nomit:-0}" -ge 1 ] \
+  && ok "V2 the fixture covers every required form ($nneg negative controls, $nomit omitted-matcher vector(s))" \
+  || bad "V2 fixture coverage: missing forms '$missing', $nneg negative controls, $nomit omitted"
+jq '(.vectors[] | select(.label == "neg-case") | .fires) = true' "$VEC" >"$TMP/vx/flip.json"
+vout=$(python3 "$MRL" expect --vectors "$TMP/vx/flip.json" --routes-source "$DISJ" --scratch "$TMP/vx" 2>&1); vrc=$?
+[ "$vrc" = 1 ] && [ "$(grep -c '^DISAGREE ' <<<"$vout")" = 1 ] && grep -q '^DISAGREE neg-case matcher="bash" fixture=true selector=false$' <<<"$vout" \
+  && ok "V3 negative control: one flipped expectation (neg-case) reds exactly that vector, by name" \
+  || { bad "V3 rc=$vrc:"; sed 's/^/     | /' <<<"$vout"; }
+
 echo "--- F. the inert lib's positional binary loader equals its whole-file loader, on the installed builds ---"
 # docs/decisions.md 2026-10-21 inert-verdict memory row: the lib reads a binary by position instead of holding it.
 # Oracle: the same table logic over a whole-file Buffer (INERT_LOADER=whole). Compared: each build's tables, module
@@ -845,7 +928,10 @@ else
       basis="its own row"
     fi
     fp "$VERSIONS_DIR/$v"
-    if [ "$FP_RC" != 0 ] || [ -z "$FP_SHA" ]; then
+    if [ "$FP_RC" = 4 ]; then
+      # The lib's positive `aot` verdict (section H): no JavaScript, nothing to hash. Not a pass, not a fail.
+      echo "SKIP $v: compiled ahead of time — routing fingerprint UNMEASURED (not a pass, not a fail); measured by tests/probes/probe-cc-matcher-routing-live.sh"
+    elif [ "$FP_RC" != 0 ] || [ -z "$FP_SHA" ]; then
       bad "$v: routing cluster UNRESOLVED — ${FP_ERR:-no output}. An anchor moved: re-derive the lib's anchors from the new bundle before trusting any verdict."
     elif [ "$FP_SHA" = "$want" ]; then
       ok "$v: routing cluster matches $basis (${FP_SHA:0:12}…, $FP_SYM)"

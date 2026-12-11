@@ -8,6 +8,9 @@
 #      at a time from a scratch copy, must red gate 3's suite (scripts/lib/mod-mutants.py)
 #
 # usage: scripts/check-mods.sh [<mod-name>...]        (default: every mods/*/ with a plugin.json)
+#        scripts/check-mods.sh --tsc-only <mod-name>...   gate 2 alone, on a scratch copy of each mod
+#        (2026-12-10: scripts/verify-cache-hold-surface.sh compiles cache-hold against each new build's
+#        declarations at update time; exit 0 compiles, 1 a type error, 2 the stage could not run)
 #
 # ROOT. DHX_MODS_ROOT names another folder of plugins under the repo to gate the same way (default
 # `mods`); scripts/check-mod-examples.sh sets it to `mod-examples`, the never-deployed playground
@@ -21,11 +24,12 @@
 #
 # Exit 0 only when every gate passes for every mod. Read-only on mods/.
 set -uo pipefail
+TSC_ONLY=0; [[ "${1:-}" == --tsc-only ]] && { TSC_ONLY=1; shift; }
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERS="$HOME/.local/share/claude/versions"
 CC_VER="${CC_VER:-$(ls "$VERS" | sort -V | tail -1)}"
 BIN="$VERS/$CC_VER"
-[[ -x "$BIN" ]] || { echo "check-mods: no CC build at $BIN" >&2; exit 2; }
+[[ $TSC_ONLY -eq 1 || -x "$BIN" ]] || { echo "check-mods: no CC build at $BIN" >&2; exit 2; }
 
 TYPES="${DHX_CC_TYPES:-}"
 if [[ -z "$TYPES" ]]; then
@@ -45,14 +49,21 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 fail=0
 for m in "${mods[@]}"; do
   dir="$REPO/$ROOT/$m"
+  [[ -d "$dir" ]] || { echo "check-mods: no mod at $dir" >&2; exit 2; }
+  if [[ $TSC_ONLY -eq 1 ]]; then
+    mkdir -p "$TMP/src" && cp -r "$dir" "$TMP/src/$m" || { echo "check-mods: cannot copy $m to scratch" >&2; exit 2; }
+    dir="$TMP/src/$m"
+  fi
   echo "== $m (CC $CC_VER)"
-  if out=$("$BIN" plugin validate "$dir" 2>&1); then echo "  validate: pass"; else echo "  validate: FAIL"; echo "$out" | sed 's/^/    /'; fail=1; fi
+  if [[ $TSC_ONLY -eq 1 ]]; then :
+  elif out=$("$BIN" plugin validate "$dir" 2>&1); then echo "  validate: pass"; else echo "  validate: FAIL"; echo "$out" | sed 's/^/    /'; fail=1; fi
   paths=("$TYPES" "$dir/hooks"); for sub in types test; do [[ -d "$dir/$sub" ]] && paths+=("$dir/$sub"); done
   inc=$(printf '%s\n' "${paths[@]}" | jq -R . | jq -sc .)
   jq -n --argjson inc "$inc" '{compilerOptions:{target:"es2023",lib:["es2023"],types:[],module:"esnext",moduleResolution:"bundler",
     strict:true,noUncheckedIndexedAccess:true,noEmit:true,skipLibCheck:true,allowImportingTsExtensions:true,
     jsx:"react",jsxFactory:"h",jsxFragmentFactory:"Fragment"},include:$inc}' > "$TMP/tsconfig.$m.json"
   if out=$(tsc -p "$TMP/tsconfig.$m.json" 2>&1); then echo "  tsc: rc=0"; else echo "  tsc: FAIL"; echo "$out" | sed 's/^/    /' | head -40; fail=1; fi
+  [[ $TSC_ONLY -eq 1 ]] && continue
   if out=$("$BIN" plugin test "$dir" 2>&1); then echo "  test: $(echo "$out" | tail -1)"; else echo "  test: FAIL"; echo "$out" | sed 's/^/    /' | tail -40; fail=1; fi
   spec="$REPO/tests/mod-mutants/$m.json"; [[ "$ROOT" == mods ]] || spec="$REPO/$ROOT/mutants/$m.json"
   if [[ -f "$spec" ]]; then

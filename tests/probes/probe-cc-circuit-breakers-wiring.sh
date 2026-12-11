@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 420  (212 cells: 370 s standalone at load ~95-119 on 32 cores, 2026-11-26, CC 2.1.327-2.1.332 installed,
+# SUITE_TIMEOUT: 420  (223 cells: 260 s standalone at load ~40-50 on 32 cores, 2026-12-10, CC 2.1.334-2.1.341 installed, after the
+#                      compiled-build cells F1-F6 (~2 s); 212 cells: 370 s standalone at load ~95-119 on 32 cores, 2026-11-26, CC 2.1.327-2.1.332 installed,
 #                      after the Y/P cells and without the moved live cell; 203 cells: 216-253 s standalone, 2026-11-25, CC 2.1.327-2.1.330 installed, after check 6's callee cells;
 #                      192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
 #                      ~7 s helper extraction per live build; 177 cells: 205 s the same day before them;
@@ -1169,6 +1170,39 @@ rm -rf "$TMP/sv"
 # The cell comparing the committed baseline with the INSTALLED builds (section C until 2026-11-26) is
 # tests/probes/probe-cc-circuit-breakers-live.sh, LIVE_RUNTIME: yes (header item 4): a Claude Code update flipped it
 # with the repo unchanged, which in this tier held back delivery of every later commit.
+
+echo "--- F. a build compiled ahead of time (docs/decisions.md 2026-12-10) ---"
+# 9.0.2 wraps the clean synthetic 9.0.0 in a module table whose one JavaScript module is empty, so the
+# registry and reducer anchors ARE in the file and only the build-kind verdict stops the extraction.
+# Every synthetic build above has no table at all (kind `unknown`), which is why they all still extract.
+SYN="$REPO/tests/probes/lib/synth-cc-exe.js"
+mkdir -p "$TMP/av" "$TMP/acache"
+mk "$TMP/av/9.0.0" "$REG6" "$GEN_OTHER"
+node "$SYN" "$TMP/av/9.0.2" aot --prefix "$TMP/av/9.0.0" 2>"$TMP/err" || { echo "FAIL fixture setup: synth-cc-exe.js: $(head -c 300 "$TMP/err")"; exit 1; }
+arun() { CC_VERSIONS_DIR="$TMP/av" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$MON" "$@" 2>"$TMP/err"; echo $?; }
+rc=$(arun --no-cache)
+[ "$rc" = 4 ] && grep -q 'UNMEASURED on 9.0.2 — compiled ahead of time' "$TMP/err" && ! grep -q 'DRIFT\|EMPTY' "$TMP/err"
+ck $? "F1 a compiled build beside a clean JavaScript build: exit 4, one named UNMEASURED, no extraction verdict (rc=$rc)"
+rc=$(arun); [ "$rc" = 4 ] && ls "$TMP/acache"/9.0.2@*.aot >/dev/null 2>&1 && ! ls "$TMP/acache"/9.0.2@*.snap >/dev/null 2>&1
+ck $? "F2 the compiled verdict is memoised under the build's identity and no snapshot is written for it (rc=$rc)"
+: > "$TMP/calls"; rc=$(PATH="$TMP/nw:$PATH" CC_VERSIONS_DIR="$TMP/av" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$MON" 2>/dev/null; echo $?)
+[ "$rc" = 4 ] && [ ! -s "$TMP/calls" ]
+ck $? "F2b a cached re-run spawns no node: the JavaScript build's snapshot and the compiled memo answer it (rc=$rc, node calls $(wc -l < "$TMP/calls"))"
+rc=$(arun --quiet-compiled); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "F3 --quiet-compiled (the session-start caller): exit 0, silent (rc=$rc)"
+mk "$TMP/av/9.0.1" "$REG6,deniedPathInsideDirectory:{bypassImmune:!0,classifierRouted:!1}" "$GEN_OTHER"
+rc=$(arun --no-cache); [ "$rc" = 1 ] && grep -q 'DRIFT on 9.0.1' "$TMP/err" && grep -q 'UNMEASURED on 9.0.2' "$TMP/err"
+ck $? "F4 a drifted JavaScript build beside a compiled one: exit 1 (drift outranks the compiled status), both reported (rc=$rc)"
+rc=$(arun --quiet-compiled --no-cache); [ "$rc" = 1 ]
+ck $? "F4b --quiet-compiled never hides a drift (rc=$rc)"
+rm -f "$TMP/av/9.0.1"
+out=$(CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$MON" --print "$TMP/av/9.0.2" 2>"$TMP/err"); rc=$?
+[ "$rc" = 4 ] && [ -z "$out" ] && grep -q 'compiled ahead of time' "$TMP/err"
+ck $? "F5 --print on a compiled build refuses with exit 4 and writes nothing to stdout (rc=$rc)"
+rc=$(CC_VERSIONS_DIR="$TMP/av" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$REPO/scripts/dhx-posture-watch.sh" cb-verdict 2>"$TMP/err" >/dev/null; echo $?)
+[ "$rc" = 3 ] && grep -q 'compiled build(s) not measured' "$TMP/err"
+ck $? "F6 the hourly watcher answers exit 4 undecided (rc 3), never ok, so an open alert stays open (rc=$rc)"
+rm -rf "$TMP/av" "$TMP/acache"
 
 echo "---"
 echo "$pass passed, $fail failed"

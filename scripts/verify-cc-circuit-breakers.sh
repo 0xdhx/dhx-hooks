@@ -219,6 +219,10 @@
 
 set -uo pipefail
 
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-10-presteer-aot-blind-verifiers-evidence/presteer-release-2.json
+PRESTEER_EVIDENCE
+
 # The CC 2.1.327 accept and checks 8-9 carry out this decision (/dhx:discuss mini pre-steer release; a no-op here-doc so the
 # record line stands on its own, as the commit-time evidence gate reads it):
 : <<'PRESTEER_EVIDENCE'
@@ -242,13 +246,14 @@ REDUCER_LEAD=3000   # bytes read before the anchor: 2.1.327 has 1746 from `check
 # the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
 # revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
 # session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
-EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$REPO/scripts/lib/cb-guards.js" 2>/dev/null | sha256sum | cut -c1-12)
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$REPO/scripts/lib/cb-guards.js" "$REPO/scripts/lib/cc-build-kind.js" 2>/dev/null | sha256sum | cut -c1-12)
 
-MODE=check; NO_CACHE=0; PRINT_TARGET=""
+MODE=check; NO_CACHE=0; PRINT_TARGET=""; QUIET_COMPILED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
+    --quiet-compiled) QUIET_COMPILED=1 ;;
     -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
@@ -714,6 +719,14 @@ extract_generic() {
   esac
 }
 
+# build_kind <exe> — aot | js-bundle | unknown (scripts/lib/cc-build-kind.js). Any failure, node
+# missing included, answers unknown, which takes the extraction path: only a positive `aot` skips.
+build_kind() {
+  local k
+  k=$(node "$REPO/scripts/lib/cc-build-kind.js" "$1" 2>/dev/null) || { echo unknown; return 0; }
+  printf '%s\n' "${k%%$'\t'*}"
+}
+
 snapshot() {
   # Every check runs, whichever failed before it. A check that cannot extract prints
   # `!failed <check>` in place of its lines, and the return is 2 when any did: the caller still
@@ -746,6 +759,9 @@ snapshot() {
 
 if [ "$MODE" = print ]; then
   [ -f "$PRINT_TARGET" ] || { echo "$TAG --print needs an executable path" >&2; exit 3; }
+  if [ "$(build_kind "$PRINT_TARGET")" = aot ]; then
+    echo "$TAG --print refused: $(basename "$PRINT_TARGET") is compiled ahead of time; there is no registry to snapshot" >&2; exit 4
+  fi
   # Buffered: a failed extraction prints NOTHING to stdout, so `--print … > config/…` can never
   # write a partial baseline (unbuffered, a run without node wrote 79 lines and no bypass line).
   snap=$(snapshot "$PRINT_TARGET"); rc=$?
@@ -812,7 +828,7 @@ cache_prune() {
   done
 }
 
-DRIFT=0; EMPTY=0; SEEN=0
+DRIFT=0; EMPTY=0; SEEN=0; COMPILED=0
 shopt -s nullglob
 for exe in "$VERSIONS_DIR"/*; do
   [ -f "$exe" ] || continue
@@ -823,17 +839,33 @@ for exe in "$VERSIONS_DIR"/*; do
     continue   # older than the baseline build
   fi
   ident="$ver@$(stat -c '%d.%i.%s.%.9Y.%.9Z' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
-  entry="$CACHE_DIR/$ident.snap"; marker="$CACHE_DIR/$ident.empty"
+  entry="$CACHE_DIR/$ident.snap"; marker="$CACHE_DIR/$ident.empty"; aotm="$CACHE_DIR/$ident.aot"
   errf="$SCRATCH/$ver.err"; : > "$errf"   # created before the lock wait: its mtime is when this run began waiting
   from=""
   if [ "$NO_CACHE" -eq 0 ]; then
     if [ -f "$entry" ]; then from=$entry
+    elif [ -f "$aotm" ]; then from=aot
     elif mkdir -p "$CACHE_DIR" 2>/dev/null && { exec 9>>"$CACHE_DIR/.lock.$ver"; } 2>/dev/null; then
       flock -w "$LOCK_WAIT" 9 2>/dev/null   # a timeout extracts anyway
       if [ -f "$entry" ]; then from=$entry
+      elif [ -f "$aotm" ]; then from=aot
       elif [ -f "$marker" ] && ! [ "$errf" -nt "$marker" ]; then from=$marker   # failed while we waited
       fi
     fi
+  fi
+  # Compiled ahead of time (docs/decisions.md 2026-12-10): no registry to read, so a named
+  # UNMEASURED and no extraction. The build kind is asked only by the run that would extract,
+  # under the lock, and an `aot` answer is memoised under the same identity a snapshot would use,
+  # so a cached start spawns no node and runs waiting on the lock reuse the answer.
+  if [ -z "$from" ] && [ "$(exec 9>&-; build_kind "$exe")" = aot ]; then
+    [ "$NO_CACHE" -eq 1 ] || { : > "$aotm"; } 2>/dev/null
+    from=aot
+  fi
+  if [ "$from" = aot ]; then
+    exec 9>&-
+    COMPILED=$((COMPILED + 1))
+    [ "$QUIET_COMPILED" -eq 1 ] || echo "$TAG UNMEASURED on $ver — compiled ahead of time: the registry and the reducer are not readable from it (docs/decisions.md 2026-12-10); replacement filed: .planning/backlog/2026-12-10-permission-prompt-observer-for-compiled-cc-builds.md" >&2
+    continue
   fi
   if [ -n "$from" ]; then
     sed -n 's/^#err //p' "$from" >&2
@@ -887,4 +919,8 @@ if [ "$SEEN" -eq 0 ]; then
 fi
 [ "$EMPTY" -eq 1 ] && exit 2
 [ "$DRIFT" -eq 1 ] && exit 1
+# Only compiled builds went unread, and every build that could be read is clean. Its own status, so
+# no caller mistakes it for a clean pass (the hourly watcher answers it undecided and keeps any open
+# alert open); --quiet-compiled (the session-start caller) folds it into 0 and prints nothing.
+[ "$COMPILED" -gt 0 ] && [ "$QUIET_COMPILED" -eq 0 ] && exit 4
 exit 0
