@@ -23,13 +23,15 @@
 # inside a mktemp HOME sandbox (cd $TMP so .planning/-relative resolution
 # targets the sandbox, never the live repo), and asserts the outcome.
 #
-# Scenarios [20]-[20k] cover the Step 5.2 lane lookup (a report committed on
+# Scenarios [20]-[20n] cover the Step 5.2 lane lookup (a report committed on
 # the phase's single `gsd/phase-{N}-*` branch passes): each builds a throwaway
 # repository under $TMP/lanes with one `git fast-import` and checks exit status,
-# stdout and stderr.
+# stdout and stderr. [20l]-[20n] cover where its non-repository walk stops: at a
+# GIT_CEILING_DIRECTORIES entry, as git's own discovery does.
 #
 # Backs:
 #   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
+#   - docs/decisions.md — 2026-12-11 git-ceiling row ([20l]-[20n])
 #   - docs/decisions.md — 2026-05-15 Phase 12 VERIFY-DRIFT ship row
 #   - docs/hook-patterns.md — HP-008 (UserPromptSubmit .prompt field),
 #     HP-009 (block-JSON shape), HP-017 (plugin-manifest rewriter-immunity)
@@ -52,6 +54,12 @@ if [ ! -r "$MANIFEST" ]; then echo "FAIL manifest not readable: $MANIFEST"; exit
 TMP=$(mktemp -d /tmp/probe-verify-drift-gate.XXXXXX)
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
+# Every runner below inherits a git ceiling at $TMP's parent, so neither git nor
+# the hook's own non-repository walk reads a .git above the fixtures: codex's
+# sandbox pulses an empty /tmp/.git (cross-repo gotchas §35), which skipped the
+# gate in every scenario whose runner had no ceiling (2026-12-11).
+export GIT_CEILING_DIRECTORIES
+GIT_CEILING_DIRECTORIES="$(dirname "$TMP")"
 
 PASS=0
 FAIL=0
@@ -654,7 +662,7 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# --- Scenarios [20]-[20k]: lane lookup (Step 5.2, 2026-12-06) -----------------
+# --- Scenarios [20]-[20n]: lane lookup (Step 5.2, 2026-12-06; [20l]-[20n] 2026-12-11)
 #
 # In a phase-lane repo the report is committed on `gsd/phase-{N}-{slug}` while
 # the primary checkout holds the phase dir without it (observed: skills phase
@@ -720,14 +728,16 @@ carries() {
 }
 # run_hook_in <dir> <prompt> [VAR=value ...] → H_OUT, H_ERR, H_RC. Ceiling at
 # $TMP's parent so a non-git fixture never discovers a repository above $TMP.
+# RUN_NO_CEILING=1 runs the hook with GIT_CEILING_DIRECTORIES unset ([20n]).
 run_hook_in() {
   local dir="$1" prompt="$2"; shift 2
-  local payload
+  local payload unset=("${GIT_ENV_UNSET[@]}") ceil=(GIT_CEILING_DIRECTORIES="$(dirname "$TMP")")
+  if [[ "${RUN_NO_CEILING:-}" == 1 ]]; then unset+=(-u GIT_CEILING_DIRECTORIES); ceil=(); fi
   payload=$(jq -n --arg p "$prompt" --arg c "$dir" \
     '{session_id:"probe", transcript_path:"", cwd:$c, permission_mode:"default",
       hook_event_name:"UserPromptSubmit", prompt:$p}')
-  H_OUT=$(cd "$dir" && env "${GIT_ENV_UNSET[@]}" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 \
-            GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES="$(dirname "$TMP")" "$@" \
+  H_OUT=$(cd "$dir" && env "${unset[@]}" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_GLOBAL=/dev/null "${ceil[@]}" "$@" \
             "$BASH" "$HOOK" <<< "$payload" 2> "$TMP/lane.err")
   H_RC=$?
   H_ERR=$(cat "$TMP/lane.err")
@@ -876,6 +886,32 @@ fi
 #       still reaches today's block, exit 0.
 run_hook_in "$LANES/ref-12" "/dhx:test 12" SHELLOPTS=errexit
 check_run "[20k] non-git directory with errexit inherited → block, exit 0" block empty
+
+# [20l]-[20n] the walk stops at the git ceiling (2026-12-11). An empty .git sits
+#       in OUTER, above a non-git phase tree in OUTER/inner — the shape of
+#       codex's sandbox pulsing an empty /tmp/.git above every /tmp fixture
+#       (cross-repo gotchas §35). git skips an empty .git and climbs on, so its
+#       discovery says "not a repository" in all three cases; only the hook's
+#       own walk decides.
+#   [20l] OUTER is a ceiling → git never reads OUTER/.git → block.
+#   [20m] the same through a list: a relative entry (ignored, as git does), a
+#         missing dir, and OUTER with a trailing slash → block.
+#   [20n] AC2 control: no ceiling → the walk reaches OUTER/.git → fail open,
+#         stderr names it. Same plant, so the ceiling is the only variable.
+W="$LANES/w-ceil"
+mkdir -p "$W/outer"
+make_phase_tree "$W/outer/inner" 12
+mkdir "$W/outer/.git"
+if [[ ! -d "$W/outer/.git" || -n "$(ls -A "$W/outer/.git")" ]]; then
+  fixture_fail "[20l]-[20n]" "no empty .git planted at $W/outer"
+else
+  run_hook_in "$W/outer/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W/outer"
+  check_run "[20l] empty .git above a ceiling, non-git fixture below → block" block empty
+  run_hook_in "$W/outer/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="rel/dir:$W/nowhere:$W/outer/"
+  check_run "[20m] same, ceiling in a list with a relative entry and a trailing slash → block" block empty
+  RUN_NO_CEILING=1 run_hook_in "$W/outer/inner" "/dhx:test 12"
+  check_run "[20n] same plant, no ceiling set → fail open, stderr names the .git" empty "git found no repository but $W/outer/.git exists"
+fi
 
 echo
 echo "$PASS passed, $FAIL failed"

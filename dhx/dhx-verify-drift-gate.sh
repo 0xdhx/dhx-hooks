@@ -142,8 +142,10 @@ if [[ -r "$VERIFICATION" ]]; then exit 0; fi   # gate passes — silent allow
 #   fall through (today's Steps 5.5-7, block text unchanged): no repository,
 #                no lane branch, or one lane branch without the report. "No
 #                repository" needs BOTH git's own discovery message AND no .git
-#                entry in this directory or any parent: git exits 128 for an
-#                untrusted (dubious-ownership) repository too.
+#                entry in this directory or any parent below the nearest
+#                GIT_CEILING_DIRECTORIES entry (all the way to / when none is
+#                set): git exits 128 for an untrusted (dubious-ownership)
+#                repository too.
 #   fail open    (one stderr line, D-17 stance): git not found, any other
 #                discovery failure, two or more lane branches, a failed or
 #                timed-out read.
@@ -196,6 +198,16 @@ if _gd_err=$(_lane_git rev-parse --git-dir 2>&1 >/dev/null); then
 else
   case "$_gd_err" in
     *"not a git repository (or any"*)
+      # The walk stops where git's discovery stops: git never ascends INTO a
+      # GIT_CEILING_DIRECTORIES entry (absolute entries only; a trailing slash
+      # is tolerated), so a .git above one is a directory git was told not to
+      # read, not a repository it refused. Unset or empty → the full walk to /.
+      # Entries are compared as given, not symlink-resolved: a mismatch walks on
+      # and fails open. Why: codex's sandbox pulses an empty /tmp/.git (cross-repo
+      # gotchas §35), which turned the probe's ceiling'd fixtures into skips
+      # (2026-12-11 row; probe [20l]-[20n]).
+      _ceil=()
+      IFS=: read -r -a _ceil <<< "${GIT_CEILING_DIRECTORIES-}" || true
       _d="$PWD"
       while :; do
         if [[ -e "$_d/.git" ]]; then
@@ -204,6 +216,10 @@ else
         if [[ "$_d" == "/" ]]; then break; fi
         _d="${_d%/*}"
         if [[ -z "$_d" ]]; then _d="/"; fi
+        for _c in "${_ceil[@]}"; do
+          while [[ "$_c" == */ && "$_c" != "/" ]]; do _c="${_c%/}"; done
+          if [[ "$_c" == /* && "$_d" == "$_c" ]]; then break 2; fi
+        done
       done
       ;;   # confirmed no repository → no lane; fall through
     *)
