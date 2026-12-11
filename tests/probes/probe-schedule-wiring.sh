@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
-# SAFE_FOR_LIVE: yes  (read-only grep of in-repo hooks.json / both shims / dispatcher /
-#   registry hook; behavioural smoke drives each shim with synthetic stdin against a mktemp
+# SAFE_FOR_LIVE: yes  (read-only grep of in-repo hooks.json / the context shim / dispatcher /
+#   registry hook; behavioural smoke drives each hook with synthetic stdin against a mktemp
 #   cache root and a deliberately absent renderer path — no live cache writes, no mutation.
 #   The B15/B17b/B24 group kills signal a `setsid` hook's own group, never this probe's.)
 # LIVE_RUNTIME: no  (asserts in-repo source only; needs no installed symlink or live session)
 #
 # Exercises the /dhx:schedule DELIVERY-LEG wiring (cross-repo phase 40):
 #
-#   A. UserPromptSubmit leg — RETIRED 2026-12-03. dhx/dhx-schedule-prompt.sh is an inert stub,
-#                             off the plugin manifest (rulings record reports/2026-12-02-presteer-
-#                             retire-schedule-prompt-leg-evidence/discussion-rulings.md #9). [A1]
-#                             asserts the manifest no longer registers it, with the registry hook's
-#                             registration as the positive control; [S1] runs the stub and requires
-#                             no output, exit 0 and no renderer start, and [S1:control] runs the
-#                             pre-retirement shim (fixtures/schedule-prompt-shim/) through the same
-#                             check, which must fail it. Every arm that ran only the shim, or paired it
+#   A. UserPromptSubmit leg — RETIRED 2026-12-03; its file, dhx/dhx-schedule-prompt.sh, deleted
+#                             2026-12-11 (rulings record reports/2026-12-02-presteer-retire-schedule-
+#                             prompt-leg-evidence/discussion-rulings.md #9). [A1] asserts the manifest
+#                             registers it on no event, with the registry hook's registration as the
+#                             positive control. Every arm that ran only the shim, or paired it
 #                             with the registry record, retired with it; the registry hook's own
 #                             halves stay, because its per-prompt reference record has a reader:
 #                             dhx/dhx-guard-load-assert.sh, the plugin-load check.
@@ -58,7 +55,7 @@
 #
 # Backs docs/decisions.md 2026-08-22 "/dhx:schedule delivery legs wired" row.
 # B9-B10 back the 2026-08-22 "One digest-tool policy at every /dhx:schedule computing site" row.
-# A1 and S1 back the 2026-12-03 "per-prompt schedule leg retired" row.
+# A1 backs the 2026-12-03 "per-prompt schedule leg retired" row (2026-12-11: [S1] deleted with the stub).
 # A10-A11, A13, B6, B7b, B12-B14 back the 2026-08-23 "reference writers emit per-occurrence
 # records (schema_version 2)" row. A4 (repinned) + B15 back the 2026-09-14 "schedule child runs
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
@@ -81,8 +78,7 @@ DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 # The SessionStart PAIR hook: reference record, then the schedule child, then its list — split out
 # of DISPATCHER on 2026-10-06. Override seam so a mutant copy can be driven as a negative control.
 SCHED_HOOK="${DHX_PROBE_SCHED_HOOK_OVERRIDE:-$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start-schedule.sh}"
-# DHX_PROBE_*_OVERRIDE: the hook-path seam, so [B16] or [S1] can be driven against another copy.
-PROMPT_SHIM="${DHX_PROBE_PROMPT_SHIM_OVERRIDE:-$REPO_ROOT/dhx/dhx-schedule-prompt.sh}"
+# DHX_PROBE_*_OVERRIDE: the hook-path seam, so [B16] can be driven against another copy.
 CTX_SHIM="$REPO_ROOT/dhx/dhx-schedule-context.sh"
 REGISTRY_HOOK="${DHX_PROBE_REGISTRY_HOOK_OVERRIDE:-$REPO_ROOT/dhx/dhx-session-registry-prompt.sh}"
 
@@ -152,7 +148,7 @@ else
 fi
 
 # A5-A8 — the context shim is structurally unable to break its event. (The prompt shim's half
-# retired with it, 2026-12-03: [S1] runs the stub instead.)
+# retired with it, 2026-12-03.)
 for pair in "CTX_SHIM:dhx-schedule-context.sh"; do
   var="${pair%%:*}"; name="${pair##*:}"; f="${!var}"
   [ -f "$f" ] && [ -x "$f" ] \
@@ -235,47 +231,6 @@ for pair in "CTX_SHIM:dhx-schedule-context.sh"; do
     && check "[B2:$name] emits nothing with an absent renderer (zero context tokens)" ok \
     || check "[B2:$name] emits nothing with an absent renderer" fail "non-empty stdout"
 done
-
-# S1 — THE RETIRED PROMPT SHIM IS INERT (2026-12-03, ruling 9 step 1). Sessions started before the
-# retirement keep invoking the path until they exit (HP-012), so the stub must answer a VALID,
-# eligible payload — the one the old shim rendered for — with exit 0, empty stdout and stderr, and
-# no renderer start. The renderer seam points at a stub that touches a marker, so "no start" is
-# observed, not inferred from silence. S1:control runs the PRE-RETIREMENT shim, byte for byte
-# (fixtures/schedule-prompt-shim/dhx-schedule-prompt.7adc88a7f.sh), through the same check: it must FAIL it, or
-# the check cannot tell the stub from the shim it replaced.
-s1run() {  # s1run <shim> <label> → S1_WHY: why it failed; rc 0 when the shim stayed inert
-  local d="$SB/s1-$2"; S1_WHY=""; mkdir -p "$d/h/.claude"
-  printf '%s\n' "require('fs').writeFileSync(process.env.S1_MARK, 'started');" > "$d/render.cjs"
-  printf '%s' "$PAYLOAD" | env -u DHX_SKIP_SCHEDULE_PROMPT -u QW_CELL HOME="$d/h" S1_MARK="$d/mark" \
-    CLAUDE_CODE_SESSION_ID=probe-sched-0001 DHX_SCHEDULE_CACHE_DIR="$d/sc" DHX_SCHEDULE_RENDERER="$d/render.cjs" \
-    timeout "$_T60" bash "$1" >"$d/out" 2>"$d/err"
-  local rc=$? why=""
-  [ "$rc" -eq 0 ] || why="rc=$rc"
-  [ -s "$d/out" ] && why="${why:+$why; }stdout=$(head -c 80 "$d/out")"
-  [ -s "$d/err" ] && why="${why:+$why; }stderr=$(head -c 80 "$d/err")"
-  [ -e "$d/mark" ] && why="${why:+$why; }renderer started"
-  S1_WHY="$why"
-  [ -z "$why" ]
-}
-S1_OLD="$REPO_ROOT/tests/probes/fixtures/schedule-prompt-shim/dhx-schedule-prompt.7adc88a7f.sh"
-if command -v node >/dev/null 2>&1; then
-  if s1run "$PROMPT_SHIM" stub; then
-    check "[S1] retired prompt shim on a valid payload: exit 0, no output, no renderer start" ok
-  else
-    check "[S1] retired prompt shim stays inert on a valid payload" fail "$S1_WHY"
-  fi
-  if [ ! -r "$S1_OLD" ]; then
-    check "[S1:control] the pre-retirement shim fails the same check" fail "fixture absent: $S1_OLD"
-  elif ! command -v jq >/dev/null 2>&1; then
-    echo "SKIP [S1:control] the pre-retirement shim needs jq to reach its renderer"
-  elif s1run "$S1_OLD" control; then
-    check "[S1:control] the pre-retirement shim fails the same check" fail "the old shim PASSED — the check cannot fail"
-  else
-    check "[S1:control] the pre-retirement shim fails the same check ($S1_WHY)" ok
-  fi
-else
-  echo "SKIP [S1] retired-stub check — node absent"
-fi
 
 # B6 — the registry hook's reference record, per prompt. Driven against a fake $HOME so no live
 # cache is touched. (Until 2026-12-03 this block opened with [B5], the prompt shim's half of the
