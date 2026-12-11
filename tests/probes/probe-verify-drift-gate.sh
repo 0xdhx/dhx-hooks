@@ -28,7 +28,8 @@
 # repository under $TMP/lanes with one `git fast-import` and checks exit status,
 # stdout and stderr. [20l]-[20n] cover where its non-repository walk stops: at a
 # GIT_CEILING_DIRECTORIES entry, as git's own discovery does; [20o] a dangling
-# .git symlink still counts as an entry.
+# .git symlink still counts as an entry; [20p]/[20q] the physical cwd and a
+# symlinked ceiling entry, as git resolves both.
 #
 # Backs:
 #   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
@@ -925,6 +926,26 @@ if [[ ! -L "$W2/outer/.git" || -e "$W2/outer/.git" ]]; then
 else
   RUN_NO_CEILING=1 run_hook_in "$W2/outer/inner" "/dhx:test 12"
   check_run "[20o] dangling .git symlink above, no ceiling → fail open, stderr names it" empty "git found no repository but $W2/outer/.git exists"
+fi
+# [20p] / [20q] symlinks: git walks the PHYSICAL cwd and resolves ceiling
+#       entries (close-review round 2, 2026-12-11).
+#   [20p] cwd entered through an alias of outer/inner ($PWD names the alias),
+#         empty .git in the physical parent outer, no ceiling → fail open.
+#   [20q] the ceiling names a symlink to outer; cwd outer/inner, empty .git in
+#         outer → git does not read it, so → block.
+W3="$LANES/w-link"
+mkdir -p "$W3/outer"
+make_phase_tree "$W3/outer/inner" 12
+mkdir "$W3/outer/.git"
+ln -s "$W3/outer/inner" "$W3/alias"
+ln -s "$W3/outer" "$W3/ceil-link"
+if [[ ! -d "$W3/outer/.git" || ! -L "$W3/alias" || ! -L "$W3/ceil-link" ]]; then
+  fixture_fail "[20p]-[20q]" "symlink fixture did not take at $W3"
+else
+  RUN_NO_CEILING=1 run_hook_in "$W3/alias" "/dhx:test 12"
+  check_run "[20p] cwd through a symlink alias, .git above the physical dir, no ceiling → fail open" empty "git found no repository but $W3/outer/.git exists"
+  run_hook_in "$W3/outer/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W3/ceil-link"
+  check_run "[20q] ceiling names a symlink to the .git's dir → block" block empty
 fi
 
 echo

@@ -202,26 +202,42 @@ else
       # GIT_CEILING_DIRECTORIES entry (absolute entries only; a trailing slash
       # is tolerated), so a .git above one is a directory git was told not to
       # read, not a repository it refused. Unset or empty → the full walk to /.
-      # Entries are compared as given, not symlink-resolved: a mismatch walks on
-      # and fails open. Why: codex's sandbox pulses an empty /tmp/.git (cross-repo
-      # gotchas §35), which turned the probe's ceiling'd fixtures into skips
-      # (2026-12-11 row; probe [20l]-[20n]).
-      _ceil=()
-      IFS=: read -r -a _ceil <<< "${GIT_CEILING_DIRECTORIES-}" || true
-      _d="$PWD"
-      while :; do
-        # -L too: a dangling .git symlink is an entry git rejected (2026-12-11, [20o]).
-        if [[ -e "$_d/.git" || -L "$_d/.git" ]]; then
-          _lane_skip "git found no repository but $_d/.git exists"
+      # git walks the PHYSICAL cwd and resolves ceiling entries, so the walk
+      # runs over both the physical (pwd -P, first) and the logical ($PWD)
+      # parent chains, and each entry counts as given and as resolved. A .git entry
+      # is tested with -e || -L (a dangling .git symlink counts). Why: codex's
+      # sandbox pulses an empty /tmp/.git (cross-repo gotchas §35), which turned
+      # the probe's ceiling'd fixtures into skips (2026-12-11 row; [20l]-[20q]).
+      _ceil=(); _craw=()
+      IFS=: read -r -a _craw <<< "${GIT_CEILING_DIRECTORIES-}" || true
+      for _c in "${_craw[@]}"; do
+        if [[ "$_c" != /* ]]; then continue; fi
+        while [[ "$_c" == */ && "$_c" != "/" ]]; do _c="${_c%/}"; done
+        _ceil+=("$_c")
+        if _r=$(cd -- "$_c" 2>/dev/null && pwd -P); then
+          if [[ -n "$_r" && "$_r" != "$_c" ]]; then _ceil+=("$_r"); fi
         fi
-        if [[ "$_d" == "/" ]]; then break; fi
-        _d="${_d%/*}"
-        if [[ -z "$_d" ]]; then _d="/"; fi
-        for _c in "${_ceil[@]}"; do
-          while [[ "$_c" == */ && "$_c" != "/" ]]; do _c="${_c%/}"; done
-          if [[ "$_c" == /* && "$_d" == "$_c" ]]; then break 2; fi
-        done
       done
+      _lane_walk() {
+        local _d="$1" _c
+        while :; do
+          if [[ -e "$_d/.git" || -L "$_d/.git" ]]; then
+            _lane_skip "git found no repository but $_d/.git exists"
+          fi
+          if [[ "$_d" == "/" ]]; then return 0; fi
+          _d="${_d%/*}"
+          if [[ -z "$_d" ]]; then _d="/"; fi
+          for _c in "${_ceil[@]}"; do
+            if [[ "$_d" == "$_c" ]]; then return 0; fi
+          done
+        done
+      }
+      # Physical chain first: it is the one git searched, so its nearest .git
+      # is the one to name.
+      if _p=$(pwd -P 2>/dev/null); then
+        if [[ -n "$_p" && "$_p" != "$PWD" ]]; then _lane_walk "$_p"; fi
+      fi
+      _lane_walk "$PWD"
       ;;   # confirmed no repository → no lane; fall through
     *)
       _lane_skip "git could not open the repository for the lane lookup (${_gd_err%%$'\n'*})"
