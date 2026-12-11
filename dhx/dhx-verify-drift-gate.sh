@@ -196,51 +196,63 @@ if _gd_err=$(_lane_git rev-parse --git-dir 2>&1 >/dev/null); then
     esac
   fi
 else
+  # The walk stops where git's discovery stops: git never ascends INTO a
+  # GIT_CEILING_DIRECTORIES entry (absolute entries only; a trailing slash is
+  # tolerated), so a .git above one is a directory git was told not to read,
+  # not a repository it refused. Unset or empty → the full walk to /. git walks
+  # the PHYSICAL cwd and resolves ceiling entries physically, so the walk runs
+  # over both the physical (pwd -P, first: the chain git searched, so its
+  # nearest .git is the one to name) and the logical ($PWD) parent chains, and
+  # each entry counts as given and as resolved (cd -P). A .git entry is tested
+  # with -e || -L (a dangling .git symlink counts). Why: codex's sandbox pulses
+  # an empty /tmp/.git (cross-repo gotchas §35), which turned the probe's
+  # ceiling'd fixtures into skips (2026-12-11 row; [20l]-[20s]).
+  _ceil=(); _craw=()
+  IFS=: read -r -a _craw <<< "${GIT_CEILING_DIRECTORIES-}" || true
+  for _c in "${_craw[@]}"; do
+    if [[ "$_c" != /* ]]; then continue; fi
+    while [[ "$_c" == */ && "$_c" != "/" ]]; do _c="${_c%/}"; done
+    _ceil+=("$_c")
+    if _r=$(cd -P -- "$_c" 2>/dev/null && pwd -P); then
+      if [[ -n "$_r" && "$_r" != "$_c" ]]; then _ceil+=("$_r"); fi
+    fi
+  done
+  # _lane_walk <dir> [<suffix>]: skip (exit 0) naming the first .git entry on
+  # <dir>'s parent chain below the ceiling; return 0 when there is none.
+  _lane_walk() {
+    local _d="$1" _c
+    while :; do
+      if [[ -e "$_d/.git" || -L "$_d/.git" ]]; then
+        _lane_skip "git found no repository but $_d/.git exists${2-}"
+      fi
+      if [[ "$_d" == "/" ]]; then return 0; fi
+      _d="${_d%/*}"
+      if [[ -z "$_d" ]]; then _d="/"; fi
+      for _c in "${_ceil[@]}"; do
+        if [[ "$_d" == "$_c" ]]; then return 0; fi
+      done
+    done
+  }
+  _lane_walk_both() {
+    if _p=$(pwd -P 2>/dev/null); then
+      if [[ -n "$_p" && "$_p" != "$PWD" ]]; then _lane_walk "$_p" "${1-}"; fi
+    fi
+    _lane_walk "$PWD" "${1-}"
+  }
+  _gd_line="${_gd_err%%$'\n'*}"
   case "$_gd_err" in
     *"not a git repository (or any"*)
-      # The walk stops where git's discovery stops: git never ascends INTO a
-      # GIT_CEILING_DIRECTORIES entry (absolute entries only; a trailing slash
-      # is tolerated), so a .git above one is a directory git was told not to
-      # read, not a repository it refused. Unset or empty → the full walk to /.
-      # git walks the PHYSICAL cwd and resolves ceiling entries, so the walk
-      # runs over both the physical (pwd -P, first) and the logical ($PWD)
-      # parent chains, and each entry counts as given and as resolved. A .git entry
-      # is tested with -e || -L (a dangling .git symlink counts). Why: codex's
-      # sandbox pulses an empty /tmp/.git (cross-repo gotchas §35), which turned
-      # the probe's ceiling'd fixtures into skips (2026-12-11 row; [20l]-[20q]).
-      _ceil=(); _craw=()
-      IFS=: read -r -a _craw <<< "${GIT_CEILING_DIRECTORIES-}" || true
-      for _c in "${_craw[@]}"; do
-        if [[ "$_c" != /* ]]; then continue; fi
-        while [[ "$_c" == */ && "$_c" != "/" ]]; do _c="${_c%/}"; done
-        _ceil+=("$_c")
-        if _r=$(cd -- "$_c" 2>/dev/null && pwd -P); then
-          if [[ -n "$_r" && "$_r" != "$_c" ]]; then _ceil+=("$_r"); fi
-        fi
-      done
-      _lane_walk() {
-        local _d="$1" _c
-        while :; do
-          if [[ -e "$_d/.git" || -L "$_d/.git" ]]; then
-            _lane_skip "git found no repository but $_d/.git exists"
-          fi
-          if [[ "$_d" == "/" ]]; then return 0; fi
-          _d="${_d%/*}"
-          if [[ -z "$_d" ]]; then _d="/"; fi
-          for _c in "${_ceil[@]}"; do
-            if [[ "$_d" == "$_c" ]]; then return 0; fi
-          done
-        done
-      }
-      # Physical chain first: it is the one git searched, so its nearest .git
-      # is the one to name.
-      if _p=$(pwd -P 2>/dev/null); then
-        if [[ -n "$_p" && "$_p" != "$PWD" ]]; then _lane_walk "$_p"; fi
-      fi
-      _lane_walk "$PWD"
+      _lane_walk_both
       ;;   # confirmed no repository → no lane; fall through
+    *"not a git repository: "*)
+      # A .git FILE whose target is gone (a moved worktree or submodule): git
+      # read it and stopped there, so name that entry (close-review round 3,
+      # [20r]); [20i]'s broken pointer in the cwd keeps its wording.
+      _lane_walk_both "; git could not open the repository for the lane lookup ($_gd_line)"
+      _lane_skip "git could not open the repository for the lane lookup ($_gd_line)"
+      ;;
     *)
-      _lane_skip "git could not open the repository for the lane lookup (${_gd_err%%$'\n'*})"
+      _lane_skip "git could not open the repository for the lane lookup ($_gd_line)"
       ;;
   esac
 fi

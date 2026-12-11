@@ -29,7 +29,8 @@
 # stdout and stderr. [20l]-[20n] cover where its non-repository walk stops: at a
 # GIT_CEILING_DIRECTORIES entry, as git's own discovery does; [20o] a dangling
 # .git symlink still counts as an entry; [20p]/[20q] the physical cwd and a
-# symlinked ceiling entry, as git resolves both.
+# symlinked ceiling entry, as git resolves both; [20r] an ancestor .git file
+# to a missing dir; [20s] a ceiling spelled link/.., resolved physically.
 #
 # Backs:
 #   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
@@ -946,6 +947,28 @@ else
   check_run "[20p] cwd through a symlink alias, .git above the physical dir, no ceiling → fail open" empty "git found no repository but $W3/outer/.git exists"
   run_hook_in "$W3/outer/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W3/ceil-link"
   check_run "[20q] ceiling names a symlink to the .git's dir → block" block empty
+fi
+# [20r] an ancestor .git FILE pointing at a missing dir (a moved worktree or
+#       submodule), no ceiling: git reports "not a git repository: …" → fail
+#       open, stderr names that .git (close-review round 3, 2026-12-11).
+# [20s] a ceiling spelled through a symlink then "..": git resolves it
+#       physically (link → outer/sub, so link/.. is outer); the .git in outer
+#       is above the ceiling → block.
+W5="$LANES/w-gitfile"
+mkdir -p "$W5/outer"
+make_phase_tree "$W5/outer/inner" 12
+printf 'gitdir: %s/nowhere\n' "$W5" > "$W5/outer/.git"
+W6="$LANES/w-dotdot"
+mkdir -p "$W6/outer/sub" "$W6/outer/.git"
+make_phase_tree "$W6/outer/sub/inner" 12
+ln -s "$W6/outer/sub" "$W6/link"
+if [[ ! -f "$W5/outer/.git" || -e "$W5/nowhere" || ! -L "$W6/link" || ! -d "$W6/outer/.git" ]]; then
+  fixture_fail "[20r]-[20s]" "gitfile / ceiling-link fixture did not take"
+else
+  RUN_NO_CEILING=1 run_hook_in "$W5/outer/inner" "/dhx:test 12"
+  check_run "[20r] ancestor .git file to a missing dir, no ceiling → fail open, stderr names it" empty "git found no repository but $W5/outer/.git exists"
+  run_hook_in "$W6/outer/sub/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W6/link/.."
+  check_run "[20s] ceiling link/.. resolves physically to outer, .git in outer → block" block empty
 fi
 
 echo
