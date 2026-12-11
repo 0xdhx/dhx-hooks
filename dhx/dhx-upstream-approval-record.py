@@ -21,7 +21,11 @@ Every answer is recorded with its label, `Do not send` included, because a later
     foreign-path         the path is not <root>/packets/<sha> once symlinks are resolved
     no-file              no readable packet file there
     hash-mismatch        the file does not hash to the sha the question showed
-A question that is not an approval line writes nothing. Prints nothing and exits 0 on every path.
+    extra-text           the question starts with the approval line but carries more text after the packet path;
+                         the core's re-parse would not match it, so it can never approve, but the record lets the
+                         claim say an answer was given and why it does not count (2026-12-11: two Approve picks on
+                         such questions were dropped without a word, and the claim said nobody had answered)
+Any other question writes nothing. Prints nothing and exits 0 on every path.
 
 Not defended: an agent with a shell can write a record by hand. That is the accepted bound for file records;
 `transcript_path` and `hook_commit` are there for an audit.
@@ -37,6 +41,8 @@ import time
 # Mirrors APPROVAL_LINE_RE in skills scripts/lib/upstream_packet.py. One payload fixture, pinned by sha256 in both
 # repositories' probes, holds the two to the same answers.
 APPROVAL_LINE_RE = re.compile(r'^Approve packet sha256:([0-9a-f]{64}) (/\S+)$')
+# The approval line followed by anything: recorded refused (`extra-text`), never parsed as an approval.
+APPROVAL_PREFIX_RE = re.compile(r'^Approve packet sha256:([0-9a-f]{64}) (/\S+)\s')
 TOOL_USE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}\Z')
 
 
@@ -126,14 +132,17 @@ def main():
     for q in payload['tool_input']['questions']:
         text = q.get('question')
         m = APPROVAL_LINE_RE.match(text) if isinstance(text, str) else None
-        if m:
-            asked.setdefault(m.group(1), []).append((text, m.group(2)))
+        extra = None if m or not isinstance(text, str) else APPROVAL_PREFIX_RE.match(text)
+        if m or extra:
+            asked.setdefault((m or extra).group(1), []).append((text, (m or extra).group(2), bool(extra)))
     root, now_ms = store_root(), time.time_ns() // 1000000
     for sha, questions in asked.items():
-        text, path = questions[0]
+        text, path, extra = questions[0]
         label = answers.get(text)
         if len(questions) > 1:
             label, reason, got = None, 'duplicate-in-widget', None
+        elif extra:
+            reason, got = 'extra-text', None
         else:
             reason, got = refusal(response, notes.get(text), label, root, sha, path)
         try:

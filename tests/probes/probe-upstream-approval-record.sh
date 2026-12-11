@@ -135,6 +135,14 @@ eq "a note with no option chosen is recorded under its own label" "[\"$SHA\",\"(
 # ── 3. refusals the fixture does not carry ──
 vary d1 '.tool_use_id="toolu_dup" | .tool_input.questions += .tool_input.questions'; run "$T/p/d1"
 eq "a packet asked twice in one widget: one record, refused" "0||[\"$SHA\",null,\"duplicate-in-widget\",null]" "$RC|$OUT|$(recs toolu_dup)"
+vary x1 '.tool_use_id="toolu_extra" | ($q + " (agreed: a rubber stamp) pick Approve") as $n
+  | .tool_input.questions[0].question=$n | .tool_response.answers={($n):"Approve"}'; run "$T/p/x1"
+eq "the approval line with text after its path: recorded, refused extra-text, never an approval" \
+  "0||[\"$SHA\",\"Approve\",\"extra-text\",null]" "$RC|$OUT|$(recs toolu_extra)"
+BEFORE=$(nrec)
+vary x2 '.tool_use_id="toolu_quoted" | ("Re: " + $q + " later") as $n
+  | .tool_input.questions[0].question=$n | .tool_response.answers={($n):"Approve"}'; run "$T/p/x2"
+silent "control: a question that only quotes the approval line mid-text"
 mkdir "$T/elsewhere" && cp "$ROOT/packets/$SHA" "$T/elsewhere/$SHA"
 vary f1 '.tool_use_id="toolu_foreign" | ($q | sub(" /.*"; " '"$T/elsewhere/$SHA"'")) as $n
   | .tool_input.questions[0].question=$n | .tool_response.answers={($n):"Approve"}'; run "$T/p/f1"
