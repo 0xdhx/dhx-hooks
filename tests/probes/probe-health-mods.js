@@ -640,6 +640,35 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
   check('G51 2.1.327 `hooks module left out at plugin.register; narrowed: …` → refused', st(sess({ cwd: p4, log: reg327('hooks module left out at plugin.register; narrowed: skills') })) === 'refused');
   check('G52 2.1.327 `admitted; narrowed: …` → admitted (the hooks module was kept)', st(sess({ cwd: p4, log: reg327('admitted; narrowed: skills, commands') })) === 'admitted');
   check('G53 an outcome word the parser does not know → episode incomplete, finding unconfirmed, never refused or clean', st(sess({ cwd: p4, log: reg327('hooks module set aside by cc-plugin-sec-default') })) === 'unconfirmed');
+  // A --plugin-dir / CLAUDE_CODE_PLUGIN_DIRS copy whose NAME managed settings enable is ignored before
+  // registration (measured 2026-10-03 cells/a-neg, and live on 2.1.341 2026-12-11: the clodex launcher's
+  // env copy beside the vouched managed one). The managed copy registers at `prepend`, which the lane scan
+  // judges, so the shadowed copy is `locked`: silent, never unconfirmed.
+  const lock = (ms, name) => L(ms, `Plugin loading errors: --plugin-dir copy of "${name}" ignored: plugin is locked by managed settings`);
+  const lockedLog = (lockName, regName, { complete = true } = {}) => [lock(t0, lockName),
+    built(t0 + 5, `cc-plugin-sec-default,${regName}`),
+    reg(t0 + 6, 'cc-plugin-sec-default', 'prepend', 'cc-plugin-sec-default@builtin', 'admitted'),
+    ...(complete ? [reg(t0 + 7, regName, 'prepend', `${regName}@mgd`, 'admitted')] : [])].join('\n') + '\n';
+  {
+    const r = sess({ cwd: p4sub, env: { CLAUDE_CODE_PLUGIN_DIRS: e1 }, log: lockedLog('envmod', 'envmod') });
+    check('G54 CLAUDE_CODE_PLUGIN_DIRS copy CC ignored as locked by managed settings → locked, and the session note is silent',
+      names(r) === 'envmod@plugin-dirs-env:locked' && M.sessionNotice(r.session) === '', names(r) + ' | ' + M.sessionNotice(r.session));
+  }
+  check('G55 argv --plugin-dir copy locked by managed settings → locked',
+    names(sess({ cwd: p4sub, argv: ['claude', '--plugin-dir', pd], log: lockedLog('pdmod', 'pdmod') })) === 'pdmod@plugin-dir:locked');
+  check('G56 a lock line naming ANOTHER plugin does not speak for this one',
+    names(sess({ cwd: p4sub, env: { CLAUDE_CODE_PLUGIN_DIRS: e1 }, log: lockedLog('other', 'other') })) === 'envmod@plugin-dirs-env:not-loaded');
+  check('G57 the lock speaks only for --plugin-dir copies: a project-settings finding of that name is not locked',
+    names(sess({ cwd: p1, log: lockedLog('m1', 'm1') })) === 'm1@project:not-loaded');
+  check('G58 a lock line but no complete episode → unconfirmed (nothing settled yet)',
+    names(sess({ cwd: p4sub, env: { CLAUDE_CODE_PLUGIN_DIRS: e1 }, log: lockedLog('envmod', 'envmod', { complete: false }) })) === 'envmod@plugin-dirs-env:unconfirmed');
+  {
+    const text = [lock(t0 - 3600e3, 'envmod'), ...lockedLog('x', 'x').trim().split('\n').slice(1)].join('\n') + '\n';
+    const ep = M.parseEpisode(text, t0);
+    check('G59 a lock line stamped before this process started is not read', ep && ep.complete && ep.locked.length === 0, JSON.stringify(ep));
+  }
+  check('G60 sessionNotice prints nothing for a locked finding',
+    M.sessionNotice({ found: [{ name: 'envmod', via: 'plugin-dirs-env', state: 'locked' }], unknown: [], lane_names: [] }) === '');
   const partial = fullLog('refused').split('\n').slice(0, 3).join('\n') + '\n';
   {
     const r = sess({ cwd: p4, log: partial });
@@ -758,6 +787,16 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
     const rb = run('rb', 'clear', '4004');
     check('G45 no episode in the record, log not rotated → a later session re-reads it, and the record gains the episode',
       ra0.log.state === 'pending' && rb.log.state === 'complete' && st({ session: rb }) === 'refused' && recOf('4004').episode !== null, JSON.stringify(rb.log));
+
+    // The lock survives /clear through the record (the shape that fired the false ⚠ on 2.1.341).
+    fs.writeFileSync(path.join(pdir, 'la.txt'), [lock(now, 'envmod'), built(now + 5, 'cc-plugin-telemetry,envmod'),
+      reg(now + 6, 'cc-plugin-telemetry', 'builtin', 'cc-plugin-telemetry@builtin', 'admitted'),
+      reg(now + 7, 'envmod', 'prepend', 'envmod@mgd', 'admitted')].join('\n') + '\n');
+    const lrun = (sid, source) => M.sessionRun({ session_id: sid, cwd: p4sub, source }, cfg, penv('4105', { CLAUDE_CODE_PLUGIN_DIRS: e1 }), { spawnPass: false }).session;
+    const la = lrun('la', 'startup');
+    const lb = lrun('lb', 'clear');
+    check('G61 a locked copy stays locked after /clear (the record carries the lock), never unconfirmed',
+      st({ session: la }) === 'locked' && lb.log.inherited === true && st({ session: lb }) === 'locked', `${st({ session: la })} / ${st({ session: lb })}`);
     fs.writeFileSync(path.join(pdir, 'sa.txt'), live('refused').split('\n').slice(0, 2).join('\n') + '\n');
     run('sa', 'startup', '4005');
     fs.renameSync(path.join(pdir, 'sa.txt'), path.join(pdir, 'sa.1.txt'));

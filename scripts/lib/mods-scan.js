@@ -373,8 +373,15 @@ function pluginVerdict(id, installed, known) {
 // and an `; narrowed: <keys>` suffix on either. A hooks module left out does not run: CC routes it
 // through the same not-loaded path as a refusal, so it folds into `refused` here.
 // States: admitted | refused | not-loaded (the episode is complete and does not list it) |
-// unconfirmed (no complete episode). Nothing that loads AFTER SessionStart is seen: hot-reload,
-// /plugin install, a dev-mods folder created mid-session.
+// locked | unconfirmed (no complete episode). Nothing that loads AFTER SessionStart is seen:
+// hot-reload, /plugin install, a dev-mods folder created mid-session.
+// LOCKED (2026-12-11, HP-077): a --plugin-dir or CLAUDE_CODE_PLUGIN_DIRS copy whose NAME managed
+// settings enable is dropped before registration — `--plugin-dir copy of "<name>" ignored: plugin
+// is locked by managed settings`, logged ahead of the episode header. Such a copy never runs: the
+// name's managed copy runs at `prepend`, which the lane scan judges (vouched → silent; otherwise it
+// is a lane name and warns there). So a complete episode whose window holds that line makes the
+// finding `locked`, which neither the note nor the status line shows. The lock lines are read
+// only between the process's start and the episode header, and travel in the process record.
 //
 // ONE LOG PER PROCESS, NOT PER SESSION (2026-10-03, CC 2.1.288). /clear and /resume hand the hook a
 // new session_id, but CC keeps appending to the log named after the id the process had first, and
@@ -517,19 +524,31 @@ const TS_RX = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) /;
 const BUILT_RX = /engine\.create:.*\$ built for (\S+)\s*$/;
 const REG_RX = /plugin\.register: (\S+) \((\w+), (\S+)\), judged by .*?: (admitted|refused|hooks module left out)\b/;
 const VERDICT = { admitted: 'admitted', refused: 'refused', 'hooks module left out': 'refused' };
+const LOCK_RX = /--plugin-dir copy of "([^"]+)" ignored: plugin is locked by managed settings/;
+// The only vectors CC's lock speaks for: it names the "--plugin-dir copy", and CC loads
+// CLAUDE_CODE_PLUGIN_DIRS through the same path ("--plugin-dir <dir> is one plugin").
+const LOCKABLE = new Set(['plugin-dir', 'plugin-dirs-env']);
 
-// The startup registration episode in a debug log's text → { complete, modules:[{name,tier,id,verdict}] }
-// or null when no episode line at or after `sinceMs` exists yet.
+// The startup registration episode in a debug log's text → { complete, modules:[{name,tier,id,verdict}],
+// locked:[name] } or null when no episode line at or after `sinceMs` exists yet. `locked` holds the
+// names of --plugin-dir copies CC ignored as locked by managed settings at THIS start: those lines
+// precede the episode header, so only lines stamped in the process's window and before it count.
 function parseEpisode(text, sinceMs) {
   const lines = text.split('\n');
+  const inWindow = (line) => {
+    if (sinceMs === null) return true;
+    const t = TS_RX.exec(line);
+    return t ? Date.parse(t[1]) >= sinceMs - 2000 : false;
+  };
   let start = -1;
   let names = null;
+  const locked = new Set();
   for (let i = 0; i < lines.length; i++) {
+    const k = LOCK_RX.exec(lines[i]);
+    if (k && inWindow(lines[i])) { locked.add(k[1]); continue; }
     const b = BUILT_RX.exec(lines[i]);
     if (!b) continue;
-    const t = TS_RX.exec(lines[i]);
-    const ms = t ? Date.parse(t[1]) : NaN;
-    if (sinceMs !== null && !(ms >= sinceMs - 2000)) continue;
+    if (!inWindow(lines[i])) { locked.clear(); continue; }
     start = i;
     names = b[1] === 'nobody' ? [] : b[1].split(',').filter(Boolean);
     break;
@@ -542,7 +561,7 @@ function parseEpisode(text, sinceMs) {
     const r = REG_RX.exec(lines[i]);
     if (r && names.includes(r[1]) && !seen.has(r[1])) seen.set(r[1], { name: r[1], tier: r[2], id: r[3], verdict: VERDICT[r[4]] });
   }
-  return { complete: names.every((n) => seen.has(n)), listed: names, modules: [...seen.values()] };
+  return { complete: names.every((n) => seen.has(n)), listed: names, modules: [...seen.values()], locked: [...locked] };
 }
 
 function logPath(env, argv, sid) {
@@ -569,7 +588,7 @@ function readEpisode(file, sinceMs) {
   try { text = fs.readFileSync(file, 'utf8'); } catch { return { state: 'unknown:read' }; }
   const ep = parseEpisode(text, sinceMs);
   if (!ep) return { state: 'pending' };
-  return ep.complete ? { state: 'complete', modules: ep.modules } : { state: 'pending' };
+  return ep.complete ? { state: 'complete', modules: ep.modules, locked: ep.locked } : { state: 'pending' };
 }
 
 // Fold the log verdict into a session result (pure: returns a new object).
@@ -578,10 +597,15 @@ function applyLog(result, log) {
   const userMods = log.state === 'complete'
     ? log.modules.filter((m) => m.tier !== 'builtin' && m.tier !== 'prepend') : [];
   const byName = new Map(userMods.map((m) => [m.name, m]));
+  // A record written before 2026-12-11 carries no `locked`: those copies stay as they were.
+  const locked = new Set(log.state === 'complete' && Array.isArray(log.locked) ? log.locked : []);
   const seen = new Set();
   r.found = result.found.map((f) => {
     seen.add(f.name);
     if (log.state !== 'complete') return { ...f, state: 'unconfirmed' };
+    // CC ignored this copy before registration: whatever runs under the name is the managed copy,
+    // which the lane scan judges (vouched → silent; otherwise a lane name, warned there).
+    if (LOCKABLE.has(f.via) && locked.has(f.name)) return { ...f, state: 'locked' };
     const m = byName.get(f.name);
     // A startup verdict cannot speak for a mod added since: absent from it is not "not loaded".
     if (!m) return { ...f, state: log.inherited ? 'unconfirmed' : 'not-loaded' };
@@ -639,7 +663,7 @@ function writeProc(file, key, { log_file = null, episode = null }) {
   const cur = readProc(file, key) || { ...key, log_file: null, episode: null };
   writeAtomic(file, { ...cur, log_file: cur.log_file || log_file, episode: cur.episode || episode, checked: Math.floor(Date.now() / 1000) });
 }
-const recordable = (ep) => (ep.state === 'complete' ? { state: 'complete', modules: ep.modules } : null);
+const recordable = (ep) => (ep.state === 'complete' ? { state: 'complete', modules: ep.modules, locked: ep.locked || [] } : null);
 
 // The deferred pass: poll the log until the episode completes or the wait runs out, then merge.
 // Only ever rewrites a result file that still names the same session and process.
