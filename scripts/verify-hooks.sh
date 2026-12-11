@@ -11,7 +11,9 @@
 # Reports:
 #   - OK      source is wired (shows the link name)
 #   - PEND    source is not on main yet (a new hook before its first commit) — informational,
-#             never a failure: nothing can deploy it until it is committed (2026-10-13)
+#             never a failure: nothing can deploy it until it is committed (2026-10-13). In the
+#             post-swap report (DHX_VERIFY_BASE): added by the revision just activated, so it
+#             reads PEND until linked. Run from a deployed copy without a base, nothing is PEND.
 #   - MISS    source is on main, no symlink resolves to its delivered copy — prints the fix
 #   - ORPHAN  symlink in hooks/ points into dhx/ or the deployed tree but the target is gone
 #   - COUNT   settings.json dhx hook command references (jq-resolved)
@@ -35,8 +37,11 @@ set -uo pipefail
 # installed. `git rev-parse --git-common-dir` returns the path to the shared .git dir
 # (absolute in worktrees, relative in the main repo); its parent is the main-repo root.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if GCD=$(git -C "$SCRIPT_DIR" rev-parse --git-common-dir 2>/dev/null); then
-  REPO="$(cd "$SCRIPT_DIR" && cd "$GCD/.." && pwd)"
+# A discovered repo counts only if it carries this script: discovery from a deployed copy (no .git)
+# walks up, and a stray ancestor .git (codex's sandbox leaves /tmp/.git) must not become REPO.
+if GCD=$(git -C "$SCRIPT_DIR" rev-parse --git-common-dir 2>/dev/null) \
+   && REPO="$(cd "$SCRIPT_DIR" && cd "$GCD/.." && pwd)" && [[ -f "$REPO/scripts/verify-hooks.sh" ]]; then
+  :
 else
   REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 fi
@@ -56,9 +61,33 @@ ORPHAN=0
 OK=0
 PENDING=0
 
-# Paths on main (the primary's HEAD), read once: a source absent from it is PEND, not MISS.
+# Which sources are already on main (unlinked → MISS) and which are new (PEND, informational), read once:
+#   1. DHX_VERIFY_BASE=<rev> [DHX_VERIFY_GIT=<repo>] — set by deploy-dhx-hooks.sh's post-swap report
+#      to the revision the swap replaced: a source absent from its tree was added by the revision just
+#      activated. An unreadable <rev> treats every source as on main (noisy beats blind).
+#   2. Else, in a git checkout, the primary's HEAD (2026-10-13).
+#   3. Else $REPO is a deployed copy (a git archive, no .git): every file in it is committed by
+#      construction, so none is PEND. Tested with -e, never git discovery, so an ancestor .git cannot
+#      answer for it. Before 2026-12-11 this case read every source as PEND, so a run from the deployed
+#      copy (the post-swap report, health.sh through a delivered link) checked orphans only and exited 0.
 declare -A ON_MAIN
-while IFS= read -r p; do ON_MAIN["$p"]=1; done < <(git -C "$REPO" ls-tree -r --name-only HEAD -- dhx dhx-plugin/plugins/dhx/hooks 2>/dev/null)
+ALL_ON_MAIN=0
+BASE_NOTE=""
+PEND_WHY="not on main yet — commit it; the trigger deploys it; then:"
+_on_main_ls() { git -C "$1" ls-tree -r --name-only "$2" -- dhx dhx-plugin/plugins/dhx/hooks 2>/dev/null; }
+if [[ -n "${DHX_VERIFY_BASE:-}" && "$DHX_VERIFY_BASE" != none ]]; then
+  if _ls=$(_on_main_ls "${DHX_VERIFY_GIT:-$REPO}" "${DHX_VERIFY_BASE}^{commit}"); then
+    while IFS= read -r p; do [[ -n "$p" ]] && ON_MAIN["$p"]=1; done <<<"$_ls"
+    PEND_WHY="added since ${DHX_VERIFY_BASE:0:12} — link it:"
+  else
+    ALL_ON_MAIN=1
+    BASE_NOTE="cannot read revision ${DHX_VERIFY_BASE:0:12} in ${DHX_VERIFY_GIT:-$REPO}: every source counts as on main"
+  fi
+elif [[ -e "$REPO/.git" ]]; then
+  while IFS= read -r p; do [[ -n "$p" ]] && ON_MAIN["$p"]=1; done < <(_on_main_ls "$REPO" HEAD)
+else
+  ALL_ON_MAIN=1
+fi
 
 # Build reverse index: canonical target -> link path, for every symlink in hooks/.
 declare -A WIRED
@@ -71,13 +100,14 @@ if [[ -d "$HOOKS_DIR" ]]; then
 fi
 
 echo "Checking dhx/*.{sh,js} wiring against ${HOOKS_DIR} (delivered tree: ${LIVE})..."
+[[ -n "$BASE_NOTE" ]] && echo "  NOTE  $BASE_NOTE"
 
 shopt -s nullglob
 for src in "$DHX_DIR"/*.sh "$DHX_DIR"/*.js "$PLUGIN_HOOKS_DIR"/*.sh; do
   rel=${src#"$REPO"/}
   name=$(basename "$src")
-  if [[ -z "${ON_MAIN[$rel]:-}" ]]; then
-    echo "  PEND  $name (not on main yet — commit it; the trigger deploys it; then: bash $REPO/scripts/deploy-dhx-hooks.sh link $rel)"
+  if (( ! ALL_ON_MAIN )) && [[ -z "${ON_MAIN[$rel]:-}" ]]; then
+    echo "  PEND  $name ($PEND_WHY bash $REPO/scripts/deploy-dhx-hooks.sh link $rel)"
     PENDING=$((PENDING+1))
     continue
   fi

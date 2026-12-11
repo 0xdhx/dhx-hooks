@@ -656,7 +656,7 @@ activate() {
   flock -u 9
   log "activated sha=$sha key=$key prev=$prev"
   settle_pending "$sha"
-  post_swap_report
+  post_swap_report "$prev"
   prune
   return 0
 }
@@ -680,15 +680,21 @@ settle_pending() {
   return 0
 }
 
-# post_swap_report — the hook-presence check moved after the swap (round finding #4): an installation
-# report on the swapped `current`, never a gate (a hook added by this revision is PEND until `link`).
+# post_swap_report <prev> — the hook-presence check moved after the swap (round finding #4): an
+# installation report on the swapped `current`, never a gate. <prev> is the revision the swap replaced:
+# a hook absent from it was added by this revision and reads PEND until `link`; any other unlinked hook
+# reads MISS (rc 1). Without it the deployed copy, having no .git, could tell neither apart: before
+# 2026-12-11 every hook read PEND and the report checked orphans only. Keeps every non-OK line, not the
+# last 20 of the whole output, which cut the PEND/MISS detail once the list outgrew it.
 post_swap_report() {
-  local out rc
+  local out rc base="${1:-none}"
   [[ -f "$DD_HOME/current/scripts/verify-hooks.sh" ]] || return 0
-  out=$(DHX_GUARDS_HOME="$DD_HOME" timeout 60 bash "$DD_HOME/current/scripts/verify-hooks.sh" 2>&1); rc=$?
-  { printf 'sha=%s\nat=%s\nrc=%s\n' "$(readlink "$DD_HOME/current")" "$(now)" "$rc"; printf '%s\n' "$out" | tail -n 20 | sed 's/^/| /'; } \
+  out=$(DHX_GUARDS_HOME="$DD_HOME" DHX_VERIFY_BASE="$base" DHX_VERIFY_GIT="$REPO" \
+        timeout 60 bash "$DD_HOME/current/scripts/verify-hooks.sh" 2>&1); rc=$?
+  { printf 'sha=%s\nbase=%s\nat=%s\nrc=%s\n' "$(readlink "$DD_HOME/current")" "$base" "$(now)" "$rc"
+    printf '%s\n' "$out" | { grep -v '^  OK ' || true; } | tail -n 60 | sed 's/^/| /'; } \
     > "$DD_HOME/.post-swap.$$" && mv -f "$DD_HOME/.post-swap.$$" "$DD_HOME/post-swap"
-  log "post-swap verify-hooks rc=$rc"
+  log "post-swap verify-hooks rc=$rc base=$base"
 }
 
 # worker — drain until nothing is left to do. One at a time (.worker.lock); systemd starts it.
@@ -1039,8 +1045,16 @@ cmd_check() {
   esac
   [[ -f "$DD_HOME/pin" && "$pstate" != PINNED ]] && say "pin       current pinned by a rollback at $(dd_kv "$DD_HOME/pin" at) (nothing newer is waiting)"
   if [[ -f "$DD_HOME/post-swap" ]]; then
-    if [[ "$(dd_kv "$DD_HOME/post-swap" rc)" == 0 ]]; then say "install   verify-hooks green after the last swap"
-    else say "install   verify-hooks rc $(dd_kv "$DD_HOME/post-swap" rc) after the last swap ($DD_HOME/post-swap) — a new hook reads PEND until: bash $SELF link dhx/<file>"; fi
+    # Counts from the report's own lines (post_swap_report keeps every non-OK one). A snapshot: a link
+    # made or removed since reads here only after the next swap, or rerun verify-hooks by hand.
+    local ps_rc ps_pend ps_miss ps_orph
+    ps_rc=$(dd_kv "$DD_HOME/post-swap" rc)
+    ps_pend=$(grep -c '^|   PEND ' "$DD_HOME/post-swap"); ps_miss=$(grep -c '^|   MISS ' "$DD_HOME/post-swap")
+    ps_orph=$(grep -c '^|   ORPHAN ' "$DD_HOME/post-swap")
+    if [[ "$ps_rc" == 0 ]]; then
+      if (( ps_pend > 0 )); then say "install   verify-hooks green after the last swap; $ps_pend hook(s) it added await: bash $SELF link <path>"
+      else say "install   verify-hooks green after the last swap"; fi
+    else say "install   verify-hooks rc $ps_rc after the last swap ($(dd_kv "$DD_HOME/post-swap" at)): $ps_miss missing, $ps_orph orphan link(s) — lines in $DD_HOME/post-swap; MISS: bash $SELF link <path>, ORPHAN: bash $SELF unlink <path>; recheck now: bash $DD_HOME/current/scripts/verify-hooks.sh"; fi
   fi
   if [[ -f "$DD_HOME/last-failure" ]]; then
     fault "failure   $(sed -n 's/^sha=//p' "$DD_HOME/last-failure" | cut -c1-12) at $(sed -n 's/^at=//p' "$DD_HOME/last-failure"): $(sed -n 's/^reason=//p' "$DD_HOME/last-failure")"

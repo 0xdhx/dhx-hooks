@@ -101,7 +101,7 @@ export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_WORKER_
 export DHX_WORKER_NO_SYSTEMD=1 DHX_WORKER_JOBS=3 DHX_DEPLOY_PROBE_JOBS=3
 export GIT_AUTHOR_NAME=p GIT_AUTHOR_EMAIL=p@invalid GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=p@invalid
 for f in scripts/deploy-dhx-hooks.sh scripts/lib/dhx-delivery.sh scripts/run-probes.sh scripts/tier-run.sh \
-         scripts/sealed-run.sh scripts/hooks/dhx-deploy-trigger.sh dhx/dhx-cgroup-cap.sh; do
+         scripts/sealed-run.sh scripts/hooks/dhx-deploy-trigger.sh dhx/dhx-cgroup-cap.sh scripts/verify-hooks.sh; do
   cp -p "$REAL/$f" "$R/$f" || { echo "FAIL fixture setup: copy $f"; exit 1; }
 done
 printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\necho ok\n' > "$R/dhx/dhx-x.sh"; chmod +x "$R/dhx/dhx-x.sh"
@@ -148,7 +148,9 @@ ck "$BASE" "$(readlink "$S/current")" "[C3] nothing activated"
 
 # ----- [D] green validates and activates ---------------------------------------------------------
 echo "=== [D] green activates ==="
-probe probe-two.sh 0; g add -A; g commit -q -m fixed; D_SHA=$(g rev-parse HEAD)
+probe probe-two.sh 0
+cp -p "$R/dhx/dhx-x.sh" "$R/dhx/dhx-y.sh"   # a hook this revision adds: the post-swap report's PEND
+g add -A; g commit -q -m fixed; D_SHA=$(g rev-parse HEAD)
 D record --no-start >/dev/null 2>&1; D worker >"$T/d.out" 2>&1
 ck green "$(verdict "$D_SHA" status)" "[D1] the verdict is green"
 ck "$D_SHA" "$(readlink "$S/current")" "[D2] and that exact commit is live"
@@ -157,6 +159,16 @@ D_DIR="$T/wstate/attempts/$(verdict "$D_SHA" last_attempt)"
   && ok "[D3] the attempt dir keeps results.tsv, verdict and summary" || bad "[D3] attempt dir" "$(ls "$D_DIR" 2>&1)"
 ck "idle $D_SHA" "$(sed -n 's/^phase=//p' "$S/worker.state") $(sed -n 's/^candidate=//p' "$S/worker.state")" "[D4] worker.state ends idle, naming the candidate"
 grep -q "activated sha=$D_SHA" "$S/deploy.log" && ok "[D5] deploy.log records the activation" || bad "[D5] activation logged"
+# [D6]-[D8] the post-swap report (2026-12-11): it judges the swapped copy, which has no .git, against
+# the revision the swap replaced. dhx-y.sh is new in D_SHA → PEND; dhx-x.sh was in BASE and has no
+# link in this HOME → MISS, rc 1. Before the fix every source read PEND and the report exited 0.
+ck "$BASE" "$(sed -n 's/^base=//p' "$S/post-swap" 2>/dev/null)" "[D6] the post-swap report names the replaced revision as its base"
+ck "1 1 1" "$(sed -n 's/^rc=//p' "$S/post-swap" 2>/dev/null) $(grep -c '^|   PEND  dhx-y\.sh (added since' "$S/post-swap" 2>/dev/null) $(grep -c '^|   MISS  dhx-x\.sh' "$S/post-swap" 2>/dev/null)" \
+  "[D7] rc 1: the added hook reads PEND, the base's unlinked hook MISS"
+# Two MISS: dhx-x.sh and dhx/dhx-cgroup-cap.sh (copied into the base above), neither linked here.
+D8_OUT=$(D check 2>/dev/null)   # captured: grep -q's early exit would SIGPIPE check under pipefail
+grep -q '^install   verify-hooks rc 1 .*: 2 missing, 0 orphan' <<<"$D8_OUT" \
+  && ok "[D8] check counts the report's MISS lines (2: dhx-x, dhx-cgroup-cap)" || bad "[D8] check install line" "$(grep '^install' <<<"$D8_OUT")"
 
 # ----- [E] a red that exists only in a private index (AC-4 cell 2) ------------------------------
 echo "=== [E] private-index landing of a red probe, worktree green ==="
