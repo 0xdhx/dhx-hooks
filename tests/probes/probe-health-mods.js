@@ -31,7 +31,11 @@
 //      (DHX_MANAGED_MODS_OWNER_UID seam: the probe's own uid) and not group/other-writable, no
 //      symlink anywhere, the id matches the plugin name, and the file set and sha256s equal the
 //      record. Each condition broken alone → found; the same fixture under another marketplace
-//      name → found; the committed config itself is what names `clodex-managed`.
+//      name → found; the committed config itself is what names `clodex` and `clodex-managed`.
+//      F36-F42 (2026-12-11): multi-build records — a kept build vouched by its own `builds` entry,
+//      an edited, unlisted or malformed kept build found while the installed one stays managed, a
+//      `builds` duplicate never rescuing the installed build, and the clodex-managed row pinned to
+//      build 3946861031ca.
 //   G. the per-session scan (2026-10-03, `--session`): every source measured to load a mod —
 //      cwd project/local settings (incl. a marketplace the same file declares), cwd
 //      .claude/skills, --add-dir settings, CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir, --settings
@@ -437,9 +441,9 @@ console.log('F. foreign managed mods (provenance-vouched: config/foreign-managed
 const ID = 'a1b2c3d4e5f6';
 const UID = typeof process.getuid === 'function' ? process.getuid() : 0;
 const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
-function foreign({ mktName = 'clodex-managed', provId = ID, pluginId = ID, extra = null, drop = null, listGone = false,
+function foreign({ mktName = 'clodex', provId = ID, pluginId = ID, extra = null, drop = null, listGone = false,
   tamper = null, chmod = null, symlinkProv = false, symlinkFile = false, symlinkRoot = false, noProv = false,
-  badFiles = false } = {}) {
+  badFiles = false, kept = null, builds, dupInstalled = false } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-mods-foreign-'));
   const mkt = path.join(base, 'opt');
   const proot = path.join(base, 'etc');
@@ -462,7 +466,29 @@ function foreign({ mktName = 'clodex-managed', provId = ID, pluginId = ID, extra
   if (extra) w(path.join(pdir, extra), 'not in the record\n');
   if (tamper) fs.appendFileSync(path.join(pdir, tamper), '// edited after the record\n');
   if (symlinkFile) { fs.rmSync(path.join(pdir, 'hooks/tag.ts')); fs.symlinkSync(path.join(base, 'tag-target.ts'), path.join(pdir, 'hooks/tag.ts')); w(path.join(base, 'tag-target.ts'), files['hooks/tag.ts']); }
-  const prov = JSON.stringify({ id: provId, previous_id: null, clodex_version: '2.23.0', source: '/pkg', installed_at: 'now', files: badFiles ? [] : rec });
+  // kept: {id, tamper, notListed} — a second, earlier build the owner keeps enabled in the same
+  // marketplace, recorded under `builds` (2026-12-11 multi-build format). `builds` overrides the
+  // whole field; dupInstalled records the installed build's CURRENT (edited) bytes under builds[provId].
+  const knames = [];
+  let bld;
+  if (kept) {
+    const kname = `clodex-${kept.id}`;
+    knames.push(kname);
+    const kfiles = { ...files, '.claude-plugin/plugin.json': JSON.stringify({ name: kname }), 'env.sh': 'export CLODEX_MOD_ID=' + kept.id + '\n' };
+    const krec = {};
+    for (const [rel, body] of Object.entries(kfiles)) { w(path.join(mkt, kname, rel), body); krec[rel] = sha(body); }
+    if (kept.tamper) fs.appendFileSync(path.join(mkt, kname, kept.tamper), '// edited after the record\n');
+    bld = { [provId]: { files: rec } };
+    if (!kept.notListed) bld[kept.id] = { files: krec };
+    w(path.join(mkt, '.claude-plugin', 'marketplace.json'), { name: mktName, plugins: [name, kname].map((n) => ({ name: n, source: `./${n}` })) });
+  }
+  if (dupInstalled) {
+    const disk = {};
+    for (const rel of Object.keys(files)) disk[rel] = sha(fs.readFileSync(path.join(pdir, rel)));
+    bld = { ...(bld || {}), [provId]: { files: disk } };
+  }
+  if (builds !== undefined) bld = builds;
+  const prov = JSON.stringify({ id: provId, clodex_version: '2.24.0', source: '/pkg', installed_at: 'now', files: badFiles ? [] : rec, ...(bld !== undefined ? { builds: bld } : {}) });
   const provPath = path.join(mkt, '.dhx-clodex-mod.json');
   if (!noProv) {
     if (symlinkProv) { w(path.join(base, 'prov-target.json'), prov); fs.symlinkSync(path.join(base, 'prov-target.json'), provPath); }
@@ -475,7 +501,7 @@ function foreign({ mktName = 'clodex-managed', provId = ID, pluginId = ID, extra
   w(path.join(proot, 'managed-settings.json'), ON);
   w(path.join(proot, 'managed-settings.d', '57-clodex-mod.json'), {
     extraKnownMarketplaces: { [mktName]: { source: { source: 'directory', path: mkt }, autoUpdate: false } },
-    enabledPlugins: { [`${name}@${mktName}`]: true },
+    enabledPlugins: Object.fromEntries([name, ...knames].map((n) => [`${n}@${mktName}`, true])),
   });
   const lock = path.join(base, 'managed-mods.lock');
   w(lock, { plugins: {} });
@@ -516,8 +542,32 @@ fcase('F32 provenance `files` not an object → found', { badFiles: true });
 }
 {
   const r = frun({ mktName: 'other-managed' });
-  check('F34 the same well-formed fixture under a marketplace the config does not name → found (only clodex-managed is foreign)',
+  check('F34 the same well-formed fixture under a marketplace the config does not name → found (only clodex and clodex-managed are foreign)',
     same(r, { found: ['clodex-' + ID], unknown: [], managed: [] }), JSON.stringify(r));
+}
+// F36-F42 (2026-12-11): multi-build records. The owner keeps an earlier build enabled while running
+// sessions use it and records it under `builds`; each build is checked against exactly ONE record.
+const K = 'b2c3d4e5f6a1';
+const KN = `clodex-${K}`;
+const both = (label, opts, want) => { const r = frun(opts); check(label, same(r, want), JSON.stringify(r)); };
+both('F36 a kept build recorded under builds → managed beside the installed build (positive control)',
+  { kept: { id: K } }, { found: [], unknown: [], managed: [FN, KN] });
+both('F37 a kept build with a file edited after its record → found; the installed build stays managed',
+  { kept: { id: K, tamper: 'hooks/register.ts' } }, { found: [KN], unknown: [], managed: [FN] });
+both('F38 a kept build the record does not list (neither id nor builds) → found',
+  { kept: { id: K, notListed: true } }, { found: [KN], unknown: [], managed: [FN] });
+both('F39 builds not an object (an array) → the kept build is found; the installed build still managed (malformed builds touch only the kept path)',
+  { kept: { id: K }, builds: [] }, { found: [KN], unknown: [], managed: [FN] });
+both('F40 a builds entry that is not an object → found',
+  { kept: { id: K }, builds: { [ID]: {}, [K]: 'x' } }, { found: [KN], unknown: [], managed: [FN] });
+both('F41 the installed build fails its own record; a builds duplicate matching its edited bytes does not rescue it → found',
+  { tamper: 'hooks/register.ts', dupInstalled: true }, { found: [FN], unknown: [], managed: [] });
+{
+  const pinned = 'clodex-3946861031ca';
+  const a = frun({ mktName: 'clodex-managed' });
+  const b = frun({ mktName: 'clodex-managed', provId: '3946861031ca', pluginId: '3946861031ca' });
+  check('F42 the clodex-managed row is pinned to build 3946861031ca: another build there → found, that build → managed',
+    same(a, FOUND) && same(b, { found: [], unknown: [], managed: [pinned] }), JSON.stringify([a, b]));
 }
 {
   const m = foreign();
