@@ -15,6 +15,11 @@
 # 2026-10-09: the "keep exact commands, flags, paths, schemas and config values verbatim" line was
 # removed (pre-registered retention rerun, Δ −0.0125 → remove band) and the sentinel bumped to v2 —
 # see study D1 and docs/decisions.md 2026-10-09.
+# 2026-12-11: the "never refer to the analysis block" line was removed and the sentinel bumped to v3.
+# CC 2.1.341 fixed anthropics/claude-code#97284: its compaction prompt asks for "a <summary> block"
+# only and no longer has the model draft an <analysis> block (live request capture, operator
+# ruling — docs/decisions.md 2026-12-11). `pre` now asks for the sentinel alone, which keeps this
+# undocumented channel measured for the next instruction that needs it.
 #
 # MODES (one file so the sentinel is spelled once — INVARIANT: `pre` asks for exactly the
 # SENTINEL that `post` looks for; probe-compact-summary-instructions.sh asserts both):
@@ -54,9 +59,8 @@
 # Opt-outs — `pre` prints nothing when either is set, so a measurement's compactions are not perturbed
 # by text it did not declare; `post` tags the row optout:true and `check` skips it:
 #   QW_CELL=1                a measured quota cell (qw-call.sh).
-#   DHX_COMPACT_INSTR_OFF=1  anything that studies UNINSTRUCTED summaries — a repro of the "summary cites
-#                            the stripped analysis block" defect (this instruction suppresses exactly that),
-#                            a compaction-fidelity baseline, the live observer's negative leg.
+#   DHX_COMPACT_INSTR_OFF=1  anything that studies UNINSTRUCTED summaries — a compaction-fidelity
+#                            baseline, the live observer's negative leg.
 #
 # State: ${DHX_COMPACT_INSTR_STATE_DIR:-~/.cache/dhx/compact-instructions}/{log.jsonl,warned}.
 # Machine-wide on purpose: every CCS lane loads the same plugin, so a lane-local view would only
@@ -64,7 +68,7 @@
 
 set -uo pipefail
 
-SENTINEL='[dhx:precompact-v2]'  # v1 (2026-09-25..10-09) also asked for verbatim specifics
+SENTINEL='[dhx:precompact-v3]'  # v2 (2026-10-09..12-11) also forbade citing the analysis block; v1 also asked for verbatim specifics
 CHECK_N=5
 STATE_DIR="${DHX_COMPACT_INSTR_STATE_DIR:-$HOME/.cache/dhx/compact-instructions}"
 LOG="$STATE_DIR/log.jsonl"
@@ -77,9 +81,7 @@ case "$mode" in
     cat >/dev/null 2>&1 || true
     [ "${QW_CELL:-}" = "1" ] && exit 0
     [ "${DHX_COMPACT_INSTR_OFF:-}" = "1" ] && exit 0
-    printf '%s\n' \
-      "Never refer to the analysis block: it is deleted before the summary is used, so copy anything you need from it into the summary." \
-      "End the summary with the line ${SENTINEL} on its own."
+    printf '%s\n' "End the summary with the line ${SENTINEL} on its own."
     ;;
   post)
     input=$(cat 2>/dev/null) || input=""

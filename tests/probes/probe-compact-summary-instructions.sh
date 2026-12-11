@@ -54,8 +54,7 @@ chk() { if [ "$2" = "$3" ]; then echo "OK   $1"; pass=$((pass+1)); else echo "FA
 PRE=$(printf '{"hook_event_name":"PreCompact","trigger":"auto"}' | bash "$SCRIPT" pre); RC=$?
 chk "V-PRE exit-0" "$RC" "0"
 [ -n "$PRE" ] || { echo "PROBE ERROR: pre produced no output — every assertion below would be vacuous"; exit 2; }
-WANT_PRE='Never refer to the analysis block: it is deleted before the summary is used, so copy anything you need from it into the summary.
-End the summary with the line [dhx:precompact-v2] on its own.'
+WANT_PRE='End the summary with the line [dhx:precompact-v3] on its own.'
 chk "V-PRE exact instruction text" "$PRE" "$WANT_PRE"
 QW=$(printf '{}' | QW_CELL=1 bash "$SCRIPT" pre); RC=$?
 chk "V-PRE QW_CELL=1 silent" "${QW:-<empty>}" "<empty>"
@@ -64,7 +63,7 @@ OFF=$(printf '{}' | DHX_COMPACT_INSTR_OFF=1 bash "$SCRIPT" pre); RC=$?
 chk "V-PRE DHX_COMPACT_INSTR_OFF=1 silent" "${OFF:-<empty>}" "<empty>"
 chk "V-PRE DHX_COMPACT_INSTR_OFF=1 exit-0" "$RC" "0"
 NOSTDIN=$(bash "$SCRIPT" pre </dev/null | wc -l)
-chk "V-PRE no stdin still prints 2 lines" "$NOSTDIN" "2"
+chk "V-PRE no stdin still prints 1 line" "$NOSTDIN" "1"
 
 # --- V-INV: pre's own output, handed back as the summary, must register as a hit ---
 SUMMARY_WITH=$(printf 'Summary:\n1. stuff\n%s\n' "$(printf '%s\n' "$PRE" | tail -n 1 | sed -E 's/^End the summary with the line (.*) on its own\.$/\1/')")
@@ -94,7 +93,7 @@ hit 5; for t in 6 7 8 9; do miss $t; done
 chk "V-CHECK a hit inside the last five → silent" "$(bash "$SCRIPT" check)" ""
 miss 10
 W=$(bash "$SCRIPT" check); RC=$?
-chk "V-CHECK five misses → one warning line" "$(printf '%s\n' "$W" | grep -c '^⚠ compaction summaries: the last 5 lack \[dhx:precompact-v2\]')" "1"
+chk "V-CHECK five misses → one warning line" "$(printf '%s\n' "$W" | grep -c '^⚠ compaction summaries: the last 5 lack \[dhx:precompact-v3\]')" "1"
 chk "V-CHECK exit-0 when warning" "$RC" "0"
 chk "V-CHECK same newest record → no repeat" "$(bash "$SCRIPT" check)" ""
 miss 11
