@@ -13,7 +13,7 @@
 #    UNMEASURED.
 #      FAIL  a matcher whose firing differs from the selector (or, for a vector, from its fixture
 #            expectation) — named, with which side said what. Negative controls (Write, lowercase bash,
-#            an MCP-shaped regex, …) are cells like any other.
+#            an MCP-shaped regex, …) are cells like any other. Also FAIL: no network namespace (below).
 #      SKIP  UNMEASURED: the CLI timed out, the fake API was never hit, no startup marker, or no
 #            PostToolUse result for the served call. Never a pass, never a fail; no cell is counted.
 # 2. Backs: operator pick "Local fake-API differential" (2026-12-10,
@@ -25,7 +25,11 @@
 #    ${CC_VERSIONS_DIR:-~/.local/share/claude/versions}. Seams (mutation runs): MRL_VECTORS (vector file),
 #    MRL_ROUTES_SOURCE (the file BASH_MATCHER_FILTER is lifted from), MRL_CLI_TIMEOUT (seconds, default 60).
 #
-# SAFE_FOR_LIVE: yes   (launches the selected CC executable under a minimal explicit env: a mktemp HOME,
+# SAFE_FOR_LIVE: yes   (runs the whole harness, fake API and CLI, inside `unshare -rn`: a user + network
+#                       namespace whose only interface is loopback, brought up first. Checked before the
+#                       run — loopback connects, an outbound connect gets ENETUNREACH — and a refused
+#                       namespace FAILS the probe, never runs it un-isolated (2026-12-11 row). Inside it,
+#                       launches the selected CC executable under a minimal explicit env: a mktemp HOME,
 #                       CLAUDE_CONFIG_DIR, TMPDIR and project, ANTHROPIC_BASE_URL on a kernel-picked
 #                       127.0.0.1 port served by tests/probes/lib/matcher-routing-live-api.py, the dummy
 #                       credential ANTHROPIC_API_KEY=local-fixture, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1,
@@ -80,7 +84,37 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/probe-mrl.XXXXXX") || { echo "FAIL fixture setu
 trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/work" || { echo "FAIL fixture setup: mkdir $TMP/work"; exit 1; }
 
-out=$(python3 "$HARNESS" run --exe "$EXE" --label "$LIVE" --work "$TMP/work" --vectors "$VECTORS" \
+# No route out: the fake API and the CLI share one `unshare -rn` namespace (loopback only, brought up
+# first — it starts DOWN, and a CLI that cannot reach the fake API only SKIPs, silently). The check runs
+# in a namespace built by the same wrapper; 192.0.2.1 is TEST-NET-1, so even a broken namespace sends
+# nothing anywhere real (it times out instead of ENETUNREACH, and fails). Precedent:
+# probe-mods-log-episode-live.sh (decisions.md 2026-10-03).
+netns() { unshare -rn sh -c 'ip link set lo up || exit 97; exec "$@"' netns "$@"; }
+NETNS_CHECK='
+import errno, socket, sys
+try:
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)
+    socket.create_connection(s.getsockname(), timeout=2).close()
+except OSError as e:
+    print(f"loopback unreachable inside the namespace: {e!r}"); sys.exit(3)
+try:
+    socket.create_connection(("192.0.2.1", 443), timeout=2)
+except OSError as e:
+    if e.errno == errno.ENETUNREACH:
+        print("isolated"); sys.exit(0)
+    print(f"outbound connect failed with {e!r}, not ENETUNREACH"); sys.exit(3)
+print("outbound connect SUCCEEDED"); sys.exit(3)'
+for tool in unshare ip; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "FAIL PROBE ERROR: $tool is required for network isolation — not running un-isolated"; fail=$((fail+1)); summary; exit 1; }
+done
+iso=$(netns python3 -I -c "$NETNS_CHECK" 2>&1); iso_rc=$?
+if [ "$iso_rc" -ne 0 ] || [ "$iso" != isolated ]; then
+  case "$iso_rc" in 97) why="ip link set lo up failed" ;; 3) why="$iso" ;; *) why="unshare -rn refused (rc $iso_rc): $(tr '\n' ' ' <<<"$iso" | head -c 200)" ;; esac
+  echo "FAIL PROBE ERROR: no network isolation — $why — not running un-isolated"; fail=$((fail+1)); summary; exit 1
+fi
+echo "OK   [netns] isolation checked: loopback up, outbound connect ENETUNREACH (counted on a measured run)"
+
+out=$(netns python3 "$HARNESS" run --exe "$EXE" --label "$LIVE" --work "$TMP/work" --vectors "$VECTORS" \
         --routes-source "$ROUTES" --timeout "$TIMEOUT_S" \
         --manifest "$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json" --manifest "$REPO/config/settings.json" 2>&1); rc=$?
 printf '%s\n' "$out"
@@ -93,5 +127,7 @@ case "$rc" in
   1) [ "$fail" -gt 0 ] || { echo "FAIL PROBE ERROR: harness exit 1 with no FAIL line"; fail=$((fail+1)); } ;;
   *) [ "$fail" -gt 0 ] || { echo "FAIL PROBE ERROR: harness exit $rc"; fail=$((fail+1)); } ;;
 esac
+# The isolation line counts only on a measured run: an UNMEASURED SKIP stays 0 passed.
+[ "$rc" -ne 4 ] && pass=$((pass+1))
 summary
 [ "$fail" -eq 0 ]
