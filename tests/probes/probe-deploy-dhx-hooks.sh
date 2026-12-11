@@ -59,6 +59,9 @@
 #       while current is still absent, then ends with the worker timer enabled (a stateful systemctl
 #       stub; no real user manager), the trigger linked, every link through current and check exiting
 #       0; stage then refuses, and a commit is recorded by the installed trigger
+#   [X] scripts/install-dhx-tools.sh: creates the ~/.claude/dhx-tools link when absent, a rerun changes nothing,
+#       a foreign link, a dangling link and a real file are refused and left untouched, a linked worktree is
+#       refused; stage refuses before any hook link when it does ([W8b]: stage made the link)
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -111,6 +114,7 @@ export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=p
 
 cp -p "$REAL/scripts/deploy-dhx-hooks.sh" "$R/scripts/" && cp -p "$REAL/scripts/lib/dhx-delivery.sh" "$R/scripts/lib/" \
   && cp -p "$REAL/scripts/hooks/dhx-deploy-trigger.sh" "$R/scripts/hooks/" && cp -p "$REAL/scripts/first-activation.sh" "$R/scripts/" \
+  && cp -p "$REAL/scripts/install-dhx-tools.sh" "$REAL/scripts/dhx-upstream-bypass.sh" "$R/scripts/" \
   || { echo "FAIL fixture setup: copying the code under test"; exit 1; }
 
 # The guard ends in an if-block, so cutting its last 12 bytes ("fi\nexit 0\n") leaves it unparseable.
@@ -638,6 +642,8 @@ for f in "$R2"/dhx/*.sh "$R2"/dhx/*.js "$R2"/dhx-plugin/plugins/dhx/hooks/*.sh; 
   [[ "$(readlink "$H2/.claude/hooks/${f##*/}")" == "$f" ]] && n_staged=$((n_staged + 1))
 done
 [[ $n_want -gt 0 && $n_staged -eq $n_want ]] && ok "[W8] every hook file is linked into the checkout ($n_staged)" || bad "[W8] staged links" "$n_staged of $n_want"
+ck "$R2/scripts/dhx-upstream-bypass.sh" "$(readlink -f "$H2/.claude/dhx-tools/dhx-upstream-bypass.sh" 2>/dev/null)" \
+  "[W8b] stage linked ~/.claude/dhx-tools/dhx-upstream-bypass.sh to the checkout's script (install-dhx-tools.sh)"
 WF deliver >"$T/w9.out" 2>&1; rc=$?
 ck 0 "$rc" "[W9] deliver exits 0$( [ $rc -ne 0 ] && printf ' — %s' "$(tail -c 400 "$T/w9.out")")"
 W2SHA=$(git -C "$R2" rev-parse refs/heads/main)
@@ -658,5 +664,44 @@ WF stage >"$T/w16.out" 2>&1; rc=$?
 echo '{"k": 2}' > "$R2/config/fixture.json"; W git commit -q -am w-after
 w_recorded() { [[ "$(sed -n 's/^sha=//p' "$S2/desired" 2>/dev/null)" == "$(git -C "$R2" rev-parse refs/heads/main)" ]]; }
 wait_for 20 w_recorded && ok "[W17] a commit after delivery is recorded by the installed trigger" || bad "[W17] trigger records" "desired=$(sed -n 's/^sha=//p' "$S2/desired" 2>/dev/null)"
+
+# [X] -----------------------------------------------------------------------------------------
+# scripts/install-dhx-tools.sh on its own (the link brief's bars, 2026-11-06): create when absent, leave a
+# link to this checkout's script alone, refuse and leave untouched anything else, refuse a linked worktree;
+# and stage refusing before it links any hook when the installer refuses.
+echo "=== [X] install-dhx-tools.sh: the ~/.claude/dhx-tools links this repo owns ==="
+H3="$T/x-home" XL="$T/x-home/.claude/dhx-tools/dhx-upstream-bypass.sh" XSRC="$R2/scripts/dhx-upstream-bypass.sh"
+mkdir -p "$H3" || { echo "FAIL fixture setup: [X] home"; exit 1; }
+XI() { ( cd "$T" && HOME="$1" bash "$R2/scripts/install-dhx-tools.sh" ); }
+XI "$H3" >"$T/x1.out" 2>&1; rc=$?
+[[ $rc -eq 0 && -L "$XL" && "$(readlink -f "$XL")" == "$XSRC" ]] && grep -q '0 present, 1 created' "$T/x1.out" \
+  && ok "[X1] absent: the link is created and resolves to the checkout's script" || bad "[X1] create" "rc=$rc link=$(readlink "$XL" 2>&1) $(head -c 300 "$T/x1.out")"
+x_before="$(stat -c '%i %Y' "$XL" 2>/dev/null) $(readlink "$XL")"
+XI "$H3" >"$T/x2.out" 2>&1; rc=$?
+[[ $rc -eq 0 && "$(stat -c '%i %Y' "$XL" 2>/dev/null) $(readlink "$XL")" == "$x_before" ]] && grep -q '1 present, 0 created' "$T/x2.out" \
+  && ok "[X2] a rerun changes nothing (same inode, mtime and target)" || bad "[X2] idempotent" "rc=$rc $(head -c 300 "$T/x2.out")"
+echo other > "$T/elsewhere/other.sh"
+x_refuses() {  # <case> <what> — the installer exits 1, says REFUSED, and leaves the occupant as it was
+  local want; want="$(stat -c '%i %Y' "$XL" 2>/dev/null) $(readlink "$XL" 2>/dev/null) $(cat "$XL" 2>/dev/null | head -c 40)"
+  XI "$H3" >"$T/x.out" 2>&1; local rc=$?
+  [[ $rc -eq 1 ]] && grep -q 'REFUSED' "$T/x.out" && grep -q "$XL" "$T/x.out" \
+    && [[ "$(stat -c '%i %Y' "$XL" 2>/dev/null) $(readlink "$XL" 2>/dev/null) $(cat "$XL" 2>/dev/null | head -c 40)" == "$want" ]] \
+    && ok "$1 $2: refused with the path named, left untouched" || bad "$1 $2" "rc=$rc $(head -c 300 "$T/x.out")"
+}
+rm -f "$XL"; ln -s "$T/elsewhere/other.sh" "$XL"; x_refuses "[X3]" "a link to another file"
+rm -f "$XL"; ln -s "$T/elsewhere/gone.sh" "$XL"; x_refuses "[X4]" "a dangling link"
+rm -f "$XL"; echo 'real content' > "$XL"; x_refuses "[X5]" "a real file"
+git -C "$R2" worktree add -q "$T/x-lane" 2>/dev/null || { echo "FAIL fixture setup: [X6] worktree"; exit 1; }
+H4="$T/x-home2"; mkdir -p "$H4"
+( cd "$T" && HOME="$H4" bash "$T/x-lane/scripts/install-dhx-tools.sh" ) >"$T/x6.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'linked worktree' "$T/x6.out" && [[ ! -e "$H4/.claude/dhx-tools/dhx-upstream-bypass.sh" ]] \
+  && ok "[X6] from a linked worktree it refuses and links nothing" || bad "[X6] worktree refusal" "rc=$rc $(head -c 300 "$T/x6.out")"
+# [X7] stage on a fresh host whose dhx-tools link is foreign: refuses at step 2, before any hook link.
+R3="$T/x-repo" H5="$T/x-home3"; git clone -q "$R" "$R3" && mkdir -p "$H5/.claude/dhx-tools" \
+  && ln -s "$T/elsewhere/other.sh" "$H5/.claude/dhx-tools/dhx-upstream-bypass.sh" || { echo "FAIL fixture setup: [X7]"; exit 1; }
+( cd "$R3" && HOME="$H5" CLAUDE_CONFIG_DIR="$H5/.claude" DHX_GUARDS_HOME="$H5/.local/share/dhx-guards" \
+    bash "$R3/scripts/first-activation.sh" stage ) >"$T/x7.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'install-dhx-tools.sh refused' "$T/x7.out" && [ -z "$(ls -A "$H5/.claude/hooks" 2>/dev/null)" ] \
+  && ok "[X7] stage stops on the installer's refusal and links no hook" || bad "[X7] stage on a foreign tools link" "rc=$rc $(tail -c 400 "$T/x7.out")"
 
 finish

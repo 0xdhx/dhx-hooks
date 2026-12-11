@@ -11,7 +11,8 @@
 # docs/decisions.md):
 #
 #   stage     the hooks go live from this clean checkout of main: preflight, the pre-swap smoke probe
-#             on the checkout itself, then a ~/.claude/hooks link for every hook file, into the repo
+#             on the checkout itself, this repo's ~/.claude/dhx-tools links (scripts/install-dhx-tools.sh),
+#             then a ~/.claude/hooks link for every hook file, into the repo
 #             (deploy-dhx-hooks.sh link, staged mode). The next wrapped launch's pre-launch heal
 #             registers the dhx plugin from the checkout, so sessions are guarded from the first one.
 #   (between) provision the host in those guarded sessions: CCS lanes, scripts/install-plugin.sh,
@@ -76,9 +77,13 @@ cmd_stage() {
   dd_active && die "delivery is already cut over ($DD_HOME/cutover.tsv); nothing to stage"
   [[ "$(git -C "$REPO" symbolic-ref -q --short HEAD)" == main ]] || die "$REPO is not on main (staged hooks run its working tree)"
   [[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]] || die "$REPO has uncommitted changes (staged hooks would run them); commit or restore them first"
-  step "1/2 smoke probe on the checkout ($(git -C "$REPO" rev-parse --short HEAD))"
+  step "1/3 smoke probe on the checkout ($(git -C "$REPO" rev-parse --short HEAD))"
   bash "$D" probe "$REPO" || fail "the checkout failed the pre-swap smoke probe; nothing linked. Fix it on main, pull, re-run stage"
-  step "2/2 link every hook into the checkout (staged)"
+  # The tools this repo owns, which the tier's probes reach through ~/.claude/dhx-tools (the bypass link,
+  # probe-gh-issue-write.sh [38]). Before the hook links, so a refusal leaves nothing half-staged.
+  step "2/3 link this repo's tools into ~/.claude/dhx-tools"
+  bash "$SELF_ROOT/scripts/install-dhx-tools.sh" || fail "install-dhx-tools.sh refused (above); nothing else linked. Clear what it names and re-run stage"
+  step "3/3 link every hook into the checkout (staged)"
   local rel n=0 out
   mkdir -p "$HD" || fail "cannot create $HD"
   while IFS= read -r rel; do
