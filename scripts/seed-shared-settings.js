@@ -34,9 +34,10 @@
 // Exit:  0 done (or unchanged) · 1 refused or a check failed (it says which) · 2 usage
 // Test seams: DHX_SEED_SNAPSHOT, DHX_SEED_INVENTORY (default: this checkout's config/ files).
 // Probe: tests/probes/probe-deploy-dhx-hooks.sh [Y1]-[Y13].
-//
-// presteer-evidence: reports/2026-12-11-presteer-fresh-host-prereqs-evidence/presteer-release-1.json
 'use strict';
+/*
+presteer-evidence: reports/2026-12-11-presteer-fresh-host-prereqs-evidence/presteer-release-1.json
+*/
 const fs = require('fs');
 const path = require('path');
 const os = require('os');

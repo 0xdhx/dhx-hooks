@@ -28,9 +28,10 @@
 #
 # Exit: 0 every entry present or created · 1 a refusal or a guard (it says which).
 # Probe: tests/probes/probe-deploy-dhx-hooks.sh [W8b] and [X1]-[X7].
-#
-# presteer-evidence: reports/2026-12-11-presteer-fresh-host-prereqs-evidence/presteer-release-1.json
 set -euo pipefail
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-11-presteer-fresh-host-prereqs-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 TAG=install-dhx-tools
 # The tools this repo owns: "<source, repo-relative>:<name under ~/.claude/dhx-tools>".
