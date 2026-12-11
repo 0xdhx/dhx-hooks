@@ -1,14 +1,24 @@
 {
   "version": 1,
-  "_about": "Managed-settings surfaces another repo installs and owns. Exact names only, never patterns. deploy-managed-mods.sh check reports each listed drop-in as owned elsewhere (not drift); mods-scan.js vouches a mod from a listed marketplace only against the owner's root-owned provenance file, read from the marketplace directory managed settings declare. docs/decisions.md 2026-12-10 'Foreign managed surfaces'.",
+  "_about": "Managed-settings surfaces another repo installs and owns. Exact names only, never patterns. deploy-managed-mods.sh check reports each listed drop-in as owned elsewhere (not drift); mods-scan.js vouches a mod from a listed marketplace only against the owner's root-owned provenance file, read from the marketplace directory managed settings declare. docs/decisions.md 2026-12-10 'Foreign managed surfaces'. Two clodex rows (2026-12-11, docs/decisions.md 'Foreign clodex mod: multi-build records'): `clodex` (/opt/clodex, every build its owner keeps enabled, vouched per build) and `clodex-managed` (/opt/clodex-mod, the pre-2.24.0 copy, pinned to its one build, no drop-in of its own) until the owner removes that copy; a schedule item retires the second row.",
   "owners": [
     {
       "owner": "cross-repo scripts/clodex-mod",
-      "dropins": ["57-clodex-mod.json"],
-      "marketplace": "clodex-managed",
+      "dropins": [
+        "57-clodex-mod.json"
+      ],
+      "marketplace": "clodex",
       "provenance": ".dhx-clodex-mod.json",
       "plugin_prefix": "clodex-",
       "id_pattern": "^[0-9a-f]{12}$"
+    },
+    {
+      "owner": "cross-repo scripts/clodex-mod (pre-2.24.0 copy at /opt/clodex-mod, kept while sessions started on it run)",
+      "dropins": [],
+      "marketplace": "clodex-managed",
+      "provenance": ".dhx-clodex-mod.json",
+      "plugin_prefix": "clodex-",
+      "id_pattern": "^3946861031ca$"
     }
   ]
 }

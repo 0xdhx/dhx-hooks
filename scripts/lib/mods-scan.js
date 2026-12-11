@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 'use strict';
+/*
+presteer-evidence: reports/2026-12-11-presteer-clodex-multibuild-provenance-evidence/presteer-release-1.json
+*/
 // mods-scan.js — does any plugin enabled in THIS lane ship a Claude Code mod?
 //
 // A mod is a plugin hooks file naming `"modules": [...]`: in-process TypeScript hooks that
@@ -43,15 +46,21 @@
 // mod-policy.js) and DHX_MANAGED_MODS_LOCK (the lock).
 //
 // FOREIGN MANAGED MODS (2026-12-10, docs/decisions.md "Foreign managed surfaces"). A managed mod
-// another repo installs (config/foreign-managed.json: today cross-repo's clodex mod, marketplace
-// `clodex-managed`) changes build id with each upstream release, so it can have no committed lock
-// row. Its second vouching path is the owner's provenance file, read from the marketplace
-// directory managed settings declare (`<that dir>/<provenance>`). The mod is `managed` only when
-// ALL hold: the provenance file, the plugin folder and every entry under it are lstat'd regular
-// files / directories (no symlink anywhere) owned by uid 0 and not group/other-writable; the
-// provenance `id` matches the config's `id_pattern` and the plugin name is `<plugin_prefix><id>`;
-// the set of regular files under the folder equals the provenance `files` keys exactly; and each
-// file's sha256 equals its recorded hex. Anything else stays `found`. Root ownership is what makes
+// another repo installs (config/foreign-managed.json: cross-repo's clodex mod, marketplace `clodex`
+// at /opt/clodex, plus a row pinned to the pre-2.24.0 copy `clodex-managed` while it drains)
+// changes build id with each upstream release, so it can have no committed lock row. Its second
+// vouching path is the owner's provenance file, read from the marketplace directory managed
+// settings declare (`<that dir>/<provenance>`). The mod is `managed` only when ALL hold: the
+// provenance file, the plugin folder and every entry under it are lstat'd regular files /
+// directories (no symlink anywhere) owned by uid 0 and not group/other-writable; the plugin is
+// named `<plugin_prefix><id>` with <id> and the provenance `id` both matching the config's
+// `id_pattern`; the folder's regular files equal ONE record's keys exactly and each sha256 equals
+// its hex. The record (2026-12-11, multi-build): for <id> == provenance `id` (the installed build)
+// it is `files`, only; for any other <id> (an earlier build the owner keeps enabled while running
+// sessions use it) it is `builds[<id>].files`, only. One record per build, never a fallback from
+// one to the other, so a duplicate entry cannot pass a build its own record fails; a record with
+// no `builds` (the single-build format) still vouches its installed build. Anything else stays
+// `found`. Root ownership is what makes
 // the record worth trusting: only root could have written both it and the bytes it names. Seam:
 // DHX_MANAGED_MODS_OWNER_UID (digits; the uid to require instead of 0), for probes, which cannot
 // chown to root; anything not all digits is ignored.
@@ -194,6 +203,8 @@ function readForeign(foreignPath) {
   } catch { return []; }
 }
 
+const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 // An lstat result owned by `uid` and not group/other-writable.
 function rootOnly(st, uid) {
   return st.uid === uid && (st.mode & 0o022) === 0;
@@ -210,13 +221,24 @@ function provenanceVouch(m, owner, uid) {
     const pst = fs.lstatSync(provPath);
     if (!pst.isFile() || !rootOnly(pst, uid)) return false;
     const prov = JSON.parse(fs.readFileSync(provPath, 'utf8'));
-    if (!prov || typeof prov.id !== 'string' || !new RegExp(owner.id_pattern).test(prov.id)) return false;
-    if (m.name !== owner.plugin_prefix + prov.id) return false;
-    const want = prov.files;
-    if (!want || typeof want !== 'object' || Array.isArray(want)) return false;
+    const idRe = new RegExp(owner.id_pattern);
+    if (!prov || typeof prov.id !== 'string' || !idRe.test(prov.id)) return false;
+    if (!m.name.startsWith(owner.plugin_prefix)) return false;
+    const id = m.name.slice(owner.plugin_prefix.length);
+    if (!idRe.test(id)) return false;
+    // INVARIANT: exactly one record per build — the installed build against `files`, a kept build
+    // against its own `builds` entry — never a second record after the first fails.
+    let want;
+    if (id === prov.id) want = prov.files;
+    else {
+      const b = prov.builds;
+      if (!plainObject(b) || !Object.prototype.hasOwnProperty.call(b, id) || !plainObject(b[id])) return false;
+      want = b[id].files;
+    }
+    if (!plainObject(want)) return false;
     const rst = fs.lstatSync(m.root);
     if (!rst.isDirectory() || !rootOnly(rst, uid)) return false;
-    const have = {};
+    const have = Object.create(null);
     const walk = (rel) => {
       for (const d of fs.readdirSync(path.join(m.root, rel))) {
         const r = rel ? `${rel}/${d}` : d;
