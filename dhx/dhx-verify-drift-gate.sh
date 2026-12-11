@@ -210,7 +210,8 @@ else
       IFS=: read -r -a _ceil <<< "${GIT_CEILING_DIRECTORIES-}" || true
       _d="$PWD"
       while :; do
-        if [[ -e "$_d/.git" ]]; then
+        # -L too: a dangling .git symlink is an entry git rejected (2026-12-11, [20o]).
+        if [[ -e "$_d/.git" || -L "$_d/.git" ]]; then
           _lane_skip "git found no repository but $_d/.git exists"
         fi
         if [[ "$_d" == "/" ]]; then break; fi

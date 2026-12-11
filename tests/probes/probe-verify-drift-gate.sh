@@ -27,7 +27,8 @@
 # the phase's single `gsd/phase-{N}-*` branch passes): each builds a throwaway
 # repository under $TMP/lanes with one `git fast-import` and checks exit status,
 # stdout and stderr. [20l]-[20n] cover where its non-repository walk stops: at a
-# GIT_CEILING_DIRECTORIES entry, as git's own discovery does.
+# GIT_CEILING_DIRECTORIES entry, as git's own discovery does; [20o] a dangling
+# .git symlink still counts as an entry.
 #
 # Backs:
 #   - docs/decisions.md — 2026-12-06 lane-lookup row ([20]-[20k])
@@ -911,6 +912,19 @@ else
   check_run "[20m] same, ceiling in a list with a relative entry and a trailing slash → block" block empty
   RUN_NO_CEILING=1 run_hook_in "$W/outer/inner" "/dhx:test 12"
   check_run "[20n] same plant, no ceiling set → fail open, stderr names the .git" empty "git found no repository but $W/outer/.git exists"
+fi
+# [20o] a DANGLING .git symlink above the fixture, no ceiling → fail open like
+#       [20n]: `-e` is false on a dangling link, so the walk tests `-L` too
+#       (close-review round 1, 2026-12-11). git reports no repository here.
+W2="$LANES/w-dangle"
+mkdir -p "$W2/outer"
+make_phase_tree "$W2/outer/inner" 12
+ln -s "$W2/nowhere" "$W2/outer/.git"
+if [[ ! -L "$W2/outer/.git" || -e "$W2/outer/.git" ]]; then
+  fixture_fail "[20o]" "no dangling .git symlink planted at $W2/outer"
+else
+  RUN_NO_CEILING=1 run_hook_in "$W2/outer/inner" "/dhx:test 12"
+  check_run "[20o] dangling .git symlink above, no ceiling → fail open, stderr names it" empty "git found no repository but $W2/outer/.git exists"
 fi
 
 echo
