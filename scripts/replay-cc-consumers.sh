@@ -31,7 +31,10 @@
 #            (launch_info over the agent transcript and its live ids, parent_witnesses over the
 #            session transcript, and `for id in $LIVE`: every live id needs a witness), as of the
 #            deployed copy validated at hooks 5792e5f10. When every live id has a witness the agent
-#            is `released by the parent recheck`, not a finding. Not mirrored: RECHECK_GRACE (60 s,
+#            is not a finding: `released by the parent recheck` when its dispatching Agent call had
+#            isolation "worktree" (the only agents the hook tracks: dhx-agent-leak-snapshot.sh
+#            records them, and the hook finds the record by meta.json toolUseId), else
+#            `parent-witnessed` with the reason (not a worktree dispatch, or the call not found). Not mirrored: RECHECK_GRACE (60 s,
 #            only a wait) and agent_resumed (nothing follows a transcript read after the fact). The
 #            replay treats every agent as a tracked worktree dispatch. Each id still unreleased is
 #            `parent-witnessed` (the recheck waits on another id of the agent), or classed
@@ -86,7 +89,8 @@
 #      transcript root
 #   3  usage
 #   4  nothing found, but a measure was NOT MEASURED (no sample in the window)
-# Precedence: 1 over 2 over 4 over 0; every line prints whatever the exit.
+# Precedence: 2 over 1 over 4 over 0 (a run that could not read all of its window is not a verdict,
+# though its slot still names what it found); every line prints whatever the exit.
 
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -133,11 +137,12 @@ trap 'rm -rf "$TMP"' EXIT
 
 finish() {  # print the slot, write the stamp, exit
   local slot rc
-  if   [[ ${#FINDINGS[@]} -gt 0 ]]; then slot=$(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g'); rc=1
-  elif [[ ${#ERRORS[@]} -gt 0 ]];   then slot="ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"; rc=2
+  if   [[ ${#ERRORS[@]} -gt 0 ]];   then slot="ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"; rc=2
+  elif [[ ${#FINDINGS[@]} -gt 0 ]]; then slot=$(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g'); rc=1
   elif [[ ${#UNMEASURED[@]} -gt 0 ]]; then slot="NOT MEASURED: $(IFS=,; echo "${UNMEASURED[*]}" | sed 's/,/, /g')"; rc=4
   else slot="ok"; rc=0; fi
-  [[ ${#FINDINGS[@]} -gt 0 && ${#ERRORS[@]} -gt 0 ]] && slot="$slot · ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"
+  # a run that also found something still names it, after the error
+  [[ ${#FINDINGS[@]} -gt 0 && ${#ERRORS[@]} -gt 0 ]] && slot="$slot · $(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g')"
   echo "consumer replay: $slot"
   if [[ $EXPLICIT -eq 0 && ${#ERRORS[@]} -eq 0 ]]; then
     mkdir -p "$(dirname "$STAMP")" && printf '%s\n' "$NOW_ISO" > "$STAMP.tmp.$$" && mv -f "$STAMP.tmp.$$" "$STAMP" \
@@ -277,6 +282,24 @@ reduce (inputs | . as $l | (fromjson? // null) | select(type == "object") | {r: 
 JQ
 
 # ---- measures 1 and 2: stuck share and launch cross-check -------------------------------------------
+# worktree | other | unknown: the isolation of the Agent call that dispatched agent transcript $1,
+# found by the meta.json toolUseId in the session transcript or a sibling agent's transcript.
+dispatch_isolation() {
+  local meta tuid src got
+  meta="${1%.jsonl}.meta.json"
+  tuid=$(jq -r '.toolUseId // empty | strings' "$meta" 2>/dev/null) || tuid=""
+  [[ -n "$tuid" ]] || { echo unknown; return; }
+  for src in "$(dirname "$(dirname "$1")").jsonl" "$(dirname "$1")"/agent-*.jsonl; do
+    [[ -f "$src" ]] || continue
+    got=$(LC_ALL=C grep -a -F -- "\"$tuid\"" "$src" 2>/dev/null | jq -rR --arg t "$tuid" '
+      fromjson? // empty | select(type == "object" and .type == "assistant") | .message.content
+      | select(type == "array") | .[] | select(type == "object" and .type == "tool_use" and .id == $t)
+      | if (.input | type) == "object" and .input.isolation == "worktree" then "worktree" else "other" end' 2>/dev/null)
+    [[ -n "$got" ]] && { echo "${got%%$'\n'*}"; return; }
+  done
+  echo unknown
+}
+
 N_LAUNCH_T=0 N_STUCK_T=0 N_RELEASED_T=0 N_HANDLED=0 N_WITNESSED=0 N_MISREAD=0 N_NOTERM=0 N_ANN=0 N_MISMATCH=0 N_UNREAD=0 N_UNANN=0
 : > "$TMP/stuck.out"; : > "$TMP/mismatch.out"
 if [[ -n "$FN" ]]; then
@@ -325,20 +348,31 @@ if [[ -n "$FN" ]]; then
     # hook's PARENT_TRANSCRIPT is SubagentStop's transcript_path, the session transcript beside the
     # agent's folder. Not mirrored: the 60 s RECHECK_GRACE (a younger witness is only waited for)
     # and agent_resumed (a transcript read after the fact has no later stop to compare with).
+    [[ -n "$RECHECK" ]] || continue   # the stuck measure is an ERROR already (a cut failed)
     wit=""
-    if [[ -n "$RECHECK" && -f "$parent" ]]; then
-      launches=$(launch_info "$f" "$live") || { err "launch_info failed on $rel"; launches='[]'; }
-      wit=$(parent_witnesses "$parent" "${launches:-[]}" || true)
+    if [[ -f "$parent" ]]; then
+      launches=$(launch_info "$f" "$live") || { err "launch_info failed on $rel"; continue; }
+      # under pipefail the function returns grep's 1 when no row names an id: only >1 is a failure
+      wit=$(parent_witnesses "$parent" "${launches:-[]}"); prc=$?
+      (( prc > 1 )) && { err "parent_witnesses failed on ${parent#"$ROOT"/} (rc $prc)"; continue; }
     fi
     all_wit=1
     while IFS= read -r id; do
       awk -F'\t' -v i="$id" '$1 == i && $2 ~ /^[0-9]+$/ {found=1} END {exit !found}' <<<"$wit" || all_wit=""
     done <<<"$live"
     if [[ -n "$all_wit" ]]; then
+      # Which agents the hook rechecks: only a tracked worktree dispatch, whose record
+      # dhx-agent-leak-snapshot.sh writes when the dispatching Agent call has
+      # tool_input.isolation == "worktree"; the hook finds it by the agent's meta.json toolUseId.
+      iso=$(dispatch_isolation "$f")
       N_RELEASED_T=$((N_RELEASED_T + 1))
       while IFS= read -r id; do
         N_HANDLED=$((N_HANDLED + 1))
-        printf '  released by the parent recheck %s in %s\n' "$id" "$rel" >> "$TMP/stuck.out"
+        case "$iso" in
+          worktree) printf '  released by the parent recheck %s in %s\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+          other)    printf '  parent-witnessed %s in %s (not a worktree dispatch: the hook never checks it; the recheck would accept the witness)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+          *)        printf '  parent-witnessed %s in %s (dispatching call not found: whether the hook rechecks it is unknown; the witness would be accepted)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+        esac
       done <<<"$live"
       continue
     fi
@@ -384,7 +418,7 @@ elif [[ $N_LAUNCH_T -eq 0 ]]; then
   echo "stuck: NOT MEASURED — no window transcript has a background launch"
   UNMEASURED+=("stuck")
 else
-  echo "stuck: $N_STUCK_T of $N_LAUNCH_T launch-bearing transcripts end with an id live_background_work calls live · released by the parent recheck $N_RELEASED_T ($N_HANDLED ids) · MISREAD $N_MISREAD · no terminal seen $N_NOTERM · parent-witnessed, held by another id $N_WITNESSED"
+  echo "stuck: $N_STUCK_T of $N_LAUNCH_T launch-bearing transcripts end with an id live_background_work calls live · every live id parent-witnessed $N_RELEASED_T ($N_HANDLED ids) · MISREAD $N_MISREAD · no terminal seen $N_NOTERM · parent-witnessed, held by another id $N_WITNESSED"
   cat "$TMP/stuck.out"
   [[ $N_MISREAD -gt 0 ]] && FINDINGS+=("MISREAD $N_MISREAD")
 fi
