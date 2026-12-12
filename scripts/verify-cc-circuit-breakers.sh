@@ -951,6 +951,7 @@ if [ "${#OLDER[@]}" -gt 0 ] && [ "${#OLDER[@]}" -eq "$SEEN" ]; then
   for ver in "${OLDER[@]}"; do
     echo "$TAG UNMEASURED on $ver — older than the baseline build $baseline_build: not compared" >&2
   done
+  echo "$TAG every installed build is older than the baseline build $baseline_build — none was inspected (not a pass)" >&2
   exit 4
 fi
 # Only compiled builds went unread, and every build that could be read is clean. Its own status, so

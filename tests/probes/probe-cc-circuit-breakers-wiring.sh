@@ -1209,7 +1209,7 @@ rm -rf "$TMP/av" "$TMP/acache"
 echo "--- U. a run that compared nothing (docs/decisions.md 2026-12-12) ---"
 # Every installed build older than the baseline build: none is compared, so exit 4 with each one named,
 # never the silent 0 that read as clean and closed an open hourly alert. The monitor before this change
-# (81609d880) exits 0 with no output on U1's directory (negative control, run by hand 2026-12-12; the
+# (81609d880, and 44a1d2be, the brief's named revision) exits 0 with no output on U1's directory (negative control, run by hand 2026-12-12; the
 # sealed tier has no history to replay it from). U4-U7 drive the live probe itself: its pass rests on the
 # monitor's `compared <n>` count, because compiled-only and readable-plus-compiled both exit 4.
 mkdir -p "$TMP/gv" "$TMP/gcache"; printf x > "$TMP/gv/8.9.8"; printf x > "$TMP/gv/8.9.9"
@@ -1217,8 +1217,9 @@ grun() { CC_VERSIONS_DIR="$TMP/gv" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/
 out=$(grun --no-cache); rc=$?
 [ "$rc" = 4 ] && [ -z "$out" ] && [ "$(grep -c 'UNMEASURED on' "$TMP/err")" = 2 ] \
   && grep -qxF '[cc-circuit-breakers] UNMEASURED on 8.9.8 — older than the baseline build 9.0.0: not compared' "$TMP/err" \
-  && grep -qxF '[cc-circuit-breakers] UNMEASURED on 8.9.9 — older than the baseline build 9.0.0: not compared' "$TMP/err"
-ck $? "U1 every build older than the baseline build: exit 4, one literal not-compared line per build (rc=$rc)"
+  && grep -qxF '[cc-circuit-breakers] UNMEASURED on 8.9.9 — older than the baseline build 9.0.0: not compared' "$TMP/err" \
+  && grep -qxF '[cc-circuit-breakers] every installed build is older than the baseline build 9.0.0 — none was inspected (not a pass)' "$TMP/err"
+ck $? "U1 every build older than the baseline build: exit 4, one literal not-compared line per build, and none-inspected stated (rc=$rc)"
 out=$(grun --no-cache --quiet-compiled); rc=$?; [ "$rc" = 0 ] && [ -z "$out" ] && [ ! -s "$TMP/err" ]
 ck $? "U2 the same under --quiet-compiled (the session-start caller): exit 0, both streams empty (rc=$rc)"
 out=$(grun --no-cache --count-compared); rc=$?; [ "$rc" = 4 ] && [ "$out" = 'compared 0' ]
