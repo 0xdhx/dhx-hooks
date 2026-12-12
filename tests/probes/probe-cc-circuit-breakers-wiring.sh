@@ -1200,8 +1200,8 @@ out=$(CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$MON" --print "
 [ "$rc" = 4 ] && [ -z "$out" ] && grep -q 'compiled ahead of time' "$TMP/err"
 ck $? "F5 --print on a compiled build refuses with exit 4 and writes nothing to stdout (rc=$rc)"
 rc=$(CC_VERSIONS_DIR="$TMP/av" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$REPO/scripts/dhx-posture-watch.sh" cb-verdict 2>"$TMP/err" >/dev/null; echo $?)
-[ "$rc" = 3 ] && grep -q 'compiled build(s) not measured' "$TMP/err"
-ck $? "F6 the hourly watcher answers exit 4 undecided (rc 3), never ok, so an open alert stays open (rc=$rc)"
+[ "$rc" = 4 ] && grep -q 'compiled build(s) not measured' "$TMP/err"
+ck $? "F6 the hourly watcher's adapter answers exit 4 (unmeasured), never ok (0) and never undecided (3), so an open alert stays open and the heartbeat is not degraded (rc=$rc)"
 rm -rf "$TMP/av" "$TMP/acache"
 
 echo "---"

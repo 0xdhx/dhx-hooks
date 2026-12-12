@@ -40,6 +40,11 @@
 #             bare delete leaves it open (absence never reads as recovery); a badly named or -weekly
 #             file makes the listing undecided (heartbeat degraded) while the valid enrollments are
 #             still judged, and a missing weekly program fires
+#   [27]      (2026-12-12) a compiled Claude Code build (the monitor's exit 4) beside a clean JavaScript
+#             build, with a cc-circuit-breakers drift alert open: check reads unmeasured (rc 4); the run
+#             leaves the alert open and fires nothing, and the heartbeat is ok with unmeasured counted
+#             apart from undecided (before, it was undecided and every heartbeat read degraded); removed,
+#             the alert closes
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -102,9 +107,12 @@ jq -nc --args '$ARGS.positional' "$producer" "$verb" "$key" >> "$D/calls.log"
 if [ -e "$D/kill-on-next-emit" ]; then rm -f "$D/kill-on-next-emit"; kill -KILL 0; fi
 if [ "$verb" = fire ] && [ -e "$D/fail-next-fire" ]; then rm -f "$D/fail-next-fire"; echo "stub: forced fire failure" >&2; exit 1; fi
 file="$D/$producer.jsonl"; touch "$file"
-# open? → the highest #n for the key, open when its last transition is fired (the CLI's scanFile rule)
+# open? → the highest #n for the key, open when its last transition is fired (the CLI's scanFile rule).
+# A STABLE sort on the number alone keeps file order inside one #n, so its last-written transition wins:
+# a plain `sort -n` breaks the tie by text, ranks "1 fired" after "1 closed", and refuses a re-fire of a
+# closed key as already open (2026-12-12, found by [27], the first cell to re-fire a closed key).
 state=$(jq -Rr --arg p "$producer:$key#" 'fromjson? | select(.kind == "alert" and (.dedupe_key | startswith($p)))
-          | "\(.dedupe_key | ltrimstr($p)) \(.transition)"' "$file" | sort -n | tail -n 1)
+          | "\(.dedupe_key | ltrimstr($p)) \(.transition)"' "$file" | sort -s -k1,1n | tail -n 1)
 n=${state%% *}; last=${state#* }; [ -n "$state" ] || { n=0; last=none; }
 case "$verb" in
   fire)
@@ -438,6 +446,27 @@ chk "[26] run: heartbeat degraded for the listing; the weekly alert moves to the
   "$rc|$(last_hb)|$([[ "$(jq -r .title <<<"$(lbrec backup-r2-weekly)")" == "backup r2 is enrolled but its weekly program is missing: $T/no-such-prune.sh" ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$WKEY#1\"")"
 rm -f "$PCFG/Bad_Name.json" "$PCFG/r2-weekly.json" "$PCFG/r2.json" "$PCFG/r2-mirror.json" "$T/r2.json.away"
 PNOW=""
+
+# ── [27] a compiled build: unmeasured, the open alert kept, the heartbeat not degraded ──
+# 9.0.2 wraps the clean synthetic 9.0.0 in a module table whose one JavaScript module is empty (the
+# wiring probe's section F fixture), so the real monitor exits 4 and only the build kind stops it.
+cp "$T/cb-base.keep" "$CBB"; CB_DIR=$CBV; drive run >/dev/null
+sed '0,/^registry /{/^registry /d}' "$T/cb-base.keep" > "$CBB"; drive run >/dev/null
+UKEY=$(open_of cc-circuit-breakers)
+cp "$T/cb-base.keep" "$CBB"
+if node "$REPO/tests/probes/lib/synth-cc-exe.js" "$CBV/9.0.2" aot --prefix "$CBV/9.0.0" 2>"$T/syn.err"; then
+  N0=$(nrec '.kind == "alert"')
+  chk "[27] check: a compiled build beside a clean one reads unmeasured (rc 4)" "cc-circuit-breakers: unmeasured (rc 4)" \
+    "$(drive check >/dev/null; grep '^cc-circuit-breakers:' "$T/last.out")"
+  rc=$(drive run)
+  chk "[27] run: the open drift alert stays open, nothing fired or closed, heartbeat ok with unmeasured 1 and undecided 0" \
+    "0|1|$N0|$UKEY|ok|1|0" \
+    "$rc|$(wc -w <<<"$UKEY" | tr -d ' ')|$(nrec '.kind == "alert"')|$(open_of cc-circuit-breakers)|$(last_hb)|$(jq -r 'select(.kind == "heartbeat") | .counts.unmeasured' "$F" | tail -n 1)|$(jq -r 'select(.kind == "heartbeat") | .counts.undecided' "$F" | tail -n 1)"
+  rm -f "$CBV/9.0.2"; drive run >/dev/null
+  chk "[27] ...the compiled build removed: the alert closes, heartbeat ok" "|ok" "$(open_of cc-circuit-breakers)|$(last_hb)"
+else
+  fail "[27] fixture: synth-cc-exe.js could not build the compiled fixture" "$(head -c 300 "$T/syn.err")"
+fi
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

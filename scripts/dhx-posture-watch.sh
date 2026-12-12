@@ -53,6 +53,10 @@
 #   bad          fire `<check>.<digest12 of the alert text>` (a no-op when it is already open), then
 #                close any other open `<check>.*` alert — so a DIFFERENT bad state is a new alert
 #   undecided    touch nothing: an open alert stays open, a closed one stays closed
+#   unmeasured   touch nothing, like undecided, but the heartbeat stays ok (2026-12-12): the check ran and
+#                says the thing it watches cannot be read at all, a standing state with its own filed
+#                replacement, not a fault of this run. Only cc-circuit-breakers answers it (cb-verdict
+#                exit 4, every installed build that went unread was compiled ahead of time)
 # Open alerts are read from the producer's outbox file (`<outbox>/posture.jsonl`) by the rule hub-emit's
 # own scanFile applies: per key the highest lifetime `#n`, open when its last transition is `fired`,
 # `snooze_expired` or `unsnoozed`. Rebuilt every run, so lost or stale state cannot strand an alert.
@@ -60,7 +64,9 @@
 # Accepted (ruling): a fault that clears unaided between two runs is never alarmed.
 #
 # HEALTH. Every run sends `heartbeat --status ok|degraded` (degraded = a check undecided, an emit that
-# failed, or an outbox file it could not read). The routes registry gives `posture` keepalive_hours 3,
+# failed, or an outbox file it could not read; an unmeasured check is counted, never degraded: otherwise
+# every compiled Claude Code build held the producer-health alarm open for good, and a real fault arrived
+# under an alert already open). The routes registry gives `posture` keepalive_hours 3,
 # so the router alarms (producer `hub`) when no heartbeat lands for 4.5 h — a dead timer, a missing
 # emitter — and when two degraded heartbeats come in a row.
 #
@@ -138,7 +144,7 @@ emit() {  # <verb> [args…] → the emitter's rc. Its stdout (append records) i
   return "$rc"
 }
 
-# verdict <name> → sets V_STATE (ok|bad|undecided), V_OUT, V_RC
+# verdict <name> → sets V_STATE (ok|bad|undecided|unmeasured), V_OUT, V_RC
 verdict() {
   local t=${DHX_POSTURE_CHECK_TIMEOUT:-300}
   case "$1" in
@@ -153,7 +159,9 @@ verdict() {
     backup-*)              V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" fresh "$(enrolled_name "$1")" </dev/null) ;;
   esac
   V_RC=$?
-  if [ "$V_RC" -ne 0 ]; then V_STATE=undecided
+  # unmeasured is keyed on the check AND the code: a 4 from any other check stays undecided.
+  if [ "$1" = cc-circuit-breakers ] && [ "$V_RC" -eq 4 ]; then V_STATE=unmeasured
+  elif [ "$V_RC" -ne 0 ]; then V_STATE=undecided
   elif [ -z "$V_OUT" ]; then V_STATE=ok
   else V_STATE=bad; fi
 }
@@ -198,8 +206,10 @@ source_of() {
 # missing baseline. It ALSO exits 2 when there is no versions dir or no executable in it ("nothing was
 # inspected"), which is no verdict at all, so that case is tested here first, the way
 # tests/probes/probe-cc-circuit-breakers-live.sh tests it, and answered undecided (exit 3). Exit 4 (2026-12-10)
-# means only builds compiled ahead of time went unread and every readable build matches: also undecided,
-# never ok, because an ok closes this check's open alert while the newest build was never measured.
+# means only builds compiled ahead of time went unread and every readable build matches: answered with
+# exit 4, which verdict maps to unmeasured (2026-12-12; undecided, exit 3, before) — never ok, because an
+# ok closes this check's open alert while the newest build was never measured, and never undecided,
+# because every build from 2.1.339 on is compiled and undecided would degrade every heartbeat for good.
 cmd_cb_verdict() {
   local vd=${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions} err rc
   ls "$vd"/* >/dev/null 2>&1 || { say "cc-circuit-breakers: no installed build under $vd"; return 3; }
@@ -210,7 +220,7 @@ cmd_cb_verdict() {
       printf '%s\n' "$err"
       printf '%s\n' "Review: bash ~/repos/hooks/scripts/verify-cc-circuit-breakers.sh --no-cache. Accept only in a commit whose docs/decisions.md row records the operator's acceptance, re-cutting config/cc-circuit-breakers.txt with --print."
       return 0 ;;
-    4) say "cc-circuit-breakers: compiled build(s) not measured, every readable build matches: ${err%%$'\n'*}"; return 3 ;;
+    4) say "cc-circuit-breakers: compiled build(s) not measured, every readable build matches: ${err%%$'\n'*}"; return 4 ;;
     *) say "cc-circuit-breakers: monitor exit $rc: ${err%%$'\n'*}"; return "$rc" ;;
   esac
 }
@@ -229,7 +239,7 @@ cmd_check() {
 
 cmd_run() {
   resolve_emitter
-  local open read_ok=1 c key title body k bad=0 undecided=0 fails=0 fire_failed=0 summary=()
+  local open read_ok=1 c key title body k bad=0 undecided=0 unmeasured=0 fails=0 fire_failed=0 summary=()
   open=$(open_keys) || { read_ok=0; open=""; say "cannot read $OUTBOX/$PRODUCER.jsonl; no alert will be closed this run"; }
   load_enrollments
   if [ "$LIST_RC" -ne 0 ]; then undecided=$((undecided + 1)); summary+=("backup-enrollments=undecided(rc=$LIST_RC)"); fi
@@ -239,6 +249,8 @@ cmd_run() {
     case "$V_STATE" in
       undecided)
         undecided=$((undecided + 1)); summary+=("$c=undecided(rc=$V_RC)"); continue ;;
+      unmeasured)
+        unmeasured=$((unmeasured + 1)); summary+=("$c=unmeasured(rc=$V_RC)"); continue ;;
       ok)
         key=""; summary+=("$c=ok") ;;
       bad)
@@ -273,7 +285,7 @@ cmd_run() {
   [ "$undecided" -gt 0 ] || [ "$fails" -gt 0 ] || [ "$read_ok" = 0 ] && status=degraded
   say "${summary[*]} -> heartbeat $status"
   emit heartbeat --status "$status" \
-    --counts "{\"bad\":$bad,\"undecided\":$undecided,\"emit_failures\":$fails}" || return 1
+    --counts "{\"bad\":$bad,\"undecided\":$undecided,\"unmeasured\":$unmeasured,\"emit_failures\":$fails}" || return 1
   return 0
 }
 
