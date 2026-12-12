@@ -985,6 +985,118 @@ grep -q "missing required field.*tool_use_id" <<<"$OUT" && [[ -f "${NI[0]:-/none
   && check "[21g] a v2 record without its id is a preserved schema gap naming tool_use_id" pass \
   || check "[21g] a v2 record without its id was not reported as a tool_use_id schema gap" fail
 
+# === [22] terminal events in the forms CC 2.1.3xx writes them (decisions.md 2026-12-12) ===
+# A subagent transcript receives most task notifications as a queued_command ATTACHMENT row,
+# not a user row, and a task the agent ends with TaskStop gets no notification at all. Shapes
+# copied from real CC 2.1.341 transcripts (skills session 6cb26d20, agent-abfada1091e783191 for
+# the attachment, agent-a6c3de79729880e82 for the TaskStop result), unrelated keys stripped.
+tx_att_notify() {   # <transcript> <task-id> <status> [interim|noorigin]
+  local note="" origin='{kind:"task-notification", producer:"session-task"}'
+  [[ "${4:-}" == interim ]] && note="
+<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>"
+  [[ "${4:-}" == noorigin ]] && origin='{kind:"human"}'
+  jq -nc --arg c "<task-notification>
+<task-id>$2</task-id>
+<tool-use-id>toolu_att</tool-use-id>
+<status>$3</status>
+<summary>Background command \"x\" completed (exit code 0)</summary>$note
+</task-notification>" \
+    "{type:\"attachment\", attachment:{type:\"queued_command\", commandMode:\"task-notification\", origin:$origin, prompt:\$c, rowSource:\"recorded\"}}" >> "$1"
+}
+tx_taskstop() {     # <transcript> <task-id> [field|textonly|failed|forged]
+  local call="toolu_ts_$2" json
+  json=$(jq -nc --arg id "$2" '{message:("Successfully stopped task: " + $id + " (sleep 600)"), task_id:$id, task_type:"local_bash", command:"sleep 600"}')
+  if [[ "${3:-field}" == forged ]]; then
+    # a Bash call (not TaskStop) whose output happens to be that JSON, recorded with no toolUseResult
+    jq -nc --arg c "$call" '{type:"assistant", message:{role:"assistant", content:[{type:"tool_use", id:$c, name:"Bash", input:{command:"cat stop.json"}}]}}' >> "$1"
+    jq -nc --arg c "$call" --arg j "$json" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:$c, content:$j}]}}' >> "$1"
+    return
+  fi
+  jq -nc --arg c "$call" --arg id "$2" '{type:"assistant", message:{role:"assistant", content:[{type:"tool_use", id:$c, name:"TaskStop", input:{task_id:$id}}]}}' >> "$1"
+  case "${3:-field}" in
+    field)    jq -nc --arg c "$call" --arg j "$json" --argjson r "$json" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:$c, content:$j}]}, toolUseResult:$r}' >> "$1" ;;
+    textonly) jq -nc --arg c "$call" --arg j "$json" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:$c, content:$j}]}}' >> "$1" ;;
+    failed)   jq -nc --arg c "$call" --arg id "$2" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:$c, is_error:true, content:("<tool_use_error>No task found with ID: " + $id + "</tool_use_error>")}]}, toolUseResult:("Error: No task found with ID: " + $id)}' >> "$1" ;;
+  esac
+}
+leak_case() {   # <tag> → sets SID, LC (records), TP_LC (transcript) with one live background Bash launch
+  SID="${SESSION_TAG}-$1"
+  pre_input "$SID" "$TMP" worktree "exec-$1" "toolu_$1" | "$PRE" >/dev/null 2>&1
+  track_session_files "$SID"
+  mapfile -t LC < <(metas_in_dispatch_order "$SID")
+  TP_LC=$(mk_agent "toolu_$1")
+  tx_bash_bg "$TP_LC" "b$1"
+}
+
+# [22a] attachment-only `completed` releases the launch; the stop claims and reports a planted write
+leak_case attdone
+echo "after-att" > "$TMP/att-leak.txt"
+tx_att_notify "$TP_LC" battdone completed
+OUT=$(post_input "$SID" "$TMP" exec-attdone "$TP_LC" | "$POST" 2>/dev/null || true)
+grep -q "att-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] \
+  && check "[22a] an attachment-only completed notification releases the launch: the stop claims and reports the write" pass \
+  || check "[22a] the attachment notification was not read: record unclaimed, write unreported" fail
+rm -f "$TMP/att-leak.txt"
+
+# [22b] a successful TaskStop result (structured toolUseResult.task_id) releases the launch
+leak_case tsfield
+echo "after-ts" > "$TMP/ts-leak.txt"
+tx_taskstop "$TP_LC" btsfield field
+OUT=$(post_input "$SID" "$TMP" exec-tsfield "$TP_LC" | "$POST" 2>/dev/null || true)
+grep -q "ts-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] \
+  && check "[22b] a successful TaskStop result releases the launch: the stop claims and reports the write" pass \
+  || check "[22b] the TaskStop result was not read: record unclaimed, write unreported" fail
+rm -f "$TMP/ts-leak.txt"
+
+# [22c] an attachment notification whose note is interim keeps the launch live
+leak_case attint
+tx_att_notify "$TP_LC" battint completed interim
+post_input "$SID" "$TMP" exec-attint "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[22c] an interim attachment notification keeps the launch live" pass || check "[22c] an interim attachment notification released the launch: claimed early" fail
+
+# [22d] an attachment carrying a notification without the task-notification origin (a quoted copy) keeps it live
+leak_case attquote
+tx_att_notify "$TP_LC" battquote completed noorigin
+post_input "$SID" "$TMP" exec-attquote "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[22d] an attachment quoting a notification without its origin keeps the launch live" pass || check "[22d] a quoted attachment notification released the launch: claimed early" fail
+
+# [22e] a TaskStop success recorded with no toolUseResult (its object only as JSON in the result
+# text: 56 such results on disk, CC 2.1.179–2.1.341) releases the launch: it answers a TaskStop call
+leak_case tstext
+tx_taskstop "$TP_LC" btstext textonly
+post_input "$SID" "$TMP" exec-tstext "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[22e] a TaskStop success with only a JSON result text releases the launch" pass || check "[22e] a text-only TaskStop success left the launch live: record unclaimed" fail
+
+# [22f] a failed TaskStop (error string, is_error) releases nothing
+leak_case tsfail
+tx_taskstop "$TP_LC" btsfail failed
+post_input "$SID" "$TMP" exec-tsfail "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[22f] a failed TaskStop keeps the launch live" pass || check "[22f] a failed TaskStop released the launch: claimed early" fail
+
+# [22g] another tool's output that is the same JSON text releases nothing (only a TaskStop call's result is read as text)
+leak_case tsforge
+tx_taskstop "$TP_LC" btsforge forged
+post_input "$SID" "$TMP" exec-tsforge "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[22g] a non-TaskStop result whose text is stop JSON keeps the launch live" pass || check "[22g] another tool's output forged a stop: claimed early" fail
+
+# [22h] a stop then a SendMessage resume of the same agent marks it running again (last event
+# wins); its later final notice lets the stop claim and report a write made after the resume
+SID="${SESSION_TAG}-tsresume"
+pre_input "$SID" "$TMP" worktree exec-tsresume toolu_tsresume | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t LC < <(metas_in_dispatch_order "$SID")
+TP_LC=$(mk_agent toolu_tsresume)
+tx_async "$TP_LC" atsresume1
+tx_taskstop "$TP_LC" atsresume1 field
+tx_resume "$TP_LC" atsresume1
+post_input "$SID" "$TMP" exec-tsresume "$TP_LC" | "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[22h] a resume after a stop marks the agent running again: the stop claims nothing" pass || check "[22h] a resume after a stop was ignored: claimed early" fail
+echo "after-resume" > "$TMP/tsresume-leak.txt"
+tx_agent_notify "$TP_LC" atsresume1 final
+OUT=$(post_input "$SID" "$TMP" exec-tsresume "$TP_LC" | "$POST" 2>/dev/null || true)
+grep -q "tsresume-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[22h] ...and its final notice releases it: the stop reports the write" pass || check "[22h] the final stop after the resume did not report the write" fail
+rm -f "$TMP/tsresume-leak.txt"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
