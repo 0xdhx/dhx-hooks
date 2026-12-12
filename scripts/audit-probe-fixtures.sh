@@ -128,6 +128,11 @@ set -uo pipefail
 # made every later exec fail (E2BIG) and pass T stop at 58% of probe-git-destructive-guard while the
 # verdict read ok. A snapshot needs no list to keep in step: a new export cannot reach a case.
 mapfile -d '' -t ENTRY_ENV < <(env -0)
+# The steer point that chose the case environment, pass budgets, deadline and pass-T note (a here-doc
+# so the record line stands on its own, as the commit-time evidence gate reads it):
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-12-presteer-audit-case-env-and-budgets-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" ARGV=("$@")
