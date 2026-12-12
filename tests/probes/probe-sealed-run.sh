@@ -210,11 +210,10 @@ git -C "$WL" update-index --skip-worktree dhx/h.sh; echo 'echo hidden; exit 6' >
 OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
 assert "(j) an edit git status does not report (skip-worktree) is refused by name, nothing run" \
   "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cx 'S dhx/h.sh' <<<"$OUT")" = 1)"
-git -C "$WL" update-index --no-skip-worktree dhx/h.sh; git -C "$WL" checkout -q -- dhx/h.sh
 echo x > "$WL/dhx/untracked.sh"
 OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
-assert "(j) an untracked file is refused by name, nothing run" \
-  "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -c 'dhx/untracked.sh' <<<"$OUT")" = 1)"
+assert "(j) with an untracked file beside it, one refusal names both, nothing run" \
+  "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cxE 'S dhx/h.sh|[?][?] dhx/untracked.sh' <<<"$OUT")" = 2)"
 
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
