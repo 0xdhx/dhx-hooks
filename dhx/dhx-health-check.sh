@@ -11,9 +11,10 @@
 # entries of other tools' scratch, every one walked three times per session start (design
 # note docs/research/2026-11-21-sessionstart-latency-design-note.md section 1). The
 # destination check added below is ~10ms (two readlink forks per item); the
-# one-fork batched form is refused because it costs the literal `for item in ...` line that
-# probe-gsd-roots-resolve.sh pins against list staleness. SessionStart only — the repo rule
-# "keep hooks fast" is about per-tool-call hooks and does not bind here.
+# one-fork batched form is refused because it costs the PROFILE_LINK_ITEMS list line that
+# probe-gsd-roots-resolve.sh pins against list staleness. The plugin_links sweep (2026-12-12)
+# adds one subshell and one readlink across every lane — see its block. SessionStart only — the
+# repo rule "keep hooks fast" is about per-tool-call hooks and does not bind here.
 # No network, no git. Two node calls, each because JSON.parse is the only parser here whose
 # accepted language is JSON: the hooks_wiring manifest parse (scripts/lib/hooks-wiring.sh, ~10ms,
 # 2026-09-26) and the mod inventory (scripts/lib/mods-scan.js, 10-20ms measured 2026-10-01).
@@ -197,7 +198,10 @@ missing=0
 # comparison as this loop and as its link primitive — and repoints it. Proven by the skills
 # round trip tests/probe-sym-repair-roundtrip-missing-symlinks.sh, which plants all four causes
 # and asks THIS hook for the count (skills 2026-09-25).
-for item in gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools; do
+# 2026-12-12: the list is named so the plugin_links sweep below can reuse it as skills' "set up"
+# rule (a lane holding none of these is NOT-SET-UP); one list in this repo, not two.
+PROFILE_LINK_ITEMS=(gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools)
+for item in "${PROFILE_LINK_ITEMS[@]}"; do
   p="$config_dir_real/$item"
   expected_real="$(readlink -f "$claude_home_real/$item" 2>/dev/null || echo "$claude_home_real/$item")"
   if [[ ! -e "$p" ]]; then
@@ -440,6 +444,32 @@ else
   gsd_integrity="LIB_MISSING"
 fi
 
+# --- CCS lanes' managed plugins/ links (machine-wide, 2026-12-12) ---
+# Has any set-up CCS lane's `plugins/<entry>` link into ~/.ccs/shared/plugins been replaced by a
+# private file? Claude Code writes installed_plugins.json by temp file + rename(2) — on `claude plugin
+# update`, and at launch when managed settings enable a plugin the registry lacks — and CCS then
+# reconciles wholesale newer-wins at that lane's next launch, so lanes silently diverge or roll each
+# other back (all four GSD lanes held private copies on 2026-12-12; nothing ambient said so). The
+# classifier is scripts/lib/plugin-links.sh (it mirrors skills `dhx-sym.sh verify-plugin-links`
+# but counts only set-up lanes, so the bare `canary` instance cannot hold the token forever); this
+# block only summarises its rows. A lib that cannot run reads LIB_MISSING, never ok — the
+# hooks_wiring rule above.
+#
+# HOOKS-NATIVE, not a consumer of the skills verb or of sym-health.json (decided 2026-12-12, see
+# docs/decisions.md row): the verb has no set-up filter (it reports canary's 9 rows today and its
+# text rows are not a contract), costs ~0.27 s of bash startup per call against ~30 ms here, and
+# the sym-health.json publish is fresh only for an hour after a /dhx:sym run, so it is not ambient.
+# MACHINE-WIDE, so health.json and no lane stamp: the sweep covers every lane and reads $HOME paths
+# only, so every lane computes the same answer — the reason sym-health.json needed a config_dir
+# stamp (a per-lane input) does not arise. No repair: there is none by design (skills sym SKILL.md);
+# the statusline token points at the operator recipe.
+plugin_links="LIB_MISSING"
+pl_lib="${DHX_PLUGIN_LINKS_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib/plugin-links.sh}"
+if [[ -r "$pl_lib" ]] && source "$pl_lib" 2>/dev/null && declare -F pl_classify >/dev/null; then
+  pl_rows=$(pl_classify "$HOME" "${PROFILE_LINK_ITEMS[@]}"); pl_rc=$?
+  (( pl_rc == 0 )) && plugin_links=$(pl_summary "$pl_rows")
+fi
+
 # --- Write MACHINE-WIDE health cache (atomic via temp + mv) ---
 # Every field here is computed against a hardcoded $HOME path, so whichever lane
 # wrote last, the reading is valid for all of them — last-writer-wins is CORRECT
@@ -481,7 +511,7 @@ mod_policy_windows="absent"
 
 tmp="$CACHE_FILE.tmp.$$"
 cat > "$tmp" <<EOF
-{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","hooks_delivery":"$hooks_delivery","gsd_integrity":"$gsd_integrity","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
+{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","hooks_delivery":"$hooks_delivery","gsd_integrity":"$gsd_integrity","plugin_links":"$plugin_links","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
 EOF
 mv -f "$tmp" "$CACHE_FILE"
 
