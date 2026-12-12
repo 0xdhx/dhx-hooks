@@ -14,7 +14,13 @@
 // annotation, so that shape is now parsed correctly and the hazard is its mirror:
 // `N (Real Name) — <multi-word status tail>`, where the tail escapes both the
 // status-word vocabulary and the lone-ALL-CAPS rule and is harvested as the name.
-// The lint tracks whatever the mirrored parser does — it does not encode a fixed
+// FIXED AGAIN — 2026-12-12, gsd-core 1.25.0 (#6506). The parser is unchanged, but
+// state.cjs's Phase-field reader now takes a parenthetical attached DIRECTLY to the
+// phase id (`N (Real Name) — …`) as the name, so that mirror-image hazard is gone
+// too. What still clobbers: a multi-word dash tail with no name-like paren on the
+// id (`N — AWAITING OPERATOR HOST TRIP`, `N (2 of 3 plans) — …`, `N of M (Name) — …`),
+// a paren name that differs from the curated one, and a stale body field.
+// The lint tracks whatever the mirrored reader does — it does not encode a fixed
 // shape — but any PROSE here that names a specific hazard shape is version-bound.
 // Re-derive against the live parser before trusting it; do not hand-edit the
 // mirror to match a remembered threat model.
@@ -32,14 +38,20 @@
 //
 // MIRROR PROVENANCE (last re-verified against gsd-core 1.20.0, 2026-11-03 —
 // re-verify on gsd-core bumps; every block was audited that day, and each block's
-// own header records its outcome). Resolve every entry by SYMBOL, never by line
+// own header records its outcome. 2026-12-12: the parser and the Phase-field reader
+// re-mirrored against 1.25.0 — a 1.25.0-ONLY change, see parseProsePhaseField). Resolve every entry by SYMBOL, never by line
 // number: these modules are build artifacts compiled from src/*.cts and replaced
 // wholesale on every install, so a line cite here is stale the moment it is
 // written. `grep -n '<symbol>' <file>` is the resolution step.
 //   parsePhaseFromProse   @ ~/.claude/gsd-core/bin/lib/phase-id.cjs (canonical,
-//                           #2121/#2125; state.cjs's own parseProsePhaseField is
-//                           a one-line delegation to it, two-argument since
-//                           1.19.0: `return parsePhaseFromProse(value, convention);`)
+//                           #2121/#2125; STATUSY_TAIL_RE hoisted to module level
+//                           in 1.25.0, body otherwise unchanged)
+//   parenNameAfterPhaseId @ ~/.claude/gsd-core/bin/lib/phase-id.cjs (NEW in
+//                           1.25.0, #6506)
+//   parseProsePhaseField  @ ~/.claude/gsd-core/bin/lib/state.cjs (unexported; a
+//                           one-line delegation to parsePhaseFromProse through
+//                           1.24.0, parser + parenNameAfterPhaseId override since
+//                           1.25.0 — the write seam's Phase-field reader)
 //   isPlannedPhaseStatusPhrase @ ~/.claude/gsd-core/bin/lib/phase-id.cjs (NEW in
 //                           1.19.0, #5369 — the name filter's fourth phrase)
 //   PHASE_PROSE_RE, PHASE_PROSE_MILESTONE_PREFIXED_RE @ phase-id.cjs (1.19.0,
@@ -137,11 +149,12 @@ presteer-evidence: reports/2026-10-30-presteer-statemd-lint-1-19-0-evidence/pres
 //
 // THE THREAT MODEL INVERTED WITH IT — do not reason from the old one. The shape
 // this lint was built for (`N — name (status aside)`) is now parsed CORRECTLY
-// upstream and is no longer a clobber hazard. The surviving hazard is its
-// mirror image: `N (Real Name) — <multi-word status tail>`, where the tail
-// escapes both STATUSY_TAIL_RE and the lone-ALL-CAPS rule and is harvested as
-// the name. Measured 2026-07-31: 11 of 17 corpus phase-lines changed meaning
-// across this bump. Any fixture expectation predating it is stale by default.
+// upstream and is no longer a clobber hazard. Its mirror image,
+// `N (Real Name) — <multi-word status tail>`, was the hazard from 1.9.1 to 1.24.0;
+// 1.25.0 fixed it in the Phase-field reader (parseProsePhaseField below), not in
+// this parser. Measured 2026-07-31: 11 of 17 corpus phase-lines changed meaning
+// across 1.9.1; 2026-12-12: 8 of 55 write-seam documents across 1.25.0. Any
+// fixture expectation predating a bump is stale by default.
 // True when `value` is the planned-phase writer's own status phrase
 // (`READY TO EXECUTE`), which can sit in the name position of a `Phase:` line but is
 // never a phase name (#5369). The one owner of that phrase: the prose parser and the
@@ -154,7 +167,25 @@ function isPlannedPhaseStatusPhrase(value) {
 // one) keeps the dotted-only capture, where `3-01` reads as phase `3` exactly as before.
 const PHASE_PROSE_RE = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+[A-Z]?(?:\.\d+)*)\b/i;
 const PHASE_PROSE_MILESTONE_PREFIXED_RE = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+(?:-\d+)?[A-Z]?(?:\.\d+)*)\b/i;
-function parseProsePhaseField(value, convention) {
+// Module-level since gsd-core 1.25.0 (hoisted out of parsePhaseFromProse so
+// parenNameAfterPhaseId can share it); the pattern itself is unchanged.
+const STATUSY_TAIL_RE = /^(?:completed?|executing|not started|planning|planned|ready(?:\s+to\s+\S.{0,50})?|done|in progress|blocked|paused|verifying)$/i;
+/**
+ * #6506: the name in a parenthetical attached directly to the phase id (`01.1 (Hotfix pass) — not planned yet`), or
+ * null. A status word, a version (`v1.0`), a count (`2 of 3 plans`) or a planned-phase phrase there is an aside, not a
+ * name. `parsePhaseFromProse` is shared by every prose reader and keeps its #2821 dash-name precedence; only the
+ * STATE.md `Phase` field reader (`parseProsePhaseField`) asks this, so a status note after the dash never becomes
+ * `current_phase_name`.
+ */
+function parenNameAfterPhaseId(value) {
+    if (!value)
+        return null;
+    const name = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?\d+[A-Z]?(?:\.\d+)*[ \t]*\(([^)]{1,200})\)/i.exec(String(value))?.[1]?.trim();
+    if (name === undefined || !/^[A-Za-z]/.test(name) || /^v\d/i.test(name))
+        return null;
+    return STATUSY_TAIL_RE.test(name) || isPlannedPhaseStatusPhrase(name) ? null : name;
+}
+function parsePhaseFromProse(value, convention) {
   if (!value)
     return { phase: null, name: null };
   // Coerce defensively so a non-string caller cannot throw on this canonical
@@ -189,7 +220,6 @@ function parseProsePhaseField(value, convention) {
   // planned-phase writer's own `READY TO EXECUTE`, #5369: with no parenthetical
   // name to prefer it was otherwise harvested as the phase name).
   const STATUS_WORD_RE = /^(?:complete|executing|not started)$/i;
-  const STATUSY_TAIL_RE = /^(?:completed?|executing|not started|planning|planned|ready(?:\s+to\s+\S.{0,50})?|done|in progress|blocked|paused|verifying)$/i;
   const dashRaw = dashName?.[1]?.trim() ?? null;
   const dashIsName = dashRaw !== null && dashRaw.length > 0
     && !STATUSY_TAIL_RE.test(dashRaw)
@@ -206,6 +236,27 @@ function parseProsePhaseField(value, convention) {
     phase: phaseMatch ? phaseMatch[1] : null,
     name,
   };
+}
+
+// ── MIRROR: gsd-core state.cjs parseProsePhaseField — the Phase FIELD reader ───
+// Mirrored 2026-12-12 against gsd-core 1.25.0. THIS IS NOT A DELEGATION ANY MORE.
+// Through 1.24.0 state.cjs's wrapper was the one line
+// `return parsePhaseFromProse(value, convention, directoryContext);`, so the hook
+// called the parser mirror directly. 1.25.0 (#6506, PR #7125) gives the wrapper a
+// rung of its own: a parenthetical attached DIRECTLY to the phase id
+// (`N (Name) — …`) is the name whenever the parser found a phase, whatever follows
+// the dash. The canonical parser is unchanged (probe §4a stays green), so only a
+// reader of the WRITE SEAM could see this — the §4h oracle did, 8 diverge of 55.
+// The wrapper is unexported upstream; probe §4e pins its two-line body, §4a' runs
+// parenNameAfterPhaseId against the exported original, and §4h runs the whole
+// composition through syncStateFrontmatter. `directoryContext` is not threaded:
+// it is read only under `phaseNaming: 'custom'`, which this hook does not mirror
+// (see the parsePhaseFromProse block above).
+function parseProsePhaseField(value, convention) {
+  const parsed = parsePhaseFromProse(value, convention);
+  // #6506: `01.1 (Hotfix pass) — not planned yet`: the parenthetical on the id is the name, the prose after the dash a note.
+  const parenName = parenNameAfterPhaseId(value);
+  return parenName !== null && parsed.phase !== null ? { phase: parsed.phase, name: parenName } : parsed;
 }
 
 // ── MIRROR: gsd-core escapeRegex (pattern.cjs) — BEHAVIOURALLY EQUAL ──────────
@@ -970,7 +1021,9 @@ presteer-evidence: reports/2026-10-30-presteer-statemd-lint-fallback-cause-evide
 function phaseShapes(phase, name) {
   return [
     `Phase: ${phase} — ${name} (<status>)`,   // preferred post-#2736: dash name wins
-    `Phase: ${phase} (${name}) — <status>`,   // for names that read as status words
+    // For names that read as status words. Since 1.25.0 (#6506) this shape also
+    // keeps any name the paren-on-id rung accepts, whatever the status tail.
+    `Phase: ${phase} (${name}) — <status>`,
   ];
 }
 
@@ -1055,7 +1108,7 @@ function suggestFixLine(result) {
 function buildAdvisory(result) {
   return [
     `⚠ statemd-phase-line: Current Position harvests "${result.harvested}" but frontmatter current_phase_name is "${result.curated}" (phase ${result.phase})`,
-    `  A frontmatter rebuild (gsd-core parsePhaseFromProse) will clobber the curated name.`,
+    `  A frontmatter rebuild (gsd-core's STATE.md Phase-field reader) will clobber the curated name.`,
     suggestFixLine(result),
   ].join('\n');
 }
@@ -1103,6 +1156,8 @@ if (require.main === module) {
   runHook();
 } else {
   module.exports = {
+    parsePhaseFromProse,
+    parenNameAfterPhaseId,
     parseProsePhaseField,
     stateExtractField,
     locateFrontmatterFence,

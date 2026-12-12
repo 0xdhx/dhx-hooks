@@ -53,6 +53,14 @@
 //   real differential the whole time, but no corpus row separated the two forms.
 //   Each new fixture is a parser cell, a verdict check and a write-seam document
 //   at once (operator ruling 2026-10-30: one fixture source, never a side list).
+//   gsd-core 1.25.0 (2026-12-12) is the sixth, and the first where the PARSER was
+//   unchanged: #6506 gave state.cjs's unexported Phase-field wrapper a rung of its
+//   own (a paren attached to the phase id is the name). §4a stayed green; §4e's
+//   delegation pin and §4h's write-seam oracle (8 diverge of 55) went red. A
+//   changelog read of the write ladder line in buildStateFrontmatter saw no change
+//   — the ladder was untouched, its callee was not. §4a' now runs the new helper,
+//   §4e pins the wrapper's combining line, and the `N (Real Name) — <multi-word
+//   tail>` fixtures flipped WARN → PASS (kept as #6506 witnesses).
 // Backs docs/decisions.md 2026-06-25 STATE.md phase-line lint row, the
 //   2026-07-31 differential-oracle row and the 2026-10-30 1.19.0 re-mirror row.
 // Run: node tests/probes/probe-statemd-phase-line-lint.js
@@ -64,8 +72,10 @@
 //   that section cleanly when gsd-core is absent. Those imports are side-effect-free —
 //   re-verified 2026-08-19 after state.cjs joined the set for §4h: requiring all
 //   five AND calling `syncStateFrontmatter(doc, undefined)` over three documents
-//   under a scratch cwd and a fake $HOME created zero files. The undefined `cwd`
-//   is load-bearing — it is what keeps the write seam off every disk path. Note
+//   under a scratch cwd and a fake $HOME created zero files. The undefined second
+//   argument is load-bearing — it is what keeps the write seam off every disk path
+//   (a `cwd` string through 1.24.0, a ProjectContext since 1.25.0 / #6984; both
+//   read `undefined` as "no project"). Note
 //   state.cjs has a WIDER footprint than the other four: it resolves
 //   `bin/shared/config-defaults.manifest.json` at module load, so a gsd-core tree
 //   carrying `bin/lib` alone throws on require. That lands on the deliberate
@@ -125,45 +135,51 @@ const CASES = [
       'Phase: 7 — auth-foundation (in progress; blocked on operator gate)'),
     warn: false },
 
-  // ---- WARN — the hazard that SURVIVES 1.9.1 ----
-  // The mirror image of the fixed shape: `N (Real Name) — <multi-word status tail>`.
-  // The tail escapes STATUSY_TAIL_RE (multi-word) and the lone-ALL-CAPS rule
-  // (more than one token), so the dash branch wins and harvests the STATUS as the
-  // name — clobbering the curated one. This is now the lint's whole reason to exist.
+  // ---- The 1.9.1 hazard, and its 1.25.0 fix ----
+  // 1.9.1 (#2736) made `N (Real Name) — <multi-word status tail>` the hazard: the
+  // tail escapes STATUSY_TAIL_RE (multi-word) and the lone-ALL-CAPS rule, so the
+  // parser's dash branch harvests the STATUS as the name. 1.25.0 (#6506) fixed it
+  // at the write seam, not in the parser: state.cjs's Phase-field reader now takes
+  // a parenthetical attached DIRECTLY to the phase id as the name, whatever the
+  // dash tail says. The shape survives only where that rung refuses — no paren on
+  // the id, or one that starts with a digit or `v<digit>`, or reads as a status
+  // word (the WARN 1.25.0 rows below). The three PASS #6506-fixed rows were WARN
+  // from 2026-07-31 to 2026-12-12; kept as the regression witness for the rung.
   { name: 'WARN leading-zero body phase aligns via int fallback (05 == 5)',
-    // Prose re-shaped, expectation NOT merely flipped: this case exists to cover
-    // the 05==5 leading-zero alignment path, and that coverage is only reached
-    // when the lint gets past Gate 1 AND actually warns. Under 1.9.1 the old
-    // `05 — real-name (aside text)` prose stops warning, which would have retired
-    // the alignment coverage silently. Same phase tokens, hazardous shape.
+    // Prose re-shaped TWICE, expectation never merely flipped: this case exists to
+    // cover the 05==5 leading-zero alignment path, which is reached only when the
+    // lint gets past Gate 1 AND warns. 1.9.1 retired `05 — real-name (aside)`;
+    // 1.25.0 retired `05 (real-name) — AWAITING …`. A bare multi-word dash tail
+    // with no paren on the id clobbers under both.
     content: STATE(5, 'real-name',
-      'Phase: 05 (real-name) — AWAITING OPERATOR HOST TRIP'),
+      'Phase: 05 — AWAITING OPERATOR HOST TRIP'),
     warn: true },
-
-  // ---- WARN (cont.) — formerly "safe name-in-first-paren", now the hazard ----
-  // Every case below was expected PASS before 1.9.1 on the reasoning that a name
-  // in the FIRST paren always won. #2736 inverted that. Each now harvests its
-  // dash tail; the curated name would be clobbered on the next rebuild.
-  { name: 'WARN paren name loses to multi-word ALL-CAPS tail (relater)',
+  { name: 'PASS #6506-fixed: paren name on the id beats a multi-word ALL-CAPS tail (relater)',
     content: STATE(13, 'speaker-aware-render-integration',
       'Phase: 13 (speaker-aware-render-integration) — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
+    warn: false },
+  { name: 'WARN 1.25.0: a count aside on the id is not a name, so the multi-word tail still clobbers',
+    content: STATE(7, 'Real Name', 'Phase: 7 (2 of 3 plans) — AWAITING OPERATOR HOST TRIP'),
+    warn: true },
+  { name: 'WARN 1.25.0: a paren NOT attached to the id gets no #6506 rung (`7 of 9 (Name)`)',
+    content: STATE(7, 'Real Name', 'Phase: 7 of 9 (Real Name) — AWAITING OPERATOR HOST TRIP'),
     warn: true },
   { name: 'PASS markdown-bold phase number (inkling)',
     content: STATE(1, 'Submission Pipeline',
       'Phase: **1 of 4 CLOSED** (Submission Pipeline) — 11/11 plans complete; D-24 exit gate GREEN.'),
     warn: false },
-  { name: 'WARN decimal phase id, paren name loses to caps tail (xpression-ndi 03.1)',
+  { name: 'PASS #6506-fixed: decimal phase id, paren name on the id beats a caps tail (xpression-ndi 03.1)',
     content: STATE('03.1', 'accuweather-chrome-removal',
       'Phase: 03.1 (accuweather-chrome-removal) — AWAITING OPERATOR HOST TRIP'),
-    warn: true },
+    warn: false },
   { name: 'WARN dash name wins over the curated paren token (ncaa Slice C)',
     content: STATE(54, 'Slice C',
       'Phase: 54 — Migrate `--remote` Default onto the API — BROADCAST PATH (Slice C)'),
     warn: true },
-  { name: 'WARN the OLD advisory\'s own recommended shape now clobbers (ttsfilter worktree)',
+  { name: 'PASS #6506-fixed: the OLD advisory\'s first-paren shape is safe again (ttsfilter worktree)',
     content: STATE(16, '"Native Global Hotkey + Selection Capture + Speak"',
       'Phase: 16 (Native Global Hotkey + Selection Capture + Speak) — EXECUTED; code-complete; operator UAT pending'),
-    warn: true },
+    warn: false },
 
   // ---- PASS — terminal / no-harvestable-name shapes ----
   { name: 'PASS milestone-terminal no paren (skills)',
@@ -451,9 +467,10 @@ const FIELD_CASES = [
   // Control — absent fields must leave the prose rung's behaviour untouched.
   // This is the regression guard on §1/§1b: if mirroring the ladder had changed
   // the no-field path, this fixture would flip.
+  // Prose re-shaped 2026-12-12: the paren-on-id form stopped warning in 1.25.0.
   { name: 'no fields present → prose rung unchanged (regression guard)',
     content: STATE(13, 'speaker-aware-render-integration',
-      'Phase: 13 (speaker-aware-render-integration) — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
+      'Phase: 13 — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
     warn: true },
 ];
 
@@ -464,7 +481,8 @@ for (const c of FIELD_CASES) {
 
 // The harvested value itself, not just the warn/suppress verdict — a lint that
 // warns for the right reason but reports the wrong name emits a useless advisory.
-ok(h.lintStateMd(FIELD_CASES[0].content).harvested === 'DEFERRED PENDING REVIEW',
+// `Wrong`, not the dash tail, since 1.25.0: the paren on the id is the name (#6506).
+ok(h.lintStateMd(FIELD_CASES[0].content).harvested === 'Wrong',
   '[field-rung] BLIND case reports the name upstream would actually write');
 ok(h.lintStateMd(FIELD_CASES[2].content).harvested === 'FromField',
   '[field-rung] whole-body field rung reports the FIELD value, not the prose tail');
@@ -516,7 +534,7 @@ const REPAIR_CASES = [
     category: 'field-update', reserved: false, field: 'Curated', rename: null },
   { name: 'Phase: line repair (control)',
     content: STATE(13, 'speaker-aware-render-integration',
-      'Phase: 13 (speaker-aware-render-integration) — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
+      'Phase: 13 — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
     category: 'phase-line', reserved: false, field: null, rename: null },
 ];
 const REPAIR_STATUSES = ['EXECUTING', 'EXECUTED; code-complete; operator UAT pending'];
@@ -639,7 +657,8 @@ const BOLD_CASES = [
   // curated name. Pre-fix: the lint read the mention, saw agreement, stayed silent.
   { name: 'mid-line mention agreeing with curated must not mask a clobbering Phase: line',
     content: STATE(9, 'Real', 'Carried over from **Phase:** 9 — Real\nPhase: 9 (Wrong) — AWAITING OPERATOR HOST TRIP'),
-    warn: true, harvested: 'AWAITING OPERATOR HOST TRIP' },
+    // `Wrong` since 1.25.0 (#6506): the paren on the id, not the multi-word tail.
+    warn: true, harvested: 'Wrong' },
   // WRONG NAME. Both readers warn, but pre-fix the advisory named the mid-line
   // sentence tail ("EXECUTING above.") instead of the name upstream writes.
   { name: 'mid-line mention must not supply the harvested name',
@@ -805,6 +824,8 @@ if (!fs.existsSync(GSD_LIB)) {
   } catch (e) { loadErr = e.message; }
   const exportsPresent = !loadErr
     && typeof (PI || {}).parsePhaseFromProse === 'function'
+    // NEW in gsd-core 1.25.0 (#6506): the Phase-field reader's paren-name rung.
+    && typeof (PI || {}).parenNameAfterPhaseId === 'function'
     && typeof (SD || {}).stateExtractField === 'function'
     // The scoper's single owner since 1.20.0 (§4f compares against it directly).
     && typeof (SD || {}).stateCurrentPositionSlice === 'function'
@@ -844,15 +865,32 @@ if (!fs.existsSync(GSD_LIB)) {
     // success. 18 lines at authoring; treat anything under 15 as a BROKEN
     // HARVEST, not a shrunken corpus.
     differential('parsePhaseFromProse', phaseLines, 15,
-      (e) => [h.parseProsePhaseField(e.value), PI.parsePhaseFromProse(e.value)]);
+      (e) => [h.parsePhaseFromProse(e.value), PI.parsePhaseFromProse(e.value)]);
     // The same corpus under the milestone-prefixed convention (#5626, 1.19.0).
     // The lint never CALLS that branch (dash ids are excluded, see the dash-id
     // fixtures), but the mirror copies it verbatim so the next re-copy is a pure
     // diff — and a copied branch no assertion runs is the drift this section
     // exists to catch. The dash-id fixtures are what make it non-vacuous.
     differential('parsePhaseFromProse[milestone-prefixed]', phaseLines, 15,
-      (e) => [h.parseProsePhaseField(e.value, 'milestone-prefixed'),
+      (e) => [h.parsePhaseFromProse(e.value, 'milestone-prefixed'),
         PI.parsePhaseFromProse(e.value, 'milestone-prefixed')]);
+
+    // ── 4a'. parenNameAfterPhaseId — the Phase-field reader's own rung (1.25.0) ─
+    // gsd-core 1.25.0 (#6506) put a rung IN FRONT of the parser, inside state.cjs's
+    // parseProsePhaseField: a parenthetical attached directly to the phase id is
+    // the name. The parser itself did not change, so §4a stayed green across the
+    // bump while the write seam stopped agreeing with the lint (§4h: 8 diverge of
+    // 55). Same harvested corpus, plus rows aimed at each refusal branch — a corpus
+    // built for the parser rarely reaches `^[A-Za-z]`, `^v\d` or the 200-char cap.
+    const PAREN_ROWS = [
+      '7 (v1.2 polish) — EXECUTING', '7 (2 of 3 plans) — EXECUTING', '7 (Executing) — later',
+      '7 (ready to execute) — x', '7  \t(Tabbed Name) — x', '7(Tight) — x', 'Phase 7 (Labelled) — x',
+      'XR-7 (Coded) — x', '7A (Lettered) — x', '7.1.2 (Deep) — x', '7 of 9 (Not Attached)',
+      '7 (' + 'y'.repeat(200) + ') — x', '7 (' + 'y'.repeat(201) + ') — x', '7 (Nested (inner) name) — x',
+      '3-01 (Dash Id) — x', '7 ( Padded ) — x', '7 () — x', 'none (Name) — x',
+    ].map((v) => ({ label: v.slice(0, 60), value: v }));
+    differential('parenNameAfterPhaseId', [...phaseLines, ...PAREN_ROWS], 30,
+      (e) => [h.parenNameAfterPhaseId(e.value), PI.parenNameAfterPhaseId(e.value)]);
 
     // ── 4b. stateExtractField — bold → plain → pipe-table precedence chain ────
     // Covers what three retired pins covered, including the leg that had no
@@ -1025,8 +1063,16 @@ if (!fs.existsSync(GSD_LIB)) {
     // project uses custom naming (measured 2026-11-02: 10 sequential, 14 unset).
     const stateSrc = fs.existsSync(path.join(GSD_LIB, 'state.cjs'))
       ? fs.readFileSync(path.join(GSD_LIB, 'state.cjs'), 'utf8') : null;
-    ok(stateSrc !== null && stateSrc.includes('return parsePhaseFromProse(value, convention, directoryContext);'),
-      'state.cjs still DELEGATES to the canonical parser (unexported — no differential reaches this)');
+    // Re-pinned 2026-12-12 for gsd-core 1.25.0 (#6506, PR #7125): the wrapper is
+    // no longer a one-line delegation — it overrides the parser's name with
+    // parenNameAfterPhaseId whenever the parser found a phase. The hook mirrors
+    // that body as parseProsePhaseField; §4a' differentials the helper and §4h the
+    // composition, so this pin guards only the combining line no export reaches.
+    ok(stateSrc !== null
+      && stateSrc.includes('const parsed = parsePhaseFromProse(value, convention, directoryContext);')
+      && stateSrc.includes('const parenName = parenNameAfterPhaseId(value);')
+      && stateSrc.includes('return parenName !== null && parsed.phase !== null ? { phase: parsed.phase, name: parenName } : parsed;'),
+      'state.cjs Phase-field reader is still parser + parenNameAfterPhaseId override (unexported — no differential reaches this)');
 
     // ── 4f. matchCurrentPositionSection — the section scope (#2956) ───────────
     // The hook mirrors collectSection + tokenizeHeadings verbatim, so compare the
