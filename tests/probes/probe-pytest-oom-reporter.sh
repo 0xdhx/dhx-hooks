@@ -8,7 +8,10 @@
 #
 #   [1] compound `pytest; echo trailing` → rc 0 → PostToolUse note: OOM, "NOT a test result"
 #   [2] `pytest` last → rc 137 → PostToolUseFailure note: "not a test verdict"
-#   [3] NEGATIVE — a non-OOM compound → silent. Liveness: the call's scope is in the journal.
+#   [3] NEGATIVE — a non-OOM compound → silent. Liveness, journal-free: the fake pytest's own
+#       cgroup names this call's scope, and the manager no longer holds it (ended); a planted
+#       token that never ran reads no scope. Early exit: the reporter stops before its 10-query
+#       bound once the scope is gone (counted by a journalctl shim).
 #   [4] NEGATIVE — the same OOM compound rewritten by the PRE-CHANGE interceptor (pinned at
 #       c91237fb, no call token in the label) → silent. Liveness: the kill IS journaled for
 #       that scope, so the silence is the missing correlation, not a missing kill.
@@ -82,7 +85,8 @@ for i in range(0, len(b), 4096):
     b[i] = 1
 '
 EOF
-printf '#!/bin/sh\necho small-pytest-ok\nexit 0\n' > "$BIN_OK/pytest"
+# CGOUT (set by [3] only) receives the fake's own /proc/self/cgroup: the scope it ran in.
+printf '#!/bin/sh\n[ -n "${CGOUT:-}" ] && cat /proc/self/cgroup > "$CGOUT"\necho small-pytest-ok\nexit 0\n' > "$BIN_OK/pytest"
 chmod +x "$BIN_OOM/pytest" "$BIN_OK/pytest"
 
 ID_OOM=fe6faa94e7774663a0da52717891d8ef
@@ -104,7 +108,7 @@ report() {
      '{hook_event_name:$ev, tool_use_id:$id, duration_ms:2000, tool_input:{command:$c, run_in_background:$bg}}' \
     | bash "$REP" 2>/dev/null
 }
-# oom_units / any_units FRAG → this run's scopes matching FRAG with a kill / an end record.
+# oom_units FRAG → this run's scopes matching FRAG with a kill record.
 # Retried for up to ~1 s: a query issued a few ms after the shell exits can beat the
 # scope's end record into the journal (seen once, with the reporter stubbed out).
 T_START=$(( $(date +%s) - 2 ))
@@ -122,7 +126,20 @@ _jq_units() {  # FRAG MESSAGE_ID…
   done
 }
 oom_units() { _jq_units "$1" "$ID_OOM"; }
-any_units() { _jq_units "$1" 7ad2d189f7e94e70a38c781354912448 d9b373ed55a64feb8242e02dbe79a49c; }
+# ran_scope CGFILE TOKEN → the dhx-cap scope a fake pytest recorded in CGFILE, when it carries
+# TOKEN. Journal-free on purpose: a user manager writes a clean scope end ("Deactivated
+# successfully", 7ad2d189…) only at LogLevel=debug, so no journal record proves it (HP-081
+# 2026-12-12; cell [3] read that record until then and went red on 2026-11-08).
+ran_scope() {
+  local cg; cg=$(awk -F: '$1=="0"{print $3}' "$1" 2>/dev/null); cg="${cg##*/}"
+  case "$cg" in dhx-cap-*-t"$2"-*.scope) printf '%s\n' "$cg" ;; esac
+}
+# still_loaded UNIT → the manager's line for UNIT while it holds it; empty once collected.
+still_loaded() { systemctl --user list-units --all --plain --no-legend "$1" 2>/dev/null; }
+# A journalctl shim that counts the reporter's queries (the real binary does the work).
+SHIM="$TMP/shim"; mkdir -p "$SHIM"; REAL_JCTL=$(command -v journalctl)
+printf '#!/bin/sh\necho q >> "$JQ_LOG"\nexec %q "$@"\n' "$REAL_JCTL" > "$SHIM/journalctl"
+chmod +x "$SHIM/journalctl"
 ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' <<< "$1" 2>/dev/null; }
 
 # ---- [1] OOM compound, rc 0 → PostToolUse note ----------------------------------------
@@ -149,12 +166,20 @@ else bad "[2] rc=$RC2 reporter='$OUT2'"; fi
 
 # ---- [3] non-OOM compound → silent; liveness: the scope ran and ended ------------------
 ID3=$(mkid C); TOK3="${ID3//[^A-Za-z0-9]/}"; TOK3="${TOK3: -10}"
+PLANT3="${PROBE_OOM_REPORTER_PLANT3:-Zq${RUNID:0:8}}"   # a token no call of this run used
 R3=$(rewrite "$CAP" "$ID3" "pytest; echo trailing")
-env "PATH=$BIN_OK:$PATH" bash -c "$R3" >/dev/null 2>&1; RC3=$?
-OUT3=$(report PostToolUse "$ID3" "$R3")
-if [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$(any_units "-t${TOK3}-")" ] && [ -z "$(oom_units "-t${TOK3}-")" ]; then
-  ok "[3] non-OOM capped compound → silent (its scope -t$TOK3- ran and ended with no kill)"
-else bad "[3] rc=$RC3 reporter='$OUT3' scope_seen='$(any_units "-t${TOK3}-")'"; fi
+env "PATH=$BIN_OK:$PATH" "CGOUT=$TMP/cg3" bash -c "$R3" >/dev/null 2>&1; RC3=$?
+OUT3=$(jq -nc --arg id "$ID3" --arg c "$R3" \
+         '{hook_event_name:"PostToolUse", tool_use_id:$id, duration_ms:2000, tool_input:{command:$c, run_in_background:false}}' \
+       | env "PATH=$SHIM:$PATH" "JQ_LOG=$TMP/jq3" bash "$REP" 2>/dev/null)
+NQ3=$(wc -l < "$TMP/jq3" 2>/dev/null || echo 0); NQ3="${NQ3// /}"
+UNIT3=$(ran_scope "$TMP/cg3" "$TOK3")
+LOADED3=""; [ -n "$UNIT3" ] && LOADED3=$(still_loaded "$UNIT3")
+if [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$UNIT3" ] && [ -z "$LOADED3" ] \
+   && [ -z "$(ran_scope "$TMP/cg3" "$PLANT3")" ] && [ -z "$(oom_units "-t${TOK3}-")" ] \
+   && [ "$NQ3" -ge 1 ] && [ "$NQ3" -lt 10 ]; then
+  ok "[3] non-OOM capped compound → silent; its scope $UNIT3 ran and ended with no kill; planted token unseen; reporter stopped after $NQ3 journal queries (bound 10)"
+else bad "[3] rc=$RC3 reporter='$OUT3' scope_ran='$UNIT3' still_loaded='$LOADED3' planted='$(ran_scope "$TMP/cg3" "$PLANT3")' queries=$NQ3 cgroup='$(head -c 200 "$TMP/cg3" 2>/dev/null)'"; fi
 
 # ---- [4] pre-change interceptor → no token → silent; liveness: the kill IS journaled ----
 PRE="$TMP/pre"; mkdir -p "$PRE"

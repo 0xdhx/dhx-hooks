@@ -17,9 +17,9 @@
 # DETECTION reads the journal, never `$?`:
 #   - the scope is gone by the time this hook runs (CollectMode=inactive-or-failed;
 #     5/5 samples on CC 2.1.292, HP-081), so `memory.events` cannot be read post-hoc;
-#   - under OOMPolicy=continue the scope ends `Deactivated successfully`, NOT
-#     `Failed with result 'oom-kill'`. The kill's journal record is the per-kill
-#     line `<unit>: A process of this unit has been killed by the OOM killer.`,
+#   - under OOMPolicy=continue the scope ends cleanly, NOT `Failed with result
+#     'oom-kill'`. The kill's journal record is the per-kill line
+#     `<unit>: A process of this unit has been killed by the OOM killer.`,
 #     MESSAGE_ID fe6faa94e7774663a0da52717891d8ef (HP-081).
 #   - CORRELATION: the interceptor labels the scope `dhx-cap-<label>-<pid>-<rand>.scope`
 #     with label `pytest-<repo>-t<token>`, token = dhx_cgroup_call_token(tool_use_id)
@@ -30,12 +30,16 @@
 #     enumerates every unit and measured 5.4 s here (HP-081).
 #
 # BOUND: the kill line was journaled 14-37 ms BEFORE this hook started and was
-# readable on the first query in 5/5 samples (HP-081). The query also asks for the
-# scope's end record (Deactivated / Failed with result): seeing the end without a
-# kill line is a definite "no OOM", so the common capped call costs ONE query. Only
-# a scope that has not ended (a backgrounded child still running in it, or a cap
-# that was never applied) retries: at most 10 queries 50 ms apart, ~0.6 s, then
-# silence. `run_in_background` calls are skipped outright: their PostToolUse fires
+# readable on the first query in 5/5 samples (HP-081). Seeing the scope ended with
+# no kill line is a definite "no OOM". A clean end writes NO journal record at the
+# user manager's default log level (`Deactivated successfully` is LOG_DEBUG there,
+# HP-081 2026-12-12), so the end is read from the manager instead: no unit loaded
+# under this call's label (the scope is collected the moment it goes inactive).
+# The journal is read once more AFTER that absence is seen, so a kill line still
+# in journald's socket is not missed: the common capped call costs two journal
+# queries, one ~8 ms unit lookup and one 50 ms pause. A `Failed with result` record
+# ends it at once. Only a scope still loaded (a backgrounded child running in it)
+# retries: at most 10 queries 50 ms apart, ~0.6 s, then silence. `run_in_background` calls are skipped outright: their PostToolUse fires
 # before the work ends, so no answer exists yet.
 #
 # COST on every other Bash call: a `read` builtin and one `case` — no fork — before
@@ -91,23 +95,33 @@ case "$dur_ms" in ''|*[!0-9]*) dur_ms=695000 ;; esac
 since=$(( $(date +%s) - dur_ms / 1000 - 5 ))
 
 ID_OOM=fe6faa94e7774663a0da52717891d8ef
-ID_DEACT=7ad2d189f7e94e70a38c781354912448
 ID_FAIL=d9b373ed55a64feb8242e02dbe79a49c
 re="^dhx-cap-${label}-[0-9]+-[0-9]+\\.scope\$"
+has_systemctl=0; command -v systemctl >/dev/null 2>&1 && has_systemctl=1
 
-kills=0 unit="" ended=0
+kills=0 unit="" ended=0 gone=0
 for _try in 1 2 3 4 5 6 7 8 9 10; do
   rows=$(timeout 2 journalctl --user --since "@$since" \
-           "MESSAGE_ID=$ID_OOM" "MESSAGE_ID=$ID_DEACT" "MESSAGE_ID=$ID_FAIL" \
+           "MESSAGE_ID=$ID_OOM" "MESSAGE_ID=$ID_FAIL" \
            -o json --no-pager 2>/dev/null \
          | jq -r --arg re "$re" 'select((.USER_UNIT // "") | test($re)) | "\(.MESSAGE_ID) \(.USER_UNIT)"' 2>/dev/null)
   if [ -n "$rows" ]; then
     kills=$(grep -c "^$ID_OOM " <<< "$rows")
     unit=$(awk 'NR==1{print $2}' <<< "$rows")
-    grep -Eq "^($ID_DEACT|$ID_FAIL) " <<< "$rows" && ended=1
+    grep -q "^$ID_FAIL " <<< "$rows" && ended=1
   fi
   [ "$kills" -gt 0 ] && break
   [ "$ended" -eq 1 ] && exit 0
+  # Absence seen on the previous pass, and this journal read (after it) holds no kill.
+  [ "$gone" -eq 1 ] && exit 0
+  # A clean end leaves no record at the manager's default level, so ask the manager.
+  # The label is [A-Za-z0-9_-] and ends in -t<token>, so the glob reads this call only.
+  # A failed lookup leaves gone=0: the loop just polls to its bound, as before.
+  if [ "$has_systemctl" -eq 1 ] \
+     && loaded=$(timeout 2 systemctl --user list-units --all --plain --no-legend \
+                   "dhx-cap-${label}-*.scope" 2>/dev/null) && [ -z "$loaded" ]; then
+    gone=1
+  fi
   sleep 0.05
 done
 [ "$kills" -gt 0 ] || exit 0

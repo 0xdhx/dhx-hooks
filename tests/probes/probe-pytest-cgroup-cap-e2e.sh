@@ -177,15 +177,17 @@ chmod +x "$TMP/read-events-post"
 # the scope. Query by MESSAGE_ID, then match USER_UNIT exactly (HP-081: a `-u` glob
 # costs seconds). A missing record proves nothing, so it never fails [A4].
 J_KILL=fe6faa94e7774663a0da52717891d8ef   # "A process of this unit has been killed by the OOM killer."
-J_DEACT=7ad2d189f7e94e70a38c781354912448  # "Deactivated successfully." (OOMPolicy=continue)
 J_FAILED=d9b373ed55a64feb8242e02dbe79a49c # "Failed with result ..." (OOMPolicy=stop)
+# No clean-end record is asked for: "Deactivated successfully" (7ad2d189…) is LOG_DEBUG in a
+# user manager, so at the default level a clean end is unjournaled (HP-081 2026-12-12) and
+# a scope that ended without a kill simply polls to the bound below, ~2 s, then "not asserted".
 journal_kill() {  # UNIT SINCE_EPOCH → 0 when the unit's per-kill record is journaled
   local unit="$1" since="$2" rows _try
   [ -n "$unit" ] || return 1
   command -v journalctl >/dev/null 2>&1 || return 1
   for _try in 1 2 3 4 5 6 7 8 9 10; do
     rows=$(timeout 5 journalctl --user --since "@$since" "MESSAGE_ID=$J_KILL" \
-             "MESSAGE_ID=$J_DEACT" "MESSAGE_ID=$J_FAILED" -o json --no-pager 2>/dev/null \
+             "MESSAGE_ID=$J_FAILED" -o json --no-pager 2>/dev/null \
            | jq -r --arg u "$unit" 'select(.USER_UNIT == $u) | .MESSAGE_ID' 2>/dev/null)
     grep -qx "$J_KILL" <<< "$rows" && return 0
     [ -n "$rows" ] && return 1   # the unit ended and journaled no kill before it

@@ -32,8 +32,9 @@
 # EXIT-0 AFTER OOM — REPORTED, NOT CHANGED (2026-10-06): a COMPOUND original with
 # a trailing non-pytest step (`pytest …; echo done`) lets the shell run the
 # trailing step after pytest is OOM-killed, and the caller sees that step's
-# status — **rc 0**. Under OOMPolicy=continue the scope then ends `Deactivated
-# successfully`; the kill's only journal record is the per-kill line
+# status — **rc 0**. Under OOMPolicy=continue the scope then ends cleanly (no
+# journal record at the user manager's default level, HP-081); the kill's only
+# journal record is the per-kill line
 # `A process of this unit has been killed by the OOM killer.` (MESSAGE_ID
 # fe6faa94…). The gate's `137|143|124` cascade is STRUCTURALLY blind to that,
 # because 0 is also what a passing suite returns. Do not try to widen the
