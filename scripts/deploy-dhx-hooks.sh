@@ -52,7 +52,9 @@
 #   DHX_WORKER_ENV_RETRIES (default 3), DHX_WORKER_BACKOFF_S (default 300), DHX_WORKER_TIER_CMD and
 #   DHX_WORKER_NO_SYSTEMD=1 (test seams), DHX_DEPLOY_PROBE_JOBS (smoke-probe parallel runs, default 6),
 #   DHX_DEPLOY_KEEP (trees kept besides current and the pin, default 8), DHX_DEPLOY_PROBE_KEEP=1 (keep
-#   the probe fixture and every run's output for diagnosis).
+#   the probe fixture and every run's output for diagnosis). The worker's tier waits for the box-wide suite
+#   queue (~/.claude/dhx-shared/lib/suite-queue.sh), which reads its own SUITE_QUEUE=off|0 (no queue) and
+#   SUITE_QUEUE_LOCK (another lock file; probes).
 #
 # EXIT CODES  0 ok · 1 deploy/probe/check failure · 2 usage or refusal · 3 environment (lib, bwrap,
 #             node or jq missing)
@@ -450,6 +452,9 @@ WORKER_TIER_CMD="${DHX_WORKER_TIER_CMD:-}"
 case "$WORKER_JOBS" in ''|*[!0-9]*|0) WORKER_JOBS=8 ;; esac
 case "$WORKER_ENV_RETRIES" in ''|*[!0-9]*) WORKER_ENV_RETRIES=3 ;; esac
 case "$WORKER_BACKOFF_S" in ''|*[!0-9]*) WORKER_BACKOFF_S=300 ;; esac
+# The box-wide suite queue (2026-12-11; .planning/backlog/2026-11-26-hooks-probe-tier-fan-out-joins-the-box-wide-
+# suite-queue.md): the skills lib every heavy suite on the box takes turns through (skills tests/run.sh, barca).
+SQ_LIB="$HOME/.claude/dhx-shared/lib/suite-queue.sh"
 
 epoch() { date +%s; }
 # kv_write FILE k=v... — atomic replace (temp + rename), so a reader never sees half a file.
@@ -571,6 +576,34 @@ pick_candidate() {
   dd_kv "$DD_HOME/desired" sha 2>/dev/null
 }
 
+# queue_take <sha> <id> <dir> — wait for the box-wide suite queue before the tier fans out (2026-12-11). Taken
+# HERE, in the worker's own shell and outside the bwrap jail, never in $( ): the lock is held for the life of the
+# calling shell ($$), the lib reports through SQ_* variables, and outside the jail it reads the host's /proc/locks
+# and $XDG_RUNTIME_DIR lock as every session does (evidence: docs/decisions.md 2026-12-11). So the queue covers
+# this attempt and everything after it in the same worker run (a later attempt reads bypass:nested), until the
+# worker exits. worker.state reads `queued` while it waits, refreshed every 15 s so the wait is never STALLED.
+# Writes <dir>/queue (status=, wait_secs=, refusal_code=, refusal=). A missing lib: one stderr line, no queue.
+queue_take() {
+  local sha="$1" id="$2" dir="$3" np qhb
+  SQ_STATUS="" SQ_WAIT_SECS="0.0" SQ_REFUSAL="" SQ_REFUSAL_CODE=""
+  if ! declare -F sq_acquire >/dev/null; then
+    # shellcheck source=/dev/null
+    { [[ -f "$SQ_LIB" ]] && . "$SQ_LIB" 2>/dev/null && declare -F sq_acquire >/dev/null; } || {
+      echo "$TAG: suite queue: $SQ_LIB not found; the probe tier runs without the box-wide queue" >&2
+      SQ_STATUS=no-lib; }
+  fi
+  if [[ -z "$SQ_STATUS" ]]; then
+    np=$(git -C "$REPO" ls-tree --name-only "$sha" tests/probes/ 2>/dev/null | grep -cE '^tests/probes/probe-[^/]*\.(js|sh)$')
+    wstate queued "$sha" "$id" 0
+    ( exec 8>&-; while kill -0 $$ 2>/dev/null; do sleep 15; wstate queued "$sha" "$id" 0; done ) &
+    qhb=$!
+    sq_acquire "hooks: probe tier" - - "${np:-0}" "$WORKER_JOBS" 2>>"$dir/queue.log" 8>&- 9>&-
+    kill "$qhb" 2>/dev/null; wait "$qhb" 2>/dev/null
+  fi
+  kv_write "$dir/queue" "status=$SQ_STATUS" "wait_secs=$SQ_WAIT_SECS" "refusal_code=$SQ_REFUSAL_CODE" "refusal=$SQ_REFUSAL"
+  log "queue sha=$sha id=$id status=$SQ_STATUS waited=${SQ_WAIT_SECS}s${SQ_REFUSAL_CODE:+ $SQ_REFUSAL_CODE}"
+}
+
 # attempt <sha> — one complete tier run; writes the verdict. Never activates.
 attempt() {
   local sha="$1" id dir prog n rc v kinds reds attempts=0 st next="" fp
@@ -584,6 +617,7 @@ attempt() {
   attempts=$((attempts + 1))
   kv_write "$DD_HOME/verdicts/$sha" "status=running" "attempts=$attempts" "last_attempt=$id" "at=$(now)"
   : > "$prog"
+  queue_take "$sha" "$id" "$dir"
   wstate running "$sha" "$id" 0
   # Heartbeat: the progress counter (one line per finished probe) reaches worker.state every 15 s.
   # fd 8 (the worker lock) closed: an orphaned sleep must never hold the lock past the worker. The tier
@@ -593,7 +627,12 @@ attempt() {
   ( exec 8>&-; while kill -0 $$ 2>/dev/null; do sleep 15; n=$(wc -l < "$prog" 2>/dev/null || echo 0); wstate running "$sha" "$id" "$n"; done ) &
   local hb=$!
   log "attempt start sha=$sha id=$id n=$attempts"
-  if [[ -n "$WORKER_TIER_CMD" ]]; then
+  if [[ "$SQ_STATUS" == refused ]]; then
+    # The queue refused (the lib's 3600 s backstop): no probe starts. Mapped to env (decisions.md 2026-12-11): the
+    # same backoff and the same WORKER_ENV_RETRIES budget as a timeout-only red, then blocked; its kind names it.
+    printf '%s\n' "$SQ_REFUSAL" > "$dir/run.log"; echo "$TAG: $SQ_REFUSAL" >&2
+    printf '(suite-queue)\tqueue-refused\t-\n' > "$dir/results.tsv"; echo env > "$dir/verdict"; rc=3
+  elif [[ -n "$WORKER_TIER_CMD" ]]; then
     bash -c "$WORKER_TIER_CMD" _ "$REPO" "$sha" "$dir" "$prog" > "$dir/run.log" 2>&1 8>&- 9>&-; rc=$?
   else
     # The VALIDATED copy judges (run-probes.sh RUN_PROBES_REPO; F1's base-snapshot rule for the worker):
@@ -1025,7 +1064,7 @@ cmd_check() {
   ws_phase=$(dd_kv "$DD_HOME/worker.state" phase 2>/dev/null || true)
   if [[ -n "$ws_phase" ]]; then
     ws_upd=$(dd_kv "$DD_HOME/worker.state" updated_at); ws_cand=$(dd_kv "$DD_HOME/worker.state" candidate); ws_prog=$(dd_kv "$DD_HOME/worker.state" progress)
-    say "worker    $ws_phase${ws_cand:+ ${ws_cand:0:12}}$( [[ "$ws_phase" == running ]] && echo " ($ws_prog probes done)") — updated $(( $(date +%s) - ${ws_upd:-0} )) s ago"
+    say "worker    $ws_phase${ws_cand:+ ${ws_cand:0:12}}$( [[ "$ws_phase" == running ]] && echo " ($ws_prog probes done)"; [[ "$ws_phase" == queued ]] && echo " (waiting for the box-wide suite queue)") — updated $(( $(date +%s) - ${ws_upd:-0} )) s ago"
   fi
   if [[ "${DHX_WORKER_NO_SYSTEMD:-0}" == 1 ]]; then say "unit      not checked (DHX_WORKER_NO_SYSTEMD=1: the worker is started directly)"
   elif systemctl --user is-enabled "$DD_WORKER_UNIT.timer" >/dev/null 2>&1; then

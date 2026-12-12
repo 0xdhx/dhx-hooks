@@ -35,10 +35,17 @@
 #       retry always runs the tier [K]; a changed environment fingerprint refuses the carry [J]; an
 #       unparseable JAIL_ABSENT line disables it [M]. [G0] pins the parsed list to the folders
 #       probe-sealed-run.sh (f) proves absent, so widening it is a deliberate two-file edit.
+#   [Q] the box-wide suite queue (2026-12-11; .planning/backlog/2026-11-26-hooks-probe-tier-fan-out-joins-the-
+#       box-wide-suite-queue.md), on a PRIVATE lock (SUITE_QUEUE_LOCK under the fixture root) through the real
+#       skills lib: while a stand-in suite holds the queue the worker waits (worker.state queued, the lib's waiting
+#       line) and starts no probe, then runs once it lets go [Q1]-[Q5]; a suite that asks while the worker's tier
+#       runs waits for the worker [Q6]-[Q7]; a refusal (the lib's SQ__TEST_UPTIME / SQ__TEST_LOADAVG seams) starts
+#       no probe and is recorded as env with kind queue-refused and the lib's refusal line [Q8]-[Q10].
 #
 # Run: bash tests/probes/probe-validation-worker.sh
 set -uo pipefail
-for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
+for v in $(compgen -e); do case "$v" in GIT_*|SUITE_QUEUE*|SQ__TEST_*) unset "$v" ;; esac; done
+RH=$HOME   # the real HOME, for the suite-queue lib [Q] reads; HOME becomes the fixture's below
 
 REAL="$(cd "$(dirname "$0")/../.." && pwd -P)"
 PASS=0 FAIL=0
@@ -49,7 +56,8 @@ finish() { echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exit $?; 
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/probe-validation-worker.XXXXXX")
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d"; exit 1; }
-trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+QPIDS=""
+trap 'for p in $QPIDS; do kill "$p" 2>/dev/null; done; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 for tool in bwrap jq node flock setsid; do
   command -v "$tool" >/dev/null 2>&1 || { bad "capability: $tool on PATH" "the worker cannot run without it"; finish; }
 done
@@ -246,5 +254,78 @@ echo r5 > "$R/reports/r.md"; g add reports/r.md && g commit -q -m jail-absent-5;
 D record --no-start >/dev/null 2>&1; DHX_WORKER_ENV_FP=another-cc D worker >"$T/m.out" 2>&1
 ck "green tier" "$(verdict "$M_SHA" status) $(verdict "$M_SHA" via)" "[M1] no parsed list → a tier run (fail-safe)"
 cp -p "$T/sealed-run.keep" "$R/scripts/sealed-run.sh"
+
+# ----- [Q] the box-wide suite queue (2026-12-11) ---------------------------------------------------
+echo "=== [Q] the worker's tier takes turns through the box-wide suite queue ==="
+SQLIB="$RH/.claude/dhx-shared/lib/suite-queue.sh"
+if [[ ! -r "$SQLIB" ]]; then
+  echo "SKIP [Q] the skills suite-queue lib is not installed at $SQLIB"
+else
+  mkdir -p "$H/.claude/dhx-shared/lib" && ln -s "$SQLIB" "$H/.claude/dhx-shared/lib/suite-queue.sh"
+  export SUITE_QUEUE_LOCK="$T/q.lock" SUITE_QUEUE_POLL_SECS=0.2 LIB="$SQLIB"
+  # The tier stand-in: it names the commit it was started for in QMARK, then blocks while QGATE exists.
+  export QMARK="$T/q-started" QGATE="$T/q-gate"; : > "$QMARK"
+  export DHX_WORKER_TIER_CMD='echo "$2" >> "$QMARK"; while [ -e "$QGATE" ]; do sleep 0.1; done
+    printf "probe-one.sh\tpass\t0\n" > "$3/results.tsv"; echo green > "$3/verdict"'
+  waitfor() { local n=$(( $1 * 10 )); shift; until "$@"; do (( n-- > 0 )) || return 1; sleep 0.1; done; }
+  # qsuite <name> — a stand-in suite in its own shell: takes the queue, writes "<status> <wait>" to $T/<name>.ready,
+  # holds until $T/<name>.release exists. Its waiting lines go to $T/<name>.out.
+  qsuite() {
+    ( exec bash -c 'source "$LIB" || exit 9; sq_acquire "$1"; echo "$SQ_STATUS $SQ_WAIT_SECS" > "$2.ready"
+                    until [ -f "$2.release" ]; do sleep 0.1; done' _ "stand-in $1" "$T/$1" ) > "$T/$1.out" 2>&1 &
+    QPIDS+=" $!"
+  }
+  qdir() { printf '%s' "$T/wstate/attempts/$(verdict "$1" last_attempt)"; }
+  qkv() { sed -n "s/^$2=//p" "$(qdir "$1")/queue" 2>/dev/null; }
+  qwaiting() { grep -q '^suite-queue: waiting' "$(qdir "$1")/queue.log" 2>/dev/null; }   # re-reads the attempt dir
+  qcommit() { echo "{\"k\": \"$1\"}" > "$R/config/c.json"; g commit -q -am "$1"; g rev-parse HEAD; }
+
+  # [Q1]-[Q5] a suite holds the queue: the worker waits and starts nothing until it lets go.
+  qsuite qa; waitfor 20 test -s "$T/qa.ready" || bad "[Q0] the stand-in suite took the queue" "$(cat "$T/qa.out")"
+  Q_SHA=$(qcommit q1); D record --no-start >/dev/null 2>&1
+  bash "$R/scripts/deploy-dhx-hooks.sh" worker > "$T/q1.out" 2>&1 & QW=$!; QPIDS+=" $QW"
+  if waitfor 30 qwaiting "$Q_SHA" \
+     && [[ "$(sed -n 's/^phase=//p' "$S/worker.state")" == queued ]]; then
+    ok "[Q1] the worker waits behind the holding suite (worker.state queued, the lib's waiting line)"
+  else bad "[Q1] the worker waits" "phase=$(sed -n 's/^phase=//p' "$S/worker.state"); $(tail -2 "$(qdir "$Q_SHA")/queue.log" 2>/dev/null)"; fi
+  sleep 1
+  ck "" "$(cat "$QMARK")" "[Q2] no probe started while the suite held the queue"
+  grep -q '^worker    queued .*(waiting for the box-wide suite queue)' <<<"$(D check 2>/dev/null)" \
+    && ok "[Q3] check says the worker is waiting for the queue" || bad "[Q3] check worker line" "$(D check 2>/dev/null | grep '^worker')"
+  : > "$T/qa.release"
+  waitfor 60 eval '! kill -0 $QW 2>/dev/null' || bad "[Q4] the worker finished after the release" "$(tail -3 "$T/q1.out")"
+  ck "$Q_SHA green held" "$(cat "$QMARK") $(verdict "$Q_SHA" status) $(qkv "$Q_SHA" status)" "[Q4] released, the tier ran and the commit validated; the attempt records status=held"
+  awk -v w="$(qkv "$Q_SHA" wait_secs)" 'BEGIN { exit !(w + 0 >= 1) }' \
+    && ok "[Q5] the attempt records the wait (wait_secs=$(qkv "$Q_SHA" wait_secs))" || bad "[Q5] wait_secs >= 1" "got '$(qkv "$Q_SHA" wait_secs)'"
+
+  # [Q6]-[Q7] the reverse: a suite that asks while the worker's tier runs waits for the worker.
+  : > "$QGATE"; : > "$QMARK"
+  Q2_SHA=$(qcommit q2); D record --no-start >/dev/null 2>&1
+  bash "$R/scripts/deploy-dhx-hooks.sh" worker > "$T/q2.out" 2>&1 & QW=$!; QPIDS+=" $QW"
+  waitfor 30 grep -q "$Q2_SHA" "$QMARK" || bad "[Q6] the worker's tier started" "$(tail -3 "$T/q2.out")"
+  qsuite qb
+  if waitfor 20 grep -q '^suite-queue: waiting · behind hooks: probe tier' "$T/qb.out"; then sleep 1
+    [[ ! -e "$T/qb.ready" ]] && ok "[Q6] a suite asking during the tier waits behind \"hooks: probe tier\"" || bad "[Q6] the suite waited" "$(cat "$T/qb.ready")"
+  else bad "[Q6] the suite's waiting line names the hooks tier" "$(cat "$T/qb.out")"; fi
+  rm -f "$QGATE"
+  waitfor 60 eval '! kill -0 $QW 2>/dev/null' && waitfor 20 test -s "$T/qb.ready" \
+    && ck held "$(cut -d' ' -f1 "$T/qb.ready")" "[Q7] once the worker is done the suite takes the queue" \
+    || bad "[Q7] the suite ran after the worker" "worker alive: $(kill -0 $QW 2>/dev/null && echo yes || echo no); $(tail -2 "$T/qb.out")"
+  : > "$T/qb.release"
+
+  # [Q8]-[Q10] a refusal starts no probe: env, kind queue-refused, the lib's refusal line.
+  printf '1000.00 0\n' > "$T/q.clk"; printf '90.00 80.00 70.00 3/400 1\n' > "$T/q.load"; : > "$QMARK"
+  qsuite qc; waitfor 20 test -s "$T/qc.ready" || bad "[Q8] the second stand-in took the queue" "$(cat "$T/qc.out")"
+  Q3_SHA=$(qcommit q3); D record --no-start >/dev/null 2>&1
+  SQ__TEST_UPTIME="$T/q.clk" SQ__TEST_LOADAVG="$T/q.load" bash "$R/scripts/deploy-dhx-hooks.sh" worker > "$T/q3.out" 2>&1 & QW=$!; QPIDS+=" $QW"
+  waitfor 30 qwaiting "$Q3_SHA" || bad "[Q8] the worker waits before the refusal"
+  printf '4601.00 0\n' > "$T/q.clk.tmp" && mv -f "$T/q.clk.tmp" "$T/q.clk"
+  waitfor 60 eval '! kill -0 $QW 2>/dev/null' || bad "[Q8] the worker returned after the refusal" "$(tail -3 "$T/q3.out")"
+  ck " refused refused:load" "$(cat "$QMARK") $(qkv "$Q3_SHA" status) $(qkv "$Q3_SHA" refusal_code)" "[Q8] refused: no probe started, the attempt records the refusal"
+  ck "env queue-refused:1 1" "$(verdict "$Q3_SHA" status) $(verdict "$Q3_SHA" kinds) $(grep -c 'suite-queue: refused:load after' "$(qdir "$Q3_SHA")/run.log")" \
+    "[Q9] the verdict is env (backoff and retry budget), kind queue-refused, the lib's SQ_REFUSAL line in run.log"
+  ck "$Q2_SHA" "$(readlink "$S/current")" "[Q10] nothing activated"
+  : > "$T/qc.release"
+fi
 
 finish
