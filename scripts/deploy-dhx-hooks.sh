@@ -604,20 +604,34 @@ queue_take() {
   log "queue sha=$sha id=$id status=$SQ_STATUS waited=${SQ_WAIT_SECS}s${SQ_REFUSAL_CODE:+ $SQ_REFUSAL_CODE}"
 }
 
-# attempt <sha> — one complete tier run; writes the verdict. Never activates.
+# attempt <sha> — one complete tier run; writes the verdict. Never activates. Returns 2, with the verdict
+# untouched, when a wait for the suite queue ended with a different candidate to validate (see below).
 attempt() {
-  local sha="$1" id dir prog n rc v kinds reds attempts=0 st next="" fp
+  local sha="$1" id dir prog n rc v kinds reds attempts=0 st next="" fp now_pick
   # A commit the jail cannot see carries its tier-green base's verdict (2026-11-08); else a full run.
   try_carry "$sha" && return 0
   fp=$(env_fingerprint)
   id="$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
   dir="$WSTATE/attempts/$id"; prog="$dir/progress"
   mkdir -p "$dir" || { log "attempt: cannot create $dir"; return 1; }
+  : > "$prog"
+  queue_take "$sha" "$id" "$dir"
+  # Re-pick after a real wait (2026-12-11 follow-up): a commit recorded while the worker sat in the queue
+  # would otherwise get a full tier on the superseded candidate first. A wait of zero (held at once,
+  # bypass:*, no-lib, unavailable: all 0.0) skips this; a refusal stays this candidate's env verdict. The
+  # verdict is written only past this point, so an abandoned candidate is never left reading `running`;
+  # the caller picks again, and that attempt runs inside the queue this one took (bypass:nested).
+  if [[ "$SQ_STATUS" != refused && "$SQ_WAIT_SECS" != 0.0 ]]; then
+    now_pick=$(pick_candidate) || now_pick=""
+    if [[ -n "$now_pick" && "$now_pick" != "$sha" ]]; then
+      kv_write "$dir/superseded" "by=$now_pick" "at=$(now)"
+      log "attempt superseded sha=$sha id=$id by=$now_pick after ${SQ_WAIT_SECS}s in the suite queue"
+      return 2
+    fi
+  fi
   attempts=$(verdict_get "$sha" attempts); [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
   attempts=$((attempts + 1))
   kv_write "$DD_HOME/verdicts/$sha" "status=running" "attempts=$attempts" "last_attempt=$id" "at=$(now)"
-  : > "$prog"
-  queue_take "$sha" "$id" "$dir"
   wstate running "$sha" "$id" 0
   # Heartbeat: the progress counter (one line per finished probe) reaches worker.state every 15 s.
   # fd 8 (the worker lock) closed: an orphaned sleep must never hold the lock past the worker. The tier
@@ -760,7 +774,7 @@ worker_env() {
   return 0
 }
 cmd_worker() {
-  local loops=0 cand st gen0 cur nt
+  local loops=0 cand st gen0 cur nt arc
   while (( $# )); do
     case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; *) die "worker: unknown argument $1" ;; esac
     shift
@@ -804,7 +818,9 @@ cmd_worker() {
         if [[ "$nt" =~ ^[0-9]+$ ]] && (( $(epoch) < nt )); then wstate backoff "$cand"; break; fi ;;
     esac
     gen0=$(cat "$DD_HOME/generation" 2>/dev/null || echo 0)
-    attempt "$cand" || { wstate failed "$cand"; break; }
+    attempt "$cand"; arc=$?
+    (( arc == 2 )) && continue   # superseded during the suite-queue wait: pick the newer candidate
+    (( arc == 0 )) || { wstate failed "$cand"; break; }
     # Finish useful work (pre-steer correction): a green attempt activates even if main moved meanwhile,
     # provided it descends from current; the next loop then picks the newest record.
     if [[ "$(verdict_get "$cand" status)" == green ]]; then

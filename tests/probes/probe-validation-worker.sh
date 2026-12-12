@@ -40,7 +40,9 @@
 #       skills lib: while a stand-in suite holds the queue the worker waits (worker.state queued, the lib's waiting
 #       line) and starts no probe, then runs once it lets go [Q1]-[Q5]; a suite that asks while the worker's tier
 #       runs waits for the worker [Q6]-[Q7]; a refusal (the lib's SQ__TEST_UPTIME / SQ__TEST_LOADAVG seams) starts
-#       no probe and is recorded as env with kind queue-refused and the lib's refusal line [Q8]-[Q10].
+#       no probe and is recorded as env with kind queue-refused and the lib's refusal line [Q8]-[Q10]; a commit
+#       recorded while the worker waits is the one the tier runs on, once and only once, and the superseded one's
+#       verdict is never written (so never left `running`) [Q11]-[Q13] (2026-12-11 follow-up, the re-pick).
 #
 # Run: bash tests/probes/probe-validation-worker.sh
 set -uo pipefail
@@ -275,7 +277,8 @@ else
                     until [ -f "$2.release" ]; do sleep 0.1; done' _ "stand-in $1" "$T/$1" ) > "$T/$1.out" 2>&1 &
     QPIDS+=" $!"
   }
-  qdir() { printf '%s' "$T/wstate/attempts/$(verdict "$1" last_attempt)"; }
+  # The newest attempt dir for a commit: the verdict is written only after the queue wait, so it cannot name it.
+  qdir() { local d; d=$(ls -d "$T/wstate/attempts/"*"-${1:0:12}" 2>/dev/null | tail -n 1); printf '%s' "${d:-$T/none}"; }
   qkv() { sed -n "s/^$2=//p" "$(qdir "$1")/queue" 2>/dev/null; }
   qwaiting() { grep -q '^suite-queue: waiting' "$(qdir "$1")/queue.log" 2>/dev/null; }   # re-reads the attempt dir
   qcommit() { echo "{\"k\": \"$1\"}" > "$R/config/c.json"; g commit -q -am "$1"; g rev-parse HEAD; }
@@ -326,6 +329,21 @@ else
     "[Q9] the verdict is env (backoff and retry budget), kind queue-refused, the lib's SQ_REFUSAL line in run.log"
   ck "$Q2_SHA" "$(readlink "$S/current")" "[Q10] nothing activated"
   : > "$T/qc.release"
+
+  # [Q11]-[Q13] a commit recorded during the wait: once the queue lets go the worker picks again, so exactly one
+  # tier runs, on the newer commit; the superseded one's verdict is never written (never left `running`).
+  : > "$QMARK"
+  qsuite qx; waitfor 20 test -s "$T/qx.ready" || bad "[Q11] the third stand-in took the queue" "$(cat "$T/qx.out")"
+  XA=$(qcommit xa); D record --no-start >/dev/null 2>&1
+  bash "$R/scripts/deploy-dhx-hooks.sh" worker > "$T/qx-worker.out" 2>&1 & QW=$!; QPIDS+=" $QW"
+  waitfor 30 qwaiting "$XA" || bad "[Q11] the worker waits behind the holding suite" "$(tail -3 "$T/qx-worker.out")"
+  XB=$(qcommit xb); D record --no-start >/dev/null 2>&1
+  : > "$T/qx.release"
+  waitfor 60 eval '! kill -0 $QW 2>/dev/null' || bad "[Q11] the worker finished after the release" "$(tail -3 "$T/qx-worker.out")"
+  ck "$XB" "$(cat "$QMARK")" "[Q11] one tier ran, on the commit recorded during the wait"
+  ck "$XB green" "$(readlink "$S/current") $(verdict "$XB" status)" "[Q12] current ends at the newer commit"
+  ck " $XB bypass:nested" "$(verdict "$XA" status) $(sed -n 's/^by=//p' "$(qdir "$XA")/superseded" 2>/dev/null) $(qkv "$XB" status)" \
+    "[Q13] the superseded commit has no verdict (not left running), its attempt names the newer one, which ran inside the held queue"
 fi
 
 finish
