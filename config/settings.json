@@ -334,6 +334,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/gsd-node-runner.sh\" \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$HOME/.claude/hooks/gsd-resume-hook.js\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -390,7 +400,7 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__lean-ctx__ctx_shell|mcp__lean-ctx__ctx_execute|mcp__lean-ctx__ctx_call",
         "hooks": [
           {
             "type": "command",
@@ -430,7 +440,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Bash",
+        "matcher": "Read|Grep|Bash|mcp__lean-ctx__ctx_shell|mcp__lean-ctx__ctx_execute|mcp__lean-ctx__ctx_call",
         "hooks": [
           {
             "type": "command",
@@ -455,6 +465,15 @@
           {
             "type": "command",
             "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/gsd-node-runner.sh\" \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$HOME/.claude/hooks/gsd-pause-hook.js\"",
             "timeout": 10
           }
         ]
