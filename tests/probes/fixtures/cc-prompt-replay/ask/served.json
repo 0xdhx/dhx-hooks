@@ -1,0 +1,1 @@
+{"served": [{"id": "toolu_rplfc7bffd3840ec3d0", "command": "B=/tmp/x; S=$(echo f); F=\"$B/$S\"; rm -f \"$F\""}], "timed_out": false}

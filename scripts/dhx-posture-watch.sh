@@ -20,6 +20,15 @@
 #   global-canon-coverage  dhx/dhx-global-claude-md-write-ask.py --audit severity normal, actor either
 #   cache-census           scripts/cache-census.py check                 severity normal, actor either
 #   cc-circuit-breakers    scripts/verify-cc-circuit-breakers.sh         severity normal, actor human
+#   cc-bash-ask-volume     scripts/cc-bash-asks.py verdict               severity normal, actor human
+#   cc-prompt-replay       scripts/cc-prompt-replay.py verdict           severity normal, actor human
+#     (2026-12-12, decisions.md ask-log row: compiled Claude Code builds cannot be read for their permission
+#      checks. cc-bash-ask-volume counts the bypass-mode Bash asks dhx-bash-rm-prompt-deny.sh logs over 48 h
+#      against an operator-set threshold — unmeasured (exit 4) until one is set, undecided (exit 3) when the
+#      log lost rows inside the window. cc-prompt-replay re-runs a fixed command set against every installed
+#      build through CC's SDK permission channel, sandboxed, with a fake model API — drift against
+#      config/cc-prompt-replay.json alerts; a build not yet replayed or a failed control is unmeasured. Its
+#      first run on a new build costs ~8-17 s, cached after; never at session start.)
 #   local-backup           scripts/local-backup-check.py fresh           severity normal, actor either
 #   local-backup-weekly    scripts/local-backup-check.py weekly          severity normal, actor either
 #   backup-<name>          scripts/local-backup-check.py fresh <name>   severity normal, actor either
@@ -55,7 +64,8 @@
 #   undecided    touch nothing: an open alert stays open, a closed one stays closed
 #   unmeasured   touch nothing, like undecided, but the heartbeat stays ok (2026-12-12): the check ran and
 #                says the thing it watches cannot be read at all, a standing state with its own filed
-#                replacement, not a fault of this run. Only cc-circuit-breakers answers it (cb-verdict
+#                replacement, not a fault of this run. Only cc-circuit-breakers, cc-bash-ask-volume and
+#                cc-prompt-replay answer it (see their lines above; for cb-verdict:
 #                exit 4, every installed build that went unread was compiled ahead of time)
 # Open alerts are read from the producer's outbox file (`<outbox>/posture.jsonl`) by the rule hub-emit's
 # own scanFile applies: per key the highest lifetime `#n`, open when its last transition is `fired`,
@@ -72,7 +82,7 @@
 #
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
-#   dhx-posture-watch.sh check      the verdicts only, one line each (seven fixed + two per extra backup
+#   dhx-posture-watch.sh check      the verdicts only, one line each (nine fixed + two per extra backup
 #                                   enrollment); no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
@@ -153,6 +163,8 @@ verdict() {
     global-canon-coverage) V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit </dev/null) ;;
     cache-census)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cache-census.py" check </dev/null) ;;
     cc-circuit-breakers)   V_OUT=$(timeout -k 10 "$t" bash "$SELF" cb-verdict </dev/null) ;;
+    cc-bash-ask-volume)    V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cc-bash-asks.py" verdict </dev/null) ;;
+    cc-prompt-replay)      V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cc-prompt-replay.py" verdict </dev/null) ;;
     local-backup)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" fresh </dev/null) ;;
     local-backup-weekly)   V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" weekly </dev/null) ;;
     backup-*-weekly)       V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/local-backup-check.py" weekly "$(enrolled_name "$1")" </dev/null) ;;
@@ -160,14 +172,15 @@ verdict() {
   esac
   V_RC=$?
   # unmeasured is keyed on the check AND the code: a 4 from any other check stays undecided.
-  if [ "$1" = cc-circuit-breakers ] && [ "$V_RC" -eq 4 ]; then V_STATE=unmeasured
+  if [ "$V_RC" -eq 4 ] && case "$1" in cc-circuit-breakers|cc-bash-ask-volume|cc-prompt-replay) true ;; *) false ;; esac
+  then V_STATE=unmeasured
   elif [ "$V_RC" -ne 0 ]; then V_STATE=undecided
   elif [ -z "$V_OUT" ]; then V_STATE=ok
   else V_STATE=bad; fi
 }
 
-CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers local-backup
-        local-backup-weekly)
+CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circuit-breakers cc-bash-ask-volume
+        cc-prompt-replay local-backup local-backup-weekly)
 
 # The extra backup enrollments (2026-12-07): every <name>.json in the posture config dir other than
 # local-backup.json becomes the pair backup-<name> / backup-<name>-weekly, appended to CHECKS once per
@@ -189,7 +202,7 @@ load_enrollments() {
 }
 enrolled_name() { local n=${1#backup-}; printf '%s' "${n%-weekly}"; }
 severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
-actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers) echo human ;; *) echo either ;; esac; }
+actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers|cc-bash-ask-volume|cc-prompt-replay) echo human ;; *) echo either ;; esac; }
 source_of() {
   case "$1" in
     gsd-secret-guard)      echo "$ROOT/dhx/dhx-gsd-secret-guard-watch.sh" ;;
@@ -197,6 +210,8 @@ source_of() {
     global-canon-coverage) echo "$ROOT/dhx/dhx-global-claude-md-write-ask.py" ;;
     cache-census)          echo "$ROOT/scripts/cache-census.py" ;;
     cc-circuit-breakers)   echo "$ROOT/scripts/verify-cc-circuit-breakers.sh" ;;
+    cc-bash-ask-volume)    echo "$ROOT/scripts/cc-bash-asks.py" ;;
+    cc-prompt-replay)      echo "$ROOT/scripts/cc-prompt-replay.py" ;;
     local-backup|local-backup-weekly|backup-*) echo "$ROOT/scripts/local-backup-check.py" ;;
   esac
 }

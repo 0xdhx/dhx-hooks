@@ -18,23 +18,37 @@
 # liveness canary must deny (with the right shape) before any silent arm counts,
 # so a dead or mis-shaped hook cannot pass the silent arms.
 #
-# Scope: this probe covers the hook's gate and output shape only. Whether CC
-# honours the deny on a live dangerousRemoval ask is HP-084's live evidence
-# (a background-session run recorded there); headless `-p` cannot reach that
-# ask (CC denies it before the PermissionRequest stage), so no probe here does.
+# Scope: this probe covers the hook's gate, output shape and ask log only.
+# Whether CC honours the deny on a live dangerousRemoval ask is HP-084's live
+# evidence; since 2.1.318 a headless `-p` ask reaches the hook too (HP-084
+# Headless bullet; reports/2026-12-12-compiled-build-prompt-feasibility/ on the
+# compiled 2.1.346), but no probe here launches CC.
 #
-# Backs: docs/decisions.md 2026-10-08 dhx-bash-rm-prompt-deny section; HP-084.
+# The ask log (2026-12-12, decisions row of that date): every bypass-mode Bash
+# ask with a string command appends one row — no command text, the sha256 of
+# the exact command bytes, the card chosen (none when the hook stays silent),
+# the build from AI_AGENT. The log section asserts the row, that the answer
+# bytes and exit status are identical with logging on, off and unwritable, the
+# .drops line on a failed append, rotation and the file mode.
+#
+# Backs: docs/decisions.md 2026-10-08 dhx-bash-rm-prompt-deny section, the
+#        2026-12-12 ask-log row; HP-084.
 # Run:   bash tests/probes/probe-bash-rm-prompt-deny.sh
 #        PROBE_HOOK_OVERRIDE=<mutant.sh> bash tests/probes/probe-bash-rm-prompt-deny.sh
 #
-# SAFE_FOR_LIVE: yes   (synthetic stdin only; the hook reads no files and never
-#                       executes the command it inspects.)
+# SAFE_FOR_LIVE: yes   (synthetic stdin only; the hook never executes the
+#                       command it inspects, and every case points its ask log
+#                       at a mktemp dir, so the live log is never written.)
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HOOK="${PROBE_HOOK_OVERRIDE:-$HERE/../../dhx/dhx-bash-rm-prompt-deny.sh}"
 [[ -f "$HOOK" ]] || { echo "PROBE ERROR: hook not found: $HOOK"; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "PROBE ERROR: jq required"; exit 2; }
+T=$(mktemp -d) || { echo "PROBE ERROR: mktemp"; exit 2; }
+trap 'rm -rf "$T"' EXIT
+export DHX_BASH_ASK_LOG="$T/asks.jsonl" AI_AGENT=claude-code_9-8-7_probe
+unset DHX_BASH_ASK_LOG_OFF DHX_BASH_ASK_LOG_MAX DHX_RM_PROMPT_DENY_OFF CLAUDE_PID
 
 PASS=0; FAIL=0
 ok()   { echo "OK   $*"; PASS=$((PASS+1)); }
@@ -171,6 +185,58 @@ run_env DHX_RM_PROMPT_DENY_OFF=1 "$(envelope PermissionRequest Bash bypassPermis
 expect_silent "kill switch DHX_RM_PROMPT_DENY_OFF=1"
 run 'not json {';  expect_silent "garbage stdin (fail-open)"
 run '';            expect_silent "empty stdin"
+
+# --- the ask log ---
+L=$DHX_BASH_ASK_LOG
+last_row() { tail -n 1 "$L" 2>/dev/null; }
+rows() { [[ -f "$L" ]] && wc -l < "$L" | tr -d ' ' || echo 0; }
+lchk() { if [[ "$2" == "$3" ]]; then ok "log     $1"; else bad "log     $1 (want '$2', got '$3')"; fi; }
+
+RMC='B=/tmp/x; S=$(echo f); F="$B/$S"; rm -f "$F"'
+rm -f "$L"; run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "$RMC")")"
+R=$(last_row); want_sha=$(printf '%s' "$RMC" | sha256sum | cut -d' ' -f1)
+lchk "rm card ask: one row, card rm, build from AI_AGENT, sugg 0, no agent" "1|rm|9.8.7|0|null" \
+  "$(rows)|$(jq -r .card <<<"$R")|$(jq -r .ver <<<"$R")|$(jq -r .sugg <<<"$R")|$(jq -r .agent_id <<<"$R")"
+lchk "rm card ask: sha256 of the exact command bytes" "$want_sha" "$(jq -r .sha256 <<<"$R")"
+lchk "rm card ask: no command text anywhere in the row" "no" "$([[ "$R" == *'rm -f'* || "$R" == *'$B/$S'* ]] && echo yes || echo no)"
+lchk "rm card ask: feature tokens" '["rm","subst","dq-dollar","var","chain"]' "$(jq -c .feats <<<"$R")"
+lchk "log file is private (600)" "600" "$(stat -c %a "$L")"
+
+rm -f "$L"; run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'ls -la')")"
+lchk "main-thread no-rm ask: silent answer, row card none" "0||1|none" "$RC|$OUT|$(rows)|$(last_row | jq -r .card)"
+rm -f "$L"; run "$(envelope PermissionRequest Bash bypassPermissions '[{"type":"addRules","rules":[{"toolName":"Bash"}],"behavior":"allow","destination":"session"}]' "$(j 'rm -f "$F"')")"
+lchk "ask with suggestions: silent answer, row card none, sugg 1" "0||1|none|1" "$RC|$OUT|$(rows)|$(last_row | jq -r .card)|$(last_row | jq -r .sugg)"
+rm -f "$L"; run "$(envelope PermissionRequest Bash bypassPermissions ABSENT "$(j 'ls')" "$SUB")"
+lchk "subagent ask, suggestions absent: parse card, agent id kept, sugg null" "parse|a3f34f1bd0f32a75c|null" \
+  "$(last_row | jq -r .card)|$(last_row | jq -r .agent_id)|$(last_row | jq -r .sugg)"
+rm -f "$L"
+for mode in default acceptEdits plan; do run "$(envelope PermissionRequest Bash "$mode" '[]' "$(j 'rm -f x')")"; done
+run "$(envelope PermissionRequest Write bypassPermissions '[]' "$(j 'rm -f x')")"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' 'null')"
+lchk "not a bypass-mode Bash ask with a string command: no row" "0" "$(rows)"
+rm -f "$L"; run_env DHX_RM_PROMPT_DENY_OFF=1 "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'rm -f x')")"
+lchk "kill switch: silent answer, still logged as card off" "0||off" "$RC|$OUT|$(last_row | jq -r .card)"
+rm -f "$L"; AI_AGENT= run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'rm -f x')")"
+lchk "no AI_AGENT and no CLAUDE_PID: build unknown" "unknown" "$(last_row | jq -r .ver)"
+
+# The answer is byte-identical, exit 0, with logging on, off and unwritable (a directory in the log's place).
+mkdir -p "$T/dirlog"
+for spec in "rm|$RMC|ABSENT" "parse|ls -la|$SUB" "silent|ls -la|ABSENT"; do
+  IFS='|' read -r name cmd aid <<<"$spec"
+  in=$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "$cmd")" "$aid")
+  a=$(DHX_BASH_ASK_LOG="$T/on.jsonl" bash "$HOOK" <<<"$in" | sha256sum); ra=${PIPESTATUS[0]}
+  b=$(DHX_BASH_ASK_LOG_OFF=1 bash "$HOOK" <<<"$in" | sha256sum); rb=${PIPESTATUS[0]}
+  c=$(DHX_BASH_ASK_LOG="$T/dirlog" bash "$HOOK" <<<"$in" 2>/dev/null | sha256sum); rc=${PIPESTATUS[0]}
+  lchk "$name answer identical with logging on / off / unwritable, exit 0" "0 0 0|yes" "$ra $rb $rc|$([[ "$a" == "$b" && "$b" == "$c" ]] && echo yes || echo no)"
+done
+lchk "unwritable log: each failed append leaves one .drops line" "3" "$(wc -l < "$T/dirlog.drops" | tr -d ' ')"
+lchk "log off writes nothing" "no" "$([[ -e "$T/off.jsonl" ]] && echo yes || echo no)"
+
+# Rotation: past DHX_BASH_ASK_LOG_MAX the log moves to .1 and the new file opens with a rotated row.
+rm -f "$L" "$L.1"; printf '{"v":1,"old":true}\n' > "$L"
+DHX_BASH_ASK_LOG_MAX=1 run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'rm -f x')")"
+lchk "rotation: old rows in .1, new file = rotated row + the row" "1|true|rm" \
+  "$(jq -r 'select(.old) | 1' "$L.1" 2>/dev/null)|$(head -n 1 "$L" | jq -r .rotated)|$(last_row | jq -r .card)"
 
 echo
 echo "$PASS passed, $FAIL failed"

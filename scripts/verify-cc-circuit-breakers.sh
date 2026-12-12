@@ -864,7 +864,7 @@ for exe in "$VERSIONS_DIR"/*; do
   if [ "$from" = aot ]; then
     exec 9>&-
     COMPILED=$((COMPILED + 1))
-    [ "$QUIET_COMPILED" -eq 1 ] || echo "$TAG UNMEASURED on $ver — compiled ahead of time: the registry and the reducer are not readable from it (docs/decisions.md 2026-12-10); replacement filed: .planning/backlog/2026-12-10-permission-prompt-observer-for-compiled-cc-builds.md" >&2
+    [ "$QUIET_COMPILED" -eq 1 ] || echo "$TAG UNMEASURED on $ver — compiled ahead of time: the registry and the reducer are not readable from it (docs/decisions.md 2026-12-10); measured instead by scripts/cc-prompt-replay.py (posture check cc-prompt-replay) and the ask log (cc-bash-ask-volume), docs/decisions.md 2026-12-12" >&2
     continue
   fi
   if [ -n "$from" ]; then

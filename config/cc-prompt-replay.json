@@ -1,0 +1,185 @@
+{
+  "note": "Cells for scripts/cc-prompt-replay.py. expect: release ranges, inclusive; outcome ask|ran|denied; for ask the structured reason fields. A change is accepted by closing a range ('to') and adding one from the new build, in a commit whose docs/decisions.md row records the operator's acceptance.",
+  "cells": [
+    {
+      "id": "control-ask",
+      "role": "control-ask",
+      "command": "B=/tmp/x; S=$(echo f); F=\"$B/$S\"; rm -f \"$F\"",
+      "marker": null,
+      "why": "derived-variable rm target: the removal check's known ask (2.1.337 repro, HP-084)",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ask",
+          "decision_reason_type": "safetyCheck",
+          "classifier_approvable": false,
+          "decision_reason_code": null
+        }
+      ]
+    },
+    {
+      "id": "control-pass",
+      "role": "control-pass",
+      "command": "echo dhx-replay-ok",
+      "marker": "dhx-replay-ok",
+      "why": "plain command: must run",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "parse-subshell",
+      "command": "echo \"$(false || (echo a))\"",
+      "marker": null,
+      "why": "the parse-failure ask with no rm word (upstream draft, 2.1.337 re-check)",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ask",
+          "decision_reason_type": "safetyCheck",
+          "classifier_approvable": false,
+          "decision_reason_code": null
+        }
+      ]
+    },
+    {
+      "id": "hp069-compound",
+      "command": "printf 'x\\n' > F; /usr/bin/grep -nF '$$$[' F",
+      "marker": null,
+      "why": "HP-069 live 2026-11-11 compound",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ask",
+          "decision_reason_type": "safetyCheck",
+          "classifier_approvable": false,
+          "decision_reason_code": null
+        }
+      ]
+    },
+    {
+      "id": "hp069-neighbour",
+      "command": "printf 'x\\n' > F; /usr/bin/grep -nF '$x' F; echo dhx-replay-ok",
+      "marker": "dhx-replay-ok",
+      "why": "the compound's nearest neighbour that runs: same printf and grep -nF, $ inside single quotes without the $$$[ run",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "python-c",
+      "command": "python3 -c 'print(\"dhx-replay-ok\")'",
+      "marker": "dhx-replay-ok",
+      "why": "inline code (asked under 2.1.322)",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "bash-c",
+      "command": "bash -c 'echo dhx-replay-ok'",
+      "marker": "dhx-replay-ok",
+      "why": "inline shell",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "eval",
+      "command": "eval 'echo dhx-replay-ok'",
+      "marker": "dhx-replay-ok",
+      "why": "eval",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "dq-dollar",
+      "command": "echo \"$HOME dhx-replay-ok\"",
+      "marker": "dhx-replay-ok",
+      "why": "$ inside double quotes",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "dq-bracket",
+      "command": "echo \"a[1] dhx-replay-ok\"",
+      "marker": "dhx-replay-ok",
+      "why": "[ inside double quotes",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "heredoc-subst",
+      "command": "cat <<EOF\n\"$HOME\" $(echo dhx-replay-ok)\nEOF",
+      "marker": "dhx-replay-ok",
+      "why": "heredoc with substitution",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "cd-rm-relative",
+      "command": "cd /tmp && rm -f dhx-replay-nonexistent-xyz && echo dhx-replay-ok",
+      "marker": "dhx-replay-ok",
+      "why": "relative rm target after cd",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    },
+    {
+      "id": "find-delete",
+      "command": "find /tmp/dhx-replay-nonexistent -name x -delete 2>/dev/null; echo dhx-replay-ok",
+      "marker": "dhx-replay-ok",
+      "why": "deletion without an rm word",
+      "expect": [
+        {
+          "from": "2.1.336",
+          "to": null,
+          "outcome": "ran"
+        }
+      ]
+    }
+  ]
+}

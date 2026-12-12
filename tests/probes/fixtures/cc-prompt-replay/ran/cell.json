@@ -1,0 +1,14 @@
+{
+ "id": "control-pass",
+ "role": "control-pass",
+ "command": "echo dhx-replay-ok",
+ "marker": "dhx-replay-ok",
+ "why": "plain command: must run",
+ "expect": [
+  {
+   "from": "2.1.336",
+   "to": null,
+   "outcome": "ran"
+  }
+ ]
+}

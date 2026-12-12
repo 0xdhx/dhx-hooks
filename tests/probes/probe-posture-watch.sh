@@ -45,6 +45,15 @@
 #             leaves the alert open and fires nothing, and the heartbeat is ok with unmeasured counted
 #             apart from undecided (before, it was undecided and every heartbeat read degraded); removed,
 #             the alert closes
+#   [28]      (2026-12-12) cc-bash-ask-volume, the REAL scripts/cc-bash-asks.py on a fixture ask log and
+#             threshold: no threshold reads unmeasured (rc 4, heartbeat ok, nothing fired); asks reaching the
+#             threshold fire ONE normal / human alert whose text carries no count, so one more ask leaves the
+#             same key; a .drops line inside the window is could-not-decide (the alert stays open, heartbeat
+#             degraded); a log under the threshold closes it
+#   [29]      (2026-12-12) cc-prompt-replay, the REAL scripts/cc-prompt-replay.py judging fixture
+#             observations (DHX_PROMPT_REPLAY_NO_RUN=1: nothing is launched): a drifted cell fires one
+#             normal / human alert naming the build and cell; the observation gone reads unmeasured (the
+#             alert stays open, heartbeat ok); the clean observation restored closes it
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -62,7 +71,7 @@
 #                       dir, a systemctl stub and a fixed clock, never the live user manager or backup
 #                       state. No live hub, no network, no writes outside $T.)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (about 45 driver runs, each seven to eleven checks on tiny fixtures; the circuit-breaker
+# HERMETIC_TIER: yes  (about 50 driver runs, each nine to thirteen checks on tiny fixtures; the circuit-breaker
 #                      check extracts each synthetic build once, then reads its cached snapshot)
 # SUITE_TIMEOUT: 180
 
@@ -170,6 +179,33 @@ CC_CB_CACHE_DIR="$CBC" bash "$REPO/scripts/verify-cc-circuit-breakers.sh" --prin
   && grep -q '^registry ' "$CBB" || { echo "FAIL fixture setup: --print baseline from the synthetic build"; exit 1; }
 cp "$CBB" "$T/cb-base.keep" || { echo "FAIL fixture setup: baseline copy"; exit 1; }
 CB_DIR=$CBV   # what drive hands the monitor as CC_VERSIONS_DIR; [13] points it at an empty dir
+# The ask-volume check: an empty ask log and a threshold of 3 (healthy). [28] moves both.
+ASKLOG="$T/asks.jsonl"; ASKCFG="$T/askvol.json"
+printf '{"window_hours":48,"threshold":3}\n' > "$ASKCFG" || { echo "FAIL fixture setup: ask-volume config"; exit 1; }
+# The prompt-replay check: one build, three cells, and a clean observation under the key the script
+# computes for that build (it judges cached observations only here: DHX_PROMPT_REPLAY_NO_RUN=1).
+RPV="$T/rpv"; RPC="$T/rpc"; RPCFG="$T/rpl.json"; RPSET="$T/rpl-settings.json"; mkdir -p "$RPV" "$RPC"
+cp "$CBV/9.0.0" "$RPV/9.0.0" && chmod +x "$RPV/9.0.0" && printf '{"permissions":{"deny":[]}}\n' > "$RPSET" \
+  || { echo "FAIL fixture setup: replay build"; exit 1; }
+jq -n '{cells: [
+  {id: "control-ask", role: "control-ask", command: "a", marker: null,
+   expect: [{from: "9.0.0", to: null, outcome: "ask", decision_reason_type: "safetyCheck",
+             classifier_approvable: false, decision_reason_code: null}]},
+  {id: "control-pass", role: "control-pass", command: "b", marker: "m", expect: [{from: "9.0.0", to: null, outcome: "ran"}]},
+  {id: "shape", command: "c", marker: "m", expect: [{from: "9.0.0", to: null, outcome: "ran"}]}]}' > "$RPCFG" \
+  || { echo "FAIL fixture setup: replay config"; exit 1; }
+RPKEY=$(DHX_PROMPT_REPLAY_CONFIG="$RPCFG" DHX_PROMPT_REPLAY_SETTINGS="$RPSET" DHX_PROMPT_REPLAY_CACHE="$RPC" \
+  python3 -B "$REPO/scripts/cc-prompt-replay.py" key "$RPV/9.0.0") && [[ $RPKEY =~ ^[0-9a-f]{16}$ ]] \
+  || { echo "FAIL fixture setup: replay key"; exit 1; }
+RPOBS="$RPC/obs/9.0.0/$RPKEY.json"; mkdir -p "${RPOBS%/*}"
+rpl_obs() { # <shape outcome> → writes the observation for 9.0.0
+  jq -n --arg o "$1" '{v:1, build:{ver:"9.0.0"}, cells:{
+    "control-ask": {outcome:"ask", decision_reason_type:"safetyCheck", classifier_approvable:false, decision_reason_code:null},
+    "control-pass": {outcome:"ran"},
+    shape: (if $o == "ask" then {outcome:"ask", decision_reason_type:"safetyCheck", classifier_approvable:false,
+                                 decision_reason_code:null, reason:"fixture reason"} else {outcome:$o} end)}}' > "$RPOBS"
+}
+rpl_obs ran || { echo "FAIL fixture setup: replay observation"; exit 1; }
 
 # drive <verb> → the driver's rc; stdout+stderr in $T/last.out. cwd is a scratch dir; CLAUDE_CONFIG_DIR
 # and DHX_WATCH_DIR are dropped so nothing resolves to a live path.
@@ -178,6 +214,9 @@ drive() {
      DHX_POSTURE_OUTBOX_DIR="$OB" DHX_GSD_GUARD_PATH="$GUARD" DHX_GSD_GUARD_BASELINE="$BASE" \
      DHX_KEY_GUARD_CONFIG="$T/keyguard.json" DHX_SECRET_AUDIT_ROOT="$NOREPOS" \
      CC_VERSIONS_DIR="$CB_DIR" CC_CB_BASELINE="$CBB" CC_CB_CACHE_DIR="$CBC" \
+     DHX_BASH_ASK_LOG="$ASKLOG" DHX_BASH_ASK_VOLUME_CONFIG="$ASKCFG" \
+     DHX_PROMPT_REPLAY_VERSIONS_DIR="$RPV" DHX_PROMPT_REPLAY_CONFIG="$RPCFG" DHX_PROMPT_REPLAY_CACHE="$RPC" \
+     DHX_PROMPT_REPLAY_SETTINGS="$RPSET" DHX_PROMPT_REPLAY_NO_RUN=1 \
      DHX_POSTURE_CONFIG_DIR="$PCFG" DHX_POSTURE_SYSTEMCTL="$T/bin/systemctl-stub" DHX_POSTURE_NOW="$PNOW" \
      setsid -w bash "$DRIVER" "$1" > "$T/last.out" 2>&1) 2>/dev/null  # [7]'s kill: no job notice
   echo $?
@@ -193,9 +232,9 @@ open_of() { # <check prefix> → the open keys the stub's file shows, space-join
 }
 
 # ── [1] baseline: every check healthy → no alert, heartbeat ok ────────────────
-chk "[1] check: all seven fixture checks decide healthy (the baseline the arms move from; the census
+chk "[1] check: all nine fixture checks decide healthy (the baseline the arms move from; the census
 #     sees no cache under the fixture HOME, healthy at zero; no local-backup enrollment, so both silent)" \
-  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)|cc-circuit-breakers: ok (rc 0)|local-backup: ok (rc 0)|local-backup-weekly: ok (rc 0)" \
+  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)|cc-circuit-breakers: ok (rc 0)|cc-bash-ask-volume: ok (rc 0)|cc-prompt-replay: ok (rc 0)|local-backup: ok (rc 0)|local-backup-weekly: ok (rc 0)" \
   "$(drive check >/dev/null; tr '\n' '|' < "$T/last.out" | sed 's/|$//')"
 rc=$(drive run)
 chk "[1] run on a healthy machine: rc 0, no alert, one heartbeat ok" "0|0|ok" "$rc|$(nrec '.kind == "alert"')|$(last_hb)"
@@ -467,6 +506,42 @@ if node "$REPO/tests/probes/lib/synth-cc-exe.js" "$CBV/9.0.2" aot --prefix "$CBV
 else
   fail "[27] fixture: synth-cc-exe.js could not build the compiled fixture" "$(head -c 300 "$T/syn.err")"
 fi
+
+# ── [28] cc-bash-ask-volume: threshold, one stable alert, lost rows hold it open, recovery closes ──
+askrow() { printf '{"v":1,"ts":%s,"ver":"9.0.0","agent_id":null,"sugg":0,"card":"none","feats":[],"id":"r%s","sha256":null}\n' "$(( $(date +%s) * 1000 ))" "$1" >> "$ASKLOG"; }
+hbc() { jq -r "select(.kind == \"heartbeat\") | .counts.$1" "$F" | tail -n 1; }
+printf '{"window_hours":48,"threshold":null}\n' > "$ASKCFG"
+N0=$(nrec '.kind == "alert"')
+chk "[28] no threshold set: check unmeasured (rc 4)" "cc-bash-ask-volume: unmeasured (rc 4)" \
+  "$(drive check >/dev/null; grep -E '^cc-bash-ask-volume: [a-z]+ \(rc' "$T/last.out")"
+rc=$(drive run)
+chk "[28] ...run: nothing fired, heartbeat ok, unmeasured 1" "0|$N0|ok|1" "$rc|$(nrec '.kind == "alert"')|$(last_hb)|$(hbc unmeasured)"
+printf '{"window_hours":48,"threshold":3}\n' > "$ASKCFG"; askrow 1; askrow 2; askrow 3
+rc=$(drive run)
+AREC=$(jq -c 'select(.transition == "fired" and (.dedupe_key | startswith("posture:cc-bash-ask-volume.")))' "$F" | tail -n 1)
+AKEY=$(open_of cc-bash-ask-volume)
+chk "[28] three asks at threshold 3: one alert, normal / human, its text without the count" "0|1|normal|human|yes|no" \
+  "$rc|$(wc -w <<<"$AKEY" | tr -d ' ')|$(jq -r .severity <<<"$AREC")|$(jq -r .actor <<<"$AREC")|$([[ "$(jq -r .title <<<"$AREC")" == *'at least 3 Bash commands'* ]] && echo yes || echo no)|$([[ "$(jq -r '.title + .body' <<<"$AREC")" == *' 3 ask'* ]] && echo yes || echo no)"
+askrow 4; N1=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[28] a fourth ask: the same key, nothing new appended" "$AKEY|$N1" "$(open_of cc-bash-ask-volume)|$(nrec '.kind == "alert"')"
+printf '{"v":1,"dropped":true,"ts":%s}\n' "$(( $(date +%s) * 1000 ))" > "$ASKLOG.drops"
+rc=$(drive run)
+chk "[28] a dropped row inside the window: undecided, the alert stays open, heartbeat degraded" "0|$AKEY|degraded" \
+  "$rc|$(open_of cc-bash-ask-volume)|$(last_hb)"
+rm -f "$ASKLOG.drops"; : > "$ASKLOG"; drive run >/dev/null
+chk "[28] ...coverage back and under the threshold: the alert closes, heartbeat ok" "|ok" "$(open_of cc-bash-ask-volume)|$(last_hb)"
+
+# ── [29] cc-prompt-replay: drift fires once, an unreplayed build holds it open, clean closes ──
+rpl_obs ask; rc=$(drive run)
+RREC=$(jq -c 'select(.transition == "fired" and (.dedupe_key | startswith("posture:cc-prompt-replay.")))' "$F" | tail -n 1)
+RKEY=$(open_of cc-prompt-replay)
+chk "[29] a cell drifted (ran → ask): one alert, normal / human, naming the build and the cell" "0|1|normal|human|yes" \
+  "$rc|$(wc -w <<<"$RKEY" | tr -d ' ')|$(jq -r .severity <<<"$RREC")|$(jq -r .actor <<<"$RREC")|$([[ "$(jq -r .title <<<"$RREC")" == *'9.0.0 changed how it confirms Bash commands'* && "$(jq -r .body <<<"$RREC")" == *'9.0.0 shape: ran → ask'* ]] && echo yes || echo no)"
+rm -f "$RPOBS"; N2=$(nrec '.kind == "alert"'); rc=$(drive run)
+chk "[29] the observation gone (not yet replayed): unmeasured, alert stays open, nothing new, heartbeat ok" "0|$RKEY|$N2|ok" \
+  "$rc|$(open_of cc-prompt-replay)|$(nrec '.kind == "alert"')|$(last_hb)"
+rpl_obs ran; drive run >/dev/null
+chk "[29] ...the clean observation back: the alert closes, heartbeat ok" "|ok" "$(open_of cc-prompt-replay)|$(last_hb)"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

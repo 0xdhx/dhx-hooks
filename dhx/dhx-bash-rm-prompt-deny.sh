@@ -51,7 +51,25 @@
 #
 # Decision: hookSpecificOutput.decision {behavior:"deny",message} on stdout,
 # exit 0 (HP-084). Silent and fail-open otherwise: no output leaves CC's own
-# prompt in place. Kill switch: DHX_RM_PROMPT_DENY_OFF=1.
+# prompt in place. Kill switch: DHX_RM_PROMPT_DENY_OFF=1 (answers nothing; the
+# log below still records).
+#
+# THE ASK LOG (2026-12-12, .planning/backlog/2026-12-10-permission-prompt-observer-for-
+# compiled-cc-builds.md step 2): compiled builds (2.1.339+) cannot be read for their
+# permission checks, so this hook — the one place a bypass-mode Bash ask is seen — appends
+# one JSONL row for EVERY PermissionRequest:Bash ask in bypassPermissions with a string
+# command, before and regardless of the card choice (asks with suggestions and main-thread
+# no-rm asks it stays silent on included). The row holds no command text: an opaque id,
+# time, build (AI_AGENT, else /proc/$CLAUDE_PID/exe; "unknown"), agent_id, suggestion
+# count (null when absent), the card chosen (rm|parse|none|off), transcript path, session,
+# sha256 of the exact command bytes, and feature tokens. scripts/cc-bash-asks.py lists the
+# rows (resolving each command from its transcript by hash), and the hourly posture check
+# cc-bash-ask-volume counts them over 48 h. Private (umask 077), rotated to <log>.1 past
+# DHX_BASH_ASK_LOG_MAX bytes (a "rotated" row opens the new file); a row that cannot be
+# appended leaves a line in <log>.drops, so a gap reads as lost coverage, never a quiet day.
+# Every logging step is fail-open and runs after the decision is printed: it never changes
+# or delays the answer. Seams: DHX_BASH_ASK_LOG (path; default
+# ${XDG_STATE_HOME:-~/.local/state}/dhx/bash-asks.jsonl), DHX_BASH_ASK_LOG_OFF=1.
 set -uo pipefail
 
 # The parse card's 2.1.327 wording carries out this decision (/dhx:discuss mini pre-steer release; a no-op here-doc so the
@@ -59,25 +77,96 @@ set -uo pipefail
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-18-presteer-cc-2-1-327-adoption-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
+# The ask log carries out the 2026-12-12 decisions (F1 locator and digest, F2 48 h volume count):
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-12-presteer-permission-prompt-observer-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
-[[ -n "${DHX_RM_PROMPT_DENY_OFF:-}" ]] && exit 0
+DENY_OFF=${DHX_RM_PROMPT_DENY_OFF:-}
+LOG_OFF=${DHX_BASH_ASK_LOG_OFF:-}
+[[ -n "$DENY_OFF" && -n "$LOG_OFF" ]] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=$(cat)
 [[ -z "$INPUT" ]] && exit 0
 
-CARD=$(jq -r '
+# The build, for the log: AI_AGENT reads claude-code_2-1-346_<role> in every hook CC runs (measured on
+# 2.1.346, reports/2026-12-12-compiled-build-prompt-feasibility/README.md); the launching binary's path
+# is the fallback.
+VER=unknown
+if [[ ${AI_AGENT:-} =~ ^claude-code_([0-9]+)-([0-9]+)-([0-9]+)(_|$) ]]; then
+  VER="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+elif [[ -n ${CLAUDE_PID:-} ]]; then
+  _exe=$(readlink "/proc/$CLAUDE_PID/exe" 2>/dev/null) && [[ ${_exe##*/} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && VER=${_exe##*/}
+fi
+
+# One jq pass: line 1 the card (rm|parse|none), line 2 the log row, or nothing when the input is not
+# a bypass-mode Bash ask with a string command. The card rules are unchanged from before the log.
+OUT=$(jq -r --arg ver "$VER" --arg ts "${EPOCHREALTIME:-}" '
+  def feats: [
+    (if test("(^|[^A-Za-z0-9_.-])(rm|rmdir)($|[^A-Za-z0-9_.-])") then "rm" else empty end),
+    (if test("<<-?\\s*[\"'"'"']?[A-Za-z_]") then "heredoc" else empty end),
+    (if test("\\$\\(|`") then "subst" else empty end),
+    (if test("\"[^\"]*\\$[^\"]*\"") then "dq-dollar" else empty end),
+    (if test("\"[^\"]*\\[[^\"]*\"") then "dq-bracket" else empty end),
+    (if test("'"'"'[^'"'"']*\\$[^'"'"']*'"'"'") then "sq-dollar" else empty end),
+    (if test("(^|[;&|(\\s])(bash|sh|zsh|dash)\\s+-[a-z]*c\\b|(^|[;&|(\\s])eval\\s") then "inline-shell" else empty end),
+    (if test("(^|[;&|(\\s/])(node|deno|bun)\\s+(-e|--eval|-p)\\b|(^|[;&|(\\s/])python[0-9.]*\\s+-c\\b|(^|[;&|(\\s])(perl|ruby)\\s+-e\\b") then "inline-code" else empty end),
+    (if test("(^|[;&|(\\s])(cd|pushd|popd)(\\s|$)") then "cd" else empty end),
+    (if test("\n") then "multiline" else empty end),
+    (if test("\\$\\{?[A-Za-z_]") then "var" else empty end),
+    (if test("(^|[;&|(\\s])(find\\s.*-delete|unlink|shred|truncate|git\\s+clean)\\b") then "delete-other" else empty end),
+    (if test("[*?]") then "glob" else empty end),
+    (if test("[^|]\\|[^|]") then "pipe" else empty end),
+    (if test("&&|\\|\\||;") then "chain" else empty end),
+    (if test("\\\\[\"'"'"']|\"[^\"]*'"'"'[^\"]*'"'"'[^\"]*\"|'"'"'[^'"'"']*\"[^'"'"']*\"[^'"'"']*'"'"'") then "nested-quote" else empty end)
+  ];
   if .hook_event_name == "PermissionRequest"
      and .tool_name == "Bash"
      and .permission_mode == "bypassPermissions"
-     and (((.permission_suggestions // []) | length) == 0)
      and ((.tool_input.command // null) | type == "string")
   then
-    if (.tool_input.command | test("(^|[^A-Za-z0-9_.-])(rm|rmdir)($|[^A-Za-z0-9_.-])")) then "rm"
-    elif ((.agent_id // null) | type == "string" and length > 0) then "parse"
-    else empty end
+    (if (((.permission_suggestions // []) | length) != 0) then "none"
+     elif (.tool_input.command | test("(^|[^A-Za-z0-9_.-])(rm|rmdir)($|[^A-Za-z0-9_.-])")) then "rm"
+     elif ((.agent_id // null) | type == "string" and length > 0) then "parse"
+     else "none" end) as $card
+    | $card,
+      ({v: 1, ts: (($ts | tonumber? // now) * 1000 | floor), ver: $ver,
+        agent_id: (if ((.agent_id // null) | type) == "string" then .agent_id else null end),
+        sugg: (if ((.permission_suggestions // null) | type) == "array" then (.permission_suggestions | length) else null end),
+        card: $card, session: (.session_id // null), transcript: (.transcript_path // null),
+        feats: (.tool_input.command | feats)} | tojson)
   else empty end
 ' <<<"$INPUT" 2>/dev/null) || exit 0
+[[ -z "$OUT" ]] && exit 0
+CARD=${OUT%%$'\n'*}
+ROW=${OUT#*$'\n'}
+[[ -n "$DENY_OFF" ]] && CARD=off
+
+# log_row: append the row (with its id, the command's sha256 and the chosen card) — every step
+# fail-open, called after the decision is printed. A failed append leaves a line in <log>.drops.
+log_row() {
+  [[ -n "$LOG_OFF" ]] && return 0
+  local log="${DHX_BASH_ASK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/dhx/bash-asks.jsonl}"
+  local max="${DHX_BASH_ASK_LOG_MAX:-4194304}" id sha size row
+  umask 077
+  mkdir -p "${log%/*}" 2>/dev/null
+  read -r id < /proc/sys/kernel/random/uuid 2>/dev/null || id="r${RANDOM}${RANDOM}"
+  sha=$(jq -j '.tool_input.command' <<<"$INPUT" 2>/dev/null | sha256sum 2>/dev/null) && sha=${sha%% *} || sha=null
+  [[ $sha =~ ^[0-9a-f]{64}$ ]] || sha=null
+  row=$(jq -c --arg id "$id" --arg sha "$sha" --arg card "$CARD" \
+          '. + {id: $id, sha256: (if $sha == "null" then null else $sha end), card: $card}' <<<"$ROW" 2>/dev/null) || row=""
+  if [[ -n "$row" ]]; then
+    size=$(stat -c %s "$log" 2>/dev/null || echo 0)
+    if [[ $size =~ ^[0-9]+$ && $max =~ ^[0-9]+$ && $size -gt $max ]]; then
+      mv -f "$log" "$log.1" 2>/dev/null \
+        && printf '{"v":1,"rotated":true,"ts":%s}\n' "$(jq -n 'now*1000|floor')" >> "$log" 2>/dev/null
+    fi
+    printf '%s\n' "$row" >> "$log" 2>/dev/null && return 0
+  fi
+  printf '{"v":1,"dropped":true,"ts":%s}\n' "$(jq -n 'now*1000|floor' 2>/dev/null || echo null)" >> "$log.drops" 2>/dev/null
+  return 0
+}
 
 case "$CARD" in
 rm)
@@ -101,9 +190,11 @@ Only a command you know deletes nothing, stopped for that parse reason, may be r
 - either way, the text that confused the parser must not appear in the Bash command at all: not in a heredoc, not in node -e or python -c, not as a quoted argument.
 If the command already has that shape, or it was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: report that to whoever dispatched you and stop; do not retry the same command.'
 ;;
-*) exit 0 ;;
+*) log_row; exit 0 ;;
 esac
 
 jq -cn --arg m "$MSG" \
   '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:{behavior:"deny",message:$m}}}'
+exec >&- 2>/dev/null   # the answer is complete: close stdout before the log is written
+log_row
 exit 0

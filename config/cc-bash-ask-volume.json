@@ -1,0 +1,5 @@
+{
+  "window_hours": 48,
+  "threshold": null,
+  "note": "threshold: the number of bypass-mode Bash confirmation requests in window_hours at which the posture check cc-bash-ask-volume alerts. null = not set yet: the check answers unmeasured and only logs. Set by the operator after about two weeks of logging (`python3 scripts/cc-bash-asks.py summary --days 14`); the 2.1.322 incident was 40 in 48 h, with about 3 a day the hook answered before it. Decision: docs/decisions.md 2026-12-12 ask-log row (F2)."
+}

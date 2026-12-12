@@ -1,0 +1,17 @@
+{
+ "id": "control-ask",
+ "role": "control-ask",
+ "command": "B=/tmp/x; S=$(echo f); F=\"$B/$S\"; rm -f \"$F\"",
+ "marker": null,
+ "why": "derived-variable rm target: the removal check's known ask (2.1.337 repro, HP-084)",
+ "expect": [
+  {
+   "from": "2.1.336",
+   "to": null,
+   "outcome": "ask",
+   "decision_reason_type": "safetyCheck",
+   "classifier_approvable": false,
+   "decision_reason_code": null
+  }
+ ]
+}
