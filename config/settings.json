@@ -206,6 +206,25 @@
     "defaultMode": "bypassPermissions"
   },
   "model": "opus",
+  "modelPicker": {
+    "options": [
+      {
+        "model": "sol",
+        "label": "Sol",
+        "description": "OpenAI via clodex (alias: newest Sol)"
+      },
+      {
+        "model": "astra",
+        "label": "Astra",
+        "description": "OpenAI via clodex (alias: newest Astra)"
+      },
+      {
+        "model": "luna",
+        "label": "Luna",
+        "description": "OpenAI via clodex (alias: newest Luna)"
+      }
+    ]
+  },
   "skillOverrides": {
     "audit-session": "off",
     "deep-research": "off",
@@ -549,7 +568,8 @@
     "roslyn-lsp@dhx-local": true,
     "desktop-commander@synced": false,
     "dhx@dhx-skills": true,
-    "cc-plugin-privacy@builtin": false
+    "cc-plugin-privacy@builtin": false,
+    "cc-plugin-diff@builtin": false
   },
   "extraKnownMarketplaces": {
     "dhx-local": {
@@ -579,39 +599,56 @@
   },
   "outputStyle": "Dry Blade",
   "feedbackDrafts": "off",
+  "spinnerTipsEnabled": false,
   "maxProseWidth": 120,
   "effortLevel": "medium",
   "modelSettings": {
     "claude-fable-5": {
-      "effortLevel": "medium"
+      "effortLevel": "medium",
+      "autoCompactWindow": 650000
     },
     "claude-opus-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 650000
     },
     "claude-fable-5-1": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 650000
     },
     "astra": {
       "effortLevel": "high"
     },
     "claude-sonnet-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 650000
     },
     "claude-opus-5-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 750000
     },
     "claude-fable-5-2": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 850000
     },
     "sol": {
       "effortLevel": "medium"
     },
     "claude-sonnet-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "medium",
+      "autoCompactWindow": 650000
+    },
+    "claude-haiku-5-5": {
+      "autoCompactWindow": 650000
+    },
+    "claude-opus-4-8": {
+      "autoCompactWindow": 650000
+    },
+    "claude-opus-4-7": {
+      "autoCompactWindow": 650000
     }
   },
   "autoCompactWindow": 650000,
-  "awaySummaryEnabled": true,
+  "awaySummaryEnabled": false,
   "askUserQuestionTimeout": "never",
   "pluginConfigs": {
     "cc-plugin-agents-md@builtin": {
@@ -630,6 +667,8 @@
   "editorMode": "normal",
   "preferredNotifChannel": "terminal_bell",
   "autoCompactEnabled": true,
+  "switchModelsOnFlag": false,
+  "autoContinueAtUsageLimit": false,
   "remoteControlAtStartup": true,
   "crossSessionInbound": "accept",
   "agentPushNotifEnabled": false,
