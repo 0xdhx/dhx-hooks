@@ -149,10 +149,13 @@ OUT3="$W/out3"
 ( cd "$R" && export APF_TEST_CANARY=1 && bash scripts/audit-probe-fixtures.sh -j 1 --out "$OUT3" probe-ev.sh ) > "$W/audit3.log" 2>&1
 base_vars=$(APF_TEST_CANARY=1 bash -c 'compgen -e' | sort -u)
 base_funcs=$(bash -c 'declare -Fx' | sed 's/^declare -fx //' | sort -u)
-# The audit's documented sandbox settings (docs/scripts-reference.md § audit-probe-fixtures.sh),
-# plus bash's own PWD / OLDPWD / SHLVL.
-allowed=$(printf '%s\n' $base_vars PYTHONDONTWRITEBYTECODE XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS \
-  TMPDIR DOCKER_HOST PWD OLDPWD SHLVL | sort -u)
+# Allowed beyond the caller's own: what the audit's launches set by name (each `--setenv NAME`
+# in the audited script itself, so no list here drifts from it), less its APF_* handoffs, which
+# must never reach a case; plus bash's own PWD / OLDPWD / SHLVL.
+allowed=$( { printf '%s\n' $base_vars PWD OLDPWD SHLVL
+             grep -oE -- '--setenv [A-Z_][A-Z0-9_]*' "$R/scripts/audit-probe-fixtures.sh" | cut -d' ' -f2 | grep -v '^APF_'
+           } | sort -u)
+[[ "$allowed" == *TMPDIR* ]] || { echo "FAIL fixture setup: no --setenv names read from the audit script"; exit 1; }
 for P in R T M; do
   log="$OUT3/probe-ev.sh/$P.log"
   vars=$(sed -n 's/^ENV-VARS //p' "$log" 2>/dev/null | head -n1)
