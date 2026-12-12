@@ -17,7 +17,9 @@
 // weeks. A step change inside the 20 goes unnoticed. The re-measure is free and takes minutes:
 //   cd ~/repos/alembic && python -m ccmine refresh
 //   copy the newest docs/research/ccmine-n15-compact-signal-*/ to a new dated deposit, set CUTOFF to
-//   the new last_refresh_at, run it, and commit M1b's W / base / write into config/cache-write-costs.json
+//   the new last_refresh_at and MANUAL_SINCE to the previous deposit's PREV_CUTOFF, run it, and commit M1m's
+//   W / base / write into config/cache-write-costs.json. M1m is manual /compact only, the action the cold-return
+//   message prices; auto compactions' W swings ~80k <-> ~150k by CC release (operator, 2026-12-12).
 //
 // Run: node tests/probes/probe-cache-write-costs-fresh.js
 //   (HOME and CC_VERSIONS_DIR are honoured, as in live-tier-record.sh, so a scratch HOME can stand in
