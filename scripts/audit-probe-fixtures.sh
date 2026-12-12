@@ -108,6 +108,13 @@
 #           basenames — tests/probes/probe-audit-trace-verdict.sh drives this)
 set -uo pipefail
 
+# The environment this run started in (2026-12-12), taken before the script assigns anything: every
+# case starts from exactly this (audit_passes), never from the audit's own exports. Those exist only
+# for the xargs workers, and a probe that assigned one changed an EXPORTED variable — a 326 KB OUT
+# made every later exec fail (E2BIG) and pass T stop at 58% of probe-git-destructive-guard while the
+# verdict read ok. A snapshot needs no list to keep in step: a new export cannot reach a case.
+mapfile -d '' -t ENTRY_ENV < <(env -0)
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" ARGV=("$@")
 PAR=8 OUT="" ONLY=() TRACE_ONLY="" PER_PROBE_TIMEOUT=240 ASSERT_ARG=""
@@ -436,6 +443,12 @@ trap 'rm -rf "$WORK"; [ "$AUTO_OUT" -eq 0 ] || rmdir "$OUT" 2>/dev/null' EXIT
 mkdir -p "$OUT" || { echo "UNVERIFIED: cannot create $OUT" >&2; exit 3; }
 # The work dir is the scratch, never under --out: clones, snapshots and traces stay off the disk.
 WORK=$(mktemp -d "$SCRATCH/work.XXXXXX") || { echo "UNVERIFIED: cannot create a work dir under $SCRATCH" >&2; exit 3; }
+# The entry environment, NUL-separated, for every case launch. The outer layer's scratch handoff is
+# this run's, never a case's (BW unsets it too).
+for kv in "${ENTRY_ENV[@]}"; do
+  case $kv in APF_SCRATCH=*|APF_SCRATCH_CAP=*) ;; *) printf '%s\0' "$kv" ;; esac
+done > "$WORK/entry-env" && [ -s "$WORK/entry-env" ] \
+  || { echo "UNVERIFIED: cannot write the entry environment to $WORK/entry-env" >&2; exit 3; }
 
 # Pass R's mktemp stub, bound read-only over each mktemp binary on PATH (deduplicated by realpath,
 # so a symlinked /bin is covered by its /usr/bin target and an unmerged one is bound separately).
@@ -640,6 +653,10 @@ audit_passes() {
   [ -n "$p" ] || return 0
   read -ra run <<<"$cmd"
   o="$OUT/$p"
+  # Every pass starts the case from the run's entry environment (2026-12-12), never the audit's own.
+  local ENTRY=()
+  mapfile -d '' -t ENTRY < "$WORK/entry-env" 2>/dev/null
+  [ "${#ENTRY[@]}" -gt 0 ] || { echo "UNVERIFIED entry environment missing ($WORK/entry-env)" > "$o/R.verdict"; return; }
   # --- pass R ---
   local mkb=() mk
   while IFS= read -r mk; do [ -n "$mk" ] && mkb+=(--ro-bind "$MKTEMP_STUB" "$mk"); done <<<"$MKTEMP_TARGETS"
@@ -648,7 +665,7 @@ audit_passes() {
   c="$w/$CLONE_NAME"
   trap_start "$w" R || { echo "UNVERIFIED socket trap" > "$o/R.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/R.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
       "${mkb[@]}" --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
   rc=$?; echo "$rc" > "$o/R.rc"
   trap_stop "$w" "$o/R.dials"
@@ -672,7 +689,7 @@ audit_passes() {
   cp "$WORK/trace-env.sh" "$w/trace-env.sh"
   trap_start "$w" T || { echo "UNVERIFIED socket trap" > "$o/T.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/T.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/trace-env.sh" --setenv PROBE_TRACE_FILE "$w/trace" \
       --chdir "$c" bash "$path" ) > "$o/T.log" 2>&1
   echo "$?" > "$o/T.rc"
@@ -688,7 +705,7 @@ audit_passes() {
   cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
   trap_start "$w" M || { echo "UNVERIFIED socket trap" > "$o/M.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/M.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/mkdir-env.sh" --setenv PROBE_MKDIR_LOG "$w/mlog" \
       --chdir "$c" bash "$path" ) > "$o/M.log" 2>&1
   echo "$?" > "$o/M.rc"
