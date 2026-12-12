@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 420  (223 cells: 260 s standalone at load ~40-50 on 32 cores, 2026-12-10, CC 2.1.334-2.1.341 installed, after the
+# SUITE_TIMEOUT: 420  (230 cells: 108 s standalone, 2026-12-12, CC 2.1.337-2.1.346 installed, after the nothing-compared cells U1-U7;
+#                      223 cells: 260 s standalone at load ~40-50 on 32 cores, 2026-12-10, CC 2.1.334-2.1.341 installed, after the
 #                      compiled-build cells F1-F6 (~2 s); 212 cells: 370 s standalone at load ~95-119 on 32 cores, 2026-11-26, CC 2.1.327-2.1.332 installed,
 #                      after the Y/P cells and without the moved live cell; 203 cells: 216-253 s standalone, 2026-11-25, CC 2.1.327-2.1.330 installed, after check 6's callee cells;
 #                      192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
@@ -23,7 +24,8 @@
 #    a flipped flag is a DRIFT, a re-ordered reducer is a DRIFT, a generic ask that acquires a
 #    circuitBreaker is a DRIFT, an anchor that stops matching is an EMPTY EXTRACTION (exit 2,
 #    never a pass), an ABSENT generic ask is a note (exit 0), a complete snapshot is cached and
-#    re-compared every run (S0-S10 below), a build older than the baseline's is skipped, a registry entry that carries
+#    re-compared every run (S0-S10 below), a build older than the baseline's is skipped — and a directory
+#    holding ONLY such builds is exit 4, not a pass, with the live probe reading it as a SKIP (U1-U7) —, a registry entry that carries
 #    flags beyond the two fixed columns still extracts (2.1.269 shape), and a bundle embedded
 #    twice in one executable yields one reducer fingerprint (2.1.270 shape). Caller side
 #    (2.1.288): the per-copy count of sites that SET or READ the reducer option
@@ -1200,9 +1202,47 @@ out=$(CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$MON" --print "
 [ "$rc" = 4 ] && [ -z "$out" ] && grep -q 'compiled ahead of time' "$TMP/err"
 ck $? "F5 --print on a compiled build refuses with exit 4 and writes nothing to stdout (rc=$rc)"
 rc=$(CC_VERSIONS_DIR="$TMP/av" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/acache" bash "$REPO/scripts/dhx-posture-watch.sh" cb-verdict 2>"$TMP/err" >/dev/null; echo $?)
-[ "$rc" = 4 ] && grep -q 'compiled build(s) not measured' "$TMP/err"
+[ "$rc" = 4 ] && grep -q 'build(s) not measured, no readable build differs' "$TMP/err"
 ck $? "F6 the hourly watcher's adapter answers exit 4 (unmeasured), never ok (0) and never undecided (3), so an open alert stays open and the heartbeat is not degraded (rc=$rc)"
 rm -rf "$TMP/av" "$TMP/acache"
+
+echo "--- U. a run that compared nothing (docs/decisions.md 2026-12-12) ---"
+# Every installed build older than the baseline build: none is compared, so exit 4 with each one named,
+# never the silent 0 that read as clean and closed an open hourly alert. The monitor before this change
+# (81609d880) exits 0 with no output on U1's directory (negative control, run by hand 2026-12-12; the
+# sealed tier has no history to replay it from). U4-U7 drive the live probe itself: its pass rests on the
+# monitor's `compared <n>` count, because compiled-only and readable-plus-compiled both exit 4.
+mkdir -p "$TMP/gv" "$TMP/gcache"; printf x > "$TMP/gv/8.9.8"; printf x > "$TMP/gv/8.9.9"
+grun() { CC_VERSIONS_DIR="$TMP/gv" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/gcache" bash "$MON" "$@" 2>"$TMP/err"; }
+out=$(grun --no-cache); rc=$?
+[ "$rc" = 4 ] && [ -z "$out" ] && [ "$(grep -c 'UNMEASURED on' "$TMP/err")" = 2 ] \
+  && grep -qxF '[cc-circuit-breakers] UNMEASURED on 8.9.8 — older than the baseline build 9.0.0: not compared' "$TMP/err" \
+  && grep -qxF '[cc-circuit-breakers] UNMEASURED on 8.9.9 — older than the baseline build 9.0.0: not compared' "$TMP/err"
+ck $? "U1 every build older than the baseline build: exit 4, one literal not-compared line per build (rc=$rc)"
+out=$(grun --no-cache --quiet-compiled); rc=$?; [ "$rc" = 0 ] && [ -z "$out" ] && [ ! -s "$TMP/err" ]
+ck $? "U2 the same under --quiet-compiled (the session-start caller): exit 0, both streams empty (rc=$rc)"
+out=$(grun --no-cache --count-compared); rc=$?; [ "$rc" = 4 ] && [ "$out" = 'compared 0' ]
+ck $? "U3 --count-compared prints 'compared 0' on stdout for it (rc=$rc, stdout '$out')"
+LIVE="$REPO/tests/probes/probe-cc-circuit-breakers-live.sh"
+lrun() { CC_VERSIONS_DIR="$1" CC_CB_BASELINE="$BASE" bash "$LIVE" > "$TMP/lout" 2>&1; }
+lrun "$TMP/gv"; rc=$?
+[ "$rc" = 0 ] && grep -q '^SKIP no builds compared' "$TMP/lout" && grep -q '^0 passed, 0 failed$' "$TMP/lout" && ! grep -q '^OK' "$TMP/lout" \
+  && grep -q '^SKIP 8.9.8: older than the baseline build 9.0.0' "$TMP/lout" && grep -q '^SKIP 8.9.9: older than the baseline build 9.0.0' "$TMP/lout"
+ck $? "U4 live probe, older-only: one run SKIP, each build named with its reason, no pass (rc=$rc)"
+mkdir -p "$TMP/gr" "$TMP/gc" "$TMP/gm"
+mk "$TMP/gr/9.0.0" "$REG6" "$GEN_OTHER"
+node "$SYN" "$TMP/gr/9.0.2" aot --prefix "$TMP/gr/9.0.0" 2>"$TMP/err" || { echo "FAIL fixture setup: synth-cc-exe.js: $(head -c 300 "$TMP/err")"; exit 1; }
+cp "$TMP/gr/9.0.2" "$TMP/gc/9.0.2"; cp "$TMP/gr/9.0.2" "$TMP/gm/9.0.2"; printf x > "$TMP/gm/8.9.9"
+lrun "$TMP/gc"; rc=$?
+[ "$rc" = 0 ] && grep -q '^SKIP no builds compared' "$TMP/lout" && grep -q '^0 passed, 0 failed$' "$TMP/lout" && grep -q '^SKIP 9.0.2: compiled ahead of time' "$TMP/lout"
+ck $? "U5 live probe, compiled-only: one run SKIP, the compiled build named, no pass (rc=$rc)"
+lrun "$TMP/gm"; rc=$?
+[ "$rc" = 0 ] && grep -q '^SKIP no builds compared' "$TMP/lout" && grep -q '^0 passed, 0 failed$' "$TMP/lout"
+ck $? "U6 live probe, older-plus-compiled: one run SKIP, no pass (rc=$rc)"
+lrun "$TMP/gr"; rc=$?
+[ "$rc" = 0 ] && grep -q '^OK   live monitor against the committed baseline: 1 build(s) compared, exit 4' "$TMP/lout" && grep -q '^1 passed, 0 failed$' "$TMP/lout" && ! grep -q '^SKIP no builds compared' "$TMP/lout"
+ck $? "U7 live probe, a readable build beside a compiled one: one pass on the build it compared (rc=$rc)"
+rm -rf "$TMP/gv" "$TMP/gcache" "$TMP/gr" "$TMP/gc" "$TMP/gm" "$TMP/lout"
 
 echo "---"
 echo "$pass passed, $fail failed"

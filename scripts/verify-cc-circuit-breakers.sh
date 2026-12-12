@@ -206,6 +206,11 @@
 #   bash scripts/verify-cc-circuit-breakers.sh                 # check every installed build
 #   bash scripts/verify-cc-circuit-breakers.sh --print <exe>   # emit the snapshot for a build
 #   bash scripts/verify-cc-circuit-breakers.sh --no-cache      # force re-extraction
+#   bash scripts/verify-cc-circuit-breakers.sh --quiet-compiled # session start: exit 4 becomes a silent 0
+#   bash scripts/verify-cc-circuit-breakers.sh --count-compared # also print `compared <n>` on stdout at
+#                                                              # the end: builds actually compared with the
+#                                                              # baseline, cached snapshots included (the
+#                                                              # live probe reads it; nothing else does)
 # Baseline: config/cc-circuit-breakers.txt (regenerate with --print after a REVIEWED drift, into a
 # temporary file moved over the baseline only on success — a bare `> config/…` empties it first).
 #
@@ -216,8 +221,18 @@
 #   1  at least one build DRIFTED from the baseline — read the diff on stderr
 #   2  an extraction came back EMPTY on at least one build — the anchors need re-deriving
 #   3  usage / baseline missing
+#   4  NOTHING READABLE DIFFERS, BUT SOME BUILD WAS NOT MEASURED — never a pass. Either a build is compiled
+#      ahead of time (no registry to read; docs/decisions.md 2026-12-10), or EVERY installed build is
+#      older than the baseline build, so none was compared (one `UNMEASURED on <ver> — older than …`
+#      line each; docs/decisions.md 2026-12-12). A drift (1) or EMPTY (2) elsewhere outranks it, and a
+#      build older than the baseline beside a newer one is still skipped silently. --quiet-compiled
+#      folds 4 into a silent 0. `--print` on a compiled build also exits 4.
 
 set -uo pipefail
+
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-12-12-presteer-cc-circuit-breakers-older-only-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-12-10-presteer-aot-blind-verifiers-evidence/presteer-release-2.json
@@ -248,12 +263,13 @@ REDUCER_LEAD=3000   # bytes read before the anchor: 2.1.327 has 1746 from `check
 # session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
 EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$REPO/scripts/lib/cb-guards.js" "$REPO/scripts/lib/cc-build-kind.js" 2>/dev/null | sha256sum | cut -c1-12)
 
-MODE=check; NO_CACHE=0; PRINT_TARGET=""; QUIET_COMPILED=0
+MODE=check; NO_CACHE=0; PRINT_TARGET=""; QUIET_COMPILED=0; COUNT_COMPARED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
     --quiet-compiled) QUIET_COMPILED=1 ;;
+    --count-compared) COUNT_COMPARED=1 ;;
     -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
@@ -828,7 +844,10 @@ cache_prune() {
   done
 }
 
-DRIFT=0; EMPTY=0; SEEN=0; COMPILED=0
+# SEEN counts every executable found; COMPARED only those whose snapshot reached the comparison below.
+# A build older than the baseline build is SEEN but never COMPARED (its fingerprint would differ by
+# age alone), so a directory holding only older builds is not a clean run: exit 4, each one named.
+DRIFT=0; EMPTY=0; SEEN=0; COMPILED=0; COMPARED=0; OLDER=()
 shopt -s nullglob
 for exe in "$VERSIONS_DIR"/*; do
   [ -f "$exe" ] || continue
@@ -836,6 +855,7 @@ for exe in "$VERSIONS_DIR"/*; do
   ver=$(basename "$exe")
   if [ -n "$baseline_build" ] && [ "$ver" != "$baseline_build" ] && \
      [ "$(printf '%s\n%s\n' "$ver" "$baseline_build" | sort -V | head -1)" = "$ver" ]; then
+    OLDER+=("$ver")
     continue   # older than the baseline build
   fi
   ident="$ver@$(stat -c '%d.%i.%s.%.9Y.%.9Z' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
@@ -890,6 +910,7 @@ for exe in "$VERSIONS_DIR"/*; do
   # Compare only the checks that completed: a failed check's baseline lines leave the comparison,
   # so its absence is reported as EMPTY below, not as a drift, and every other check still diffs.
   base_cmp=$(printf '%s\n' "$baseline_core" | awk -v f=" $failed " 'index(f, " " $1 " ") == 0')
+  COMPARED=$((COMPARED + 1))
 
   ok=1
   if [ "$core" != "$base_cmp" ]; then
@@ -914,13 +935,26 @@ for exe in "$VERSIONS_DIR"/*; do
   fi
 done
 
+# The live probe's verdict rests on this count, never on the exit code alone: a readable build beside
+# a compiled one and a compiled build alone both exit 4 (docs/decisions.md 2026-12-12).
+[ "$COUNT_COMPARED" -eq 0 ] || echo "compared $COMPARED"
 if [ "$SEEN" -eq 0 ]; then
   echo "$TAG no executables under $VERSIONS_DIR — nothing was inspected (not a pass)" >&2; exit 2
 fi
 [ "$EMPTY" -eq 1 ] && exit 2
 [ "$DRIFT" -eq 1 ] && exit 1
+# Every installed build is older than the baseline build, so none was compared: not a pass. Before
+# 2026-12-12 these runs counted as inspected and exited 0 with no output, which the hourly watcher
+# reads as ok and which closes an open alert.
+if [ "${#OLDER[@]}" -gt 0 ] && [ "${#OLDER[@]}" -eq "$SEEN" ]; then
+  [ "$QUIET_COMPILED" -eq 0 ] || exit 0
+  for ver in "${OLDER[@]}"; do
+    echo "$TAG UNMEASURED on $ver — older than the baseline build $baseline_build: not compared" >&2
+  done
+  exit 4
+fi
 # Only compiled builds went unread, and every build that could be read is clean. Its own status, so
-# no caller mistakes it for a clean pass (the hourly watcher answers it undecided and keeps any open
+# no caller mistakes it for a clean pass (the hourly watcher answers it unmeasured and keeps any open
 # alert open); --quiet-compiled (the session-start caller) folds it into 0 and prints nothing.
 [ "$COMPILED" -gt 0 ] && [ "$QUIET_COMPILED" -eq 0 ] && exit 4
 exit 0

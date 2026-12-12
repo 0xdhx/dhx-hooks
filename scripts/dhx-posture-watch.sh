@@ -221,7 +221,8 @@ source_of() {
 # missing baseline. It ALSO exits 2 when there is no versions dir or no executable in it ("nothing was
 # inspected"), which is no verdict at all, so that case is tested here first, the way
 # tests/probes/probe-cc-circuit-breakers-live.sh tests it, and answered undecided (exit 3). Exit 4 (2026-12-10)
-# means only builds compiled ahead of time went unread and every readable build matches: answered with
+# means no readable build differs but some build was not measured — compiled ahead of time, or (2026-12-12)
+# every installed build older than the baseline build, so none was compared: answered with
 # exit 4, which verdict maps to unmeasured (2026-12-12; undecided, exit 3, before) — never ok, because an
 # ok closes this check's open alert while the newest build was never measured, and never undecided,
 # because every build from 2.1.339 on is compiled and undecided would degrade every heartbeat for good.
@@ -235,7 +236,7 @@ cmd_cb_verdict() {
       printf '%s\n' "$err"
       printf '%s\n' "Review: bash ~/repos/hooks/scripts/verify-cc-circuit-breakers.sh --no-cache. Accept only in a commit whose docs/decisions.md row records the operator's acceptance, re-cutting config/cc-circuit-breakers.txt with --print."
       return 0 ;;
-    4) say "cc-circuit-breakers: compiled build(s) not measured, every readable build matches: ${err%%$'\n'*}"; return 4 ;;
+    4) say "cc-circuit-breakers: build(s) not measured, no readable build differs: ${err%%$'\n'*}"; return 4 ;;
     *) say "cc-circuit-breakers: monitor exit $rc: ${err%%$'\n'*}"; return "$rc" ;;
   esac
 }
