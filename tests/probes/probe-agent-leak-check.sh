@@ -31,7 +31,7 @@
 # Backs: docs/decisions.md 2026-04-19 agent-leak-check row + 2026-04-20
 #        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
 #        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h])
-#        + 2026-12-12 parent-recheck row ([23a]-[23l]).
+#        + 2026-12-12 parent-recheck row ([23a]-[23m]).
 # Companion: probe-worktree-write-guard.sh covers the top-level/Skill detector.
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
@@ -1273,6 +1273,28 @@ OFF2=$(jq -r '.agent_offset' "$MK" 2>/dev/null)
 recheck_at 200 >/dev/null
 [[ -f "${LC[0]:-/nonexistent}" && -f "$MK" && "$(jq -r '.agent_offset' "$MK" 2>/dev/null)" == "$OFF2" && "$OFF2" == "$(stat -c %s "$TP_LC")" ]] \
   && check "[23k] a newer stop's marker survives a recheck and is the one read" pass || check "[23k] a newer stop's marker was lost or not read" fail
+
+# [23m] a newer stop that rewrites the marker WHILE a recheck runs (after the witness read, before
+# the claim) wins: the recheck claims nothing and the newer marker stays. The race is injected by a
+# PATH shim around jq that rewrites the marker when the parent-witness program runs (probe-only).
+rc_case rcrace
+tx_queue "$PP" brcrace toolu_lrcrace $((T0 + 10))
+SHIM=$(mktemp -d)
+[[ -n "$SHIM" && -d "$SHIM" ]] || { echo "FAIL fixture setup: mktemp -d for the jq shim"; exit 1; }
+REALJQ=$(command -v jq)
+cat > "$SHIM/jq" <<SHIMEOF
+#!/usr/bin/env bash
+case "\$*" in *"def queued"*)
+  "$REALJQ" '.agent_offset += 1 | .stopped_at = "2099-01-01T00:00:00.000Z"' "$MK" > "$MK.race" && mv -f "$MK.race" "$MK" ;;
+esac
+exec "$REALJQ" "\$@"
+SHIMEOF
+chmod +x "$SHIM/jq"
+recheck_input "$SID" "$MK" | PATH="$SHIM:$PATH" DHX_AGENT_LEAK_NOW=$((T0 + 100)) "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" && "$(jq -r '.stopped_at' "$MK")" == "2099-01-01T00:00:00.000Z" ]] \
+  && check "[23m] a marker rewritten by a newer stop mid-recheck stops the claim; the newer marker stays" pass \
+  || check "[23m] a recheck claimed across a newer stop's marker" fail
+rm -rf "$SHIM"
 
 # [23l] the agent's own later final stop (its notice delivered normally) claims and retires the marker
 rc_case rcown
