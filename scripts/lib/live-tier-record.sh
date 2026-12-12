@@ -48,6 +48,7 @@
 # Usage:
 #   live-tier-record.sh key                       one-line JSON {gsd_version,cc_builds,cc_active}
 #   live-tier-record.sh now                       a sortable UTC timestamp (ns), for --started
+#   live-tier-record.sh path                      the record's absolute path (it may not exist yet)
 #   live-tier-record.sh status                    KEY value lines; STATE fresh|stale (exit 0)
 #   live-tier-record.sh write --key <json> --started <ts> --passed <n> [--] [failing...]
 #   live-tier-record.sh clear <probe-basename>    prints one line when it clears; else silent
@@ -58,16 +59,22 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# ONE RECORD PER REPOSITORY (2026-12-12): see the header. A linked worktree's .git is a FILE; its
-# primary is the parent of the common git dir. The three GIT_* variables that would point the lookup
-# at a caller's repository are dropped: the record belongs to the repository this file sits in. A
-# common dir not named .git (a bare proj.git, a submodule) does not tell the primary: ROOT stands.
-if [ -f "$ROOT/.git" ]; then
-  _common="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE \
-    git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
-    && [ "${_common##*/}" = .git ] && ROOT="${_common%/.git}"
-fi
 REC_DIR="$ROOT/tests/probes/.results/live-tier"
+# ONE RECORD PER REPOSITORY (2026-12-12): see the header. Where .git is a real directory this checkout
+# is the primary. Anywhere else git names the common git dir, the same path from every checkout of one
+# repository: <primary>/.git gives the primary. Any other name (--separate-git-dir, a submodule, a
+# bare repository) does not tell where the primary is, so the record sits in that dir, and the primary
+# of such a repository, whose .git is no directory either, looks there too. The three GIT_* variables
+# that would point the lookup at a caller's repository are dropped.
+if [ -f "$ROOT/.git" ] || [ -L "$ROOT/.git" ]; then
+  if _common="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE \
+      git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && [ -n "$_common" ]; then
+    case "$_common" in
+      */.git) REC_DIR="${_common%/.git}/tests/probes/.results/live-tier" ;;
+      *)      REC_DIR="$_common/dhx-live-tier" ;;
+    esac
+  fi
+fi
 REC="$REC_DIR/status.json"
 LOCK="$REC_DIR/.lock"
 LOCK_WAIT="${DHX_LIVE_TIER_LOCK_WAIT:-60}"
@@ -192,6 +199,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   key)    _key ;;
   now)    _now ;;
+  path)   printf '%s\n' "$REC" ;;
   status) _status ;;
   fresh)  printf '%s\n' "$(_key)" | sed -E 's/\}$/,"started_at":"1970-01-01T00:00:00.000000000Z","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[],"cleared":[]}/' ;;
   write)
@@ -212,5 +220,5 @@ case "$cmd" in
   clear)
     [ -n "${1:-}" ] || { echo "live-tier-record: clear needs a probe basename" >&2; exit 2; }
     _with_lock _clear "$1" ;;
-  *) echo "usage: live-tier-record.sh key|now|status|fresh|write|clear" >&2; exit 2 ;;
+  *) echo "usage: live-tier-record.sh key|now|path|status|fresh|write|clear" >&2; exit 2 ;;
 esac
