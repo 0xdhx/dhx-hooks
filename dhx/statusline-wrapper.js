@@ -1649,8 +1649,9 @@ function readWatchHealth(sessionId) {
 // repo the snapshot trigger is off or can be overridden (a non-local core.fsmonitor /
 // core.hooksPath, extensions.worktreeConfig left set, a trigger off its manifest digest; a non-ok
 // trigger is already in `faults` once a repo is wired). ADVISORY (red, line-2 tail):
-// `⚠ rnet:Nfail` when `fail_events_7d` > 0 — destructive git ops whose state was NOT saved. The
-// token only says "look"; the observer's once-per-change notice names the repos and the selftest.
+// `⚠ rnet:Nfail` when `fail_events_7d` > 0 — destructive git ops in the last 7 days whose state was
+// NOT saved and that no one has acknowledged yet (`recovery-net-observer.sh --ack` clears read ones,
+// 2026-12-11). The token only says "look"; the observer's hub alert names the repos and the selftest.
 // FAIL-SILENT, the readFleetFeed rule: absent / unparseable / not an object → nothing, never a
 // `⚠ rnet?` sigil; a non-array `faults` or a non-integer / negative count reads as absent for that
 // field. No staleness gate: every SessionStart rewrites the file, and a last-known fault stays
