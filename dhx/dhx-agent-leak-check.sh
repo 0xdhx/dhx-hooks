@@ -236,11 +236,13 @@ launch_info() {   # <agent transcript> <newline-separated live ids>
 # For each launch in $2 (launch_info JSON), the newest witness in the parent transcript $1 that
 # the rule above accepts, as "<id>\t<epoch>" lines; an unwitnessed id prints nothing. Only rows
 # holding one of the ids are parsed (a fixed-string prefilter), so cost follows those rows.
+# The prefilter reads as text (-a): a transcript holding a NUL block (a zero-filled region left by
+# an unclean VM stop) is binary to grep, which then prints no line past it and drops the witness.
 parent_witnesses() {   # <parent transcript> <launches json>
   local pats
   pats=$(jq -r '.[].id' <<<"$2") || return 0
   [[ -n "$pats" ]] || return 0
-  grep -F -- "$pats" "$1" 2>/dev/null | jq -nrR --argjson L "$2" '
+  grep -a -F -- "$pats" "$1" 2>/dev/null | jq -nrR --argjson L "$2" '
     def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
     def tag($t): [capture("<" + $t + ">(?<v>[^<]*)</" + $t + ">") | .v] | first // "";
     def marked:

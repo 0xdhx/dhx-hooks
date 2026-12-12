@@ -31,7 +31,8 @@
 # Backs: docs/decisions.md 2026-04-19 agent-leak-check row + 2026-04-20
 #        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
 #        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h])
-#        + 2026-12-12 parent-recheck row ([23a]-[23m]).
+#        + 2026-12-12 parent-recheck row ([23a]-[23m])
+#        + 2026-12-12 parent-witness binary-read row ([23n]).
 # Companion: probe-worktree-write-guard.sh covers the top-level/Skill detector.
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
@@ -1295,6 +1296,20 @@ recheck_input "$SID" "$MK" | PATH="$SHIM:$PATH" DHX_AGENT_LEAK_NOW=$((T0 + 100))
   && check "[23m] a marker rewritten by a newer stop mid-recheck stops the claim; the newer marker stays" pass \
   || check "[23m] a recheck claimed across a newer stop's marker" fail
 rm -rf "$SHIM"
+
+# [23n] a NUL block in the parent transcript before the witness (a zero-filled region from an
+# unclean VM stop; 90 of 95 session transcripts carried one on 2026-12-12) does not hide it: the
+# recheck still claims. Plain `grep -F` prints no line past binary data, so it dropped the row.
+rc_case rcnul
+echo "after-stop" > "$TMP/rc-nul-leak.txt"
+printf '\0\0\0\0\n' >> "$PP"
+tx_queue "$PP" brcnul toolu_lrcnul $((T0 + 10))
+OUT=$(recheck_at 100)
+grep -q "late check" <<<"$OUT" && grep -q "rc-nul-leak.txt" <<<"$OUT" \
+  && [[ ! -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] \
+  && check "[23n] a witness after a NUL block in the parent transcript still lets the recheck claim and report" pass \
+  || check "[23n] a NUL block hid the parent witness: the record was never checked (out=${OUT:0:50})" fail
+rm -f "$TMP/rc-nul-leak.txt"
 
 # [23l] the agent's own later final stop (its notice delivered normally) claims and retires the marker
 rc_case rcown
