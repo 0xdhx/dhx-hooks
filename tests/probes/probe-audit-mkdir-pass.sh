@@ -24,10 +24,14 @@
 #   hx  `SKIP` only mid-line, exit 0                                               → RED (R)
 #   sm  an unchecked mktemp, then SKIP and exit 0                                  → RED (R)
 #   run 2 over hs + a: GREEN, and the GREEN line names probe-hs.sh as skipped
+#   run 3 over ev, a caller canary exported: in each of R, T and M the probe's environment is the
+#         caller's, canary included, plus the audit's documented sandbox settings — none of the
+#         audit's own exported variables or functions (read from each pass's log, not the verdict)
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
-# Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26) and the
-# 2026-10-13 Post-Audit Refinements row (pass R's declared-skip class).
+# Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26), the
+# 2026-10-13 Post-Audit Refinements row (pass R's declared-skip class) and the 2026-12-12 row on
+# the audit's case environment.
 # SAFE_FOR_LIVE: yes   (everything runs in a mktemp repo; the audit clones THAT repo under bwrap)
 # HERMETIC_TIER: yes   (~10 s wall, measured 2026-09-26)
 set -uo pipefail
@@ -90,6 +94,10 @@ exit 0'
 bare sm 'mktemp -d >/dev/null 2>&1
 echo "SKIP probe-sm: no scratch dir"
 exit 0'
+# ev: prints the names it was started with, one line for variables and one for functions (run 3).
+bare ev 'echo "ENV-VARS $(compgen -e | sort -u | tr "\n" " ")"
+echo "ENV-FUNCS $(declare -Fx | sed "s/^declare -fx //" | sort -u | tr "\n" " ")"
+echo "PASS: 1"'
 
 ( cd "$R" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
   && git add -A && git commit -q -m planted ) || { echo "FAIL fixture setup: could not commit the planted repo"; exit 1; }
@@ -130,6 +138,38 @@ last2=$(tail -n1 "$W/audit2.log")
 if [[ "$rc2" -eq 0 && "$last2" == "audit-probe-fixtures: GREEN — 2 probes (1 skipped in this environment, not measured: probe-hs.sh), "* ]]; then
   ok "a skip and an ok: GREEN (exit 0), the GREEN line names probe-hs.sh as skipped"
 else bad "a skip and an ok: GREEN naming the skip" "want rc 0 + GREEN … (1 skipped … probe-hs.sh)" "got:  rc $rc2, $last2"; fi
+
+# Run 3 (2026-12-12): every pass starts a probe in the environment the audit itself was started
+# in, never one carrying the audit's own exports. Before, its 18 exported variables and 16
+# exported functions reached every case; a probe assigning the inherited OUT a 326 KB value
+# then failed every later exec (E2BIG) and the traced pass stopped at 58% while the audit read
+# GREEN. The verdict line never shows this, so each pass's own log is read. The canary is the
+# positive control: it proves the dump ran in that pass and that the caller's exports survive.
+OUT3="$W/out3"
+( cd "$R" && export APF_TEST_CANARY=1 && bash scripts/audit-probe-fixtures.sh -j 1 --out "$OUT3" probe-ev.sh ) > "$W/audit3.log" 2>&1
+base_vars=$(APF_TEST_CANARY=1 bash -c 'compgen -e' | sort -u)
+base_funcs=$(bash -c 'declare -Fx' | sed 's/^declare -fx //' | sort -u)
+# The audit's documented sandbox settings (docs/scripts-reference.md § audit-probe-fixtures.sh),
+# plus bash's own PWD / OLDPWD / SHLVL.
+allowed=$(printf '%s\n' $base_vars PYTHONDONTWRITEBYTECODE XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS \
+  TMPDIR DOCKER_HOST PWD OLDPWD SHLVL | sort -u)
+for P in R T M; do
+  log="$OUT3/probe-ev.sh/$P.log"
+  vars=$(sed -n 's/^ENV-VARS //p' "$log" 2>/dev/null | head -n1)
+  funcs=$(sed -n 's/^ENV-FUNCS //p' "$log" 2>/dev/null | head -n1)
+  if [[ " $vars " != *" APF_TEST_CANARY "* ]]; then
+    bad "[ev] pass $P: the planted probe dumped its environment, the caller's canary in it" \
+      "no ENV-VARS line with APF_TEST_CANARY in $log" "audit: $(tail -n1 "$W/audit3.log")"
+    continue
+  fi
+  ok "[ev] pass $P: the planted probe dumped its environment, the caller's canary in it"
+  extra=$(comm -23 <(printf '%s\n' $vars | sort -u) <(printf '%s\n' "$allowed") | tr '\n' ' ')
+  [[ -z "${extra// /}" ]] && ok "[ev] pass $P: no audit-private variable reached the probe" \
+    || bad "[ev] pass $P: no audit-private variable reached the probe" "extra: $extra"
+  xf=$(comm -23 <(printf '%s\n' $funcs | sort -u) <(printf '%s\n' "$base_funcs" | sed '/^$/d') | tr '\n' ' ')
+  [[ -z "${xf// /}" ]] && ok "[ev] pass $P: no audit function reached the probe" \
+    || bad "[ev] pass $P: no audit function reached the probe" "extra: $xf"
+done
 
 echo ""
 echo "$PASS passed, $FAIL failed"
