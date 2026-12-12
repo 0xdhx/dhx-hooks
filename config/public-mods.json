@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "about": "The mods that are also published, one public repository each. Read by scripts/export-public-mods.sh from the commit being exported, never from the working tree. folder: the mod's folder in the public tree. overlay: where the public-only files live here. identity: author and committer of every public commit. scan_allow: words the export scan lets through on purpose.",
+  "targets": [
+    {
+      "mod": "noise",
+      "repo": "0xdhx/claude-noise-filter",
+      "folder": "noise",
+      "overlay": "mods-public/claude-noise-filter",
+      "identity": { "name": "0xdhx", "email": "20852323+0xdhx@users.noreply.github.com" },
+      "scan_allow": ["0xdhx", "dhx-mods", "DHX_MODS_OFF", "'/home/u'", "'/home/u/x.md'"]
+    }
+  ]
+}
