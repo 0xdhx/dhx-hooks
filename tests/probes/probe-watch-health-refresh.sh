@@ -43,7 +43,7 @@ T=$(mktemp -d)
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "${T:?}"' EXIT
 C="$T/cache/dhx-watch-health.json"
-mkdir -p "$T/cache"
+mkdir -p "$T/cache" || { echo "FAIL fixture setup: mkdir $T/cache"; exit 1; }
 
 # Fake computers: each honours `--out <path>` the way the real one does.
 cat > "$T/good.cjs" <<'EOF'

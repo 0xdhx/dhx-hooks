@@ -128,7 +128,8 @@ resume 900; run "$(ups 'hello')"
 
 # J. prune a dead process's state
 sleep 600 & DEAD=$!; DT=$(ticks "$DEAD"); kill "$DEAD"; wait "$DEAD" 2>/dev/null
-mkdir -p "$ST/$DEAD-$DT"; resume 900
+mkdir -p "$ST/$DEAD-$DT" || { echo "FAIL fixture setup: mkdir $ST/$DEAD-$DT"; exit 1; }
+resume 900
 [ ! -e "$ST/$DEAD-$DT" ] && [ -d "$DIR" ] && ok "J dead process's state pruned, live kept" || bad "J prune"
 
 echo "$pass passed, $fail failed"
