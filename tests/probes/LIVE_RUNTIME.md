@@ -219,6 +219,12 @@ It is written on failure too — gating the write on success would reinstate the
 this split removes. Since 2026-10-30 (`scripts/lib/live-tier-record.sh`, the one reader
 and writer):
 
+- **One record per repository** (2026-12-12). A linked worktree reads and writes its
+  primary checkout's file: the key describes the box, never a checkout, so one run from
+  any of them clears 8c for all. The run covers the live probes of the checkout it ran
+  in, so prefer the primary: a lane behind `main` clears 8c without running a live probe
+  `main` has gained. `failing` holds that run's verdicts and only feeds 8c's NOTE; 8b
+  re-runs a probe on the committing bytes.
 - **The key** is gsd-core `VERSION`, every installed Claude Code build (enumerated as the
   fingerprint probe does) and the build `~/.local/bin/claude` resolves to, captured when
   the run *starts* — an install landing mid-run leaves the record stale, so 8c asks again.

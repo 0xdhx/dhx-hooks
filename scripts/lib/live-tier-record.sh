@@ -32,6 +32,12 @@
 # landing mid-run leaves the record keyed on the old inputs, so the gate sees it stale and asks
 # again rather than crediting the run to builds it never saw.
 #
+# ONE RECORD PER REPOSITORY (2026-12-12). Every key input describes the box, none the checkout, so a
+# linked worktree reads and writes its PRIMARY checkout's record: one live-tier run, from any of them,
+# clears 8c for all. The run covers the live probes of the checkout it ran in: a lane behind main
+# clears 8c without running a live probe main has gained, and `failing` holds that lane's verdicts.
+# `failing` feeds 8c's NOTE only; 8b re-runs a probe on the committing checkout's own bytes.
+#
 # CLEARING (2026-10-30). A live probe that passes under the commit gate (8b) leaves `failing`:
 # its name moves to `cleared` with the time. Only when the record's key still matches the
 # installed key — a stale record is about to be re-run anyway. A commit-time red is never
@@ -52,6 +58,15 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# ONE RECORD PER REPOSITORY (2026-12-12): see the header. A linked worktree's .git is a FILE; its
+# primary is the parent of the common git dir. The three GIT_* variables that would point the lookup
+# at a caller's repository are dropped: the record belongs to the repository this file sits in. A
+# common dir not named .git (a bare proj.git, a submodule) does not tell the primary: ROOT stands.
+if [ -f "$ROOT/.git" ]; then
+  _common="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE \
+    git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    && [ "${_common##*/}" = .git ] && ROOT="${_common%/.git}"
+fi
 REC_DIR="$ROOT/tests/probes/.results/live-tier"
 REC="$REC_DIR/status.json"
 LOCK="$REC_DIR/.lock"

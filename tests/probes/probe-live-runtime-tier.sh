@@ -25,6 +25,9 @@
 #      list on BOTH arming paths — including an 8b-only commit, where 8c never runs — so the
 #      NOTE stops replaying a fixed red; a still-red probe stays named and blocks only commits
 #      staging its own subject (section 5).
+#   6. ONE RECORD PER REPOSITORY (2026-12-12). The record describes the box, so a linked worktree
+#      reads and writes its primary checkout's: 8c gives a commit there the primary's verdict, and
+#      one --stamp run from any checkout clears the block for all of them (section 6).
 #
 # INVARIANT: the live tier cannot silently stop running. An install moves
 # ~/.claude/gsd-core/VERSION or the CC builds; the stamp does not follow until the tier is
@@ -397,6 +400,63 @@ _ms=$(( ($(date +%s%N) - _t) / 1000000 ))
 wait "$_lk" 2>/dev/null
 chk "$([ "$_ms" -ge 1000 ] && [ "$(named)" = no ] && echo yes || echo no)" \
     "[5e] a clear serializes behind a lock holder (waited ${_ms} ms) and then applies"
+
+# ═══ 6. A linked worktree uses the primary checkout's record (2026-12-12) ═══
+# Reuses section 3's fixture repo as the primary. Every verdict is a REAL `git commit` through an
+# installed hook: in a linked worktree git exports GIT_DIR to its hooks, which a bare gate run
+# would not show. DHX_RED_COMMIT is unset so an armed outer commit cannot excuse a fixture's.
+GREC_DIR="$GR/tests/probes/.results/live-tier"
+rm -rf "$GREC_DIR"
+printf '#!/bin/bash\nexec bash scripts/verify-hook-patterns.sh\n' > "$GR/.git/hooks/pre-commit"
+chmod +x "$GR/.git/hooks/pre-commit"
+WA="$TMPROOT/lane-a"; WB="$TMPROOT/lane-b"
+git -C "$GR" worktree add -q -b lane-a "$WA" >/dev/null 2>&1
+git -C "$GR" worktree add -q --detach "$WB" >/dev/null 2>&1   # as the checkout a prepared merge commits in
+[ -f "$WA/.git" ] && [ -f "$WB/.git" ] || bad "[6] fixture setup: git worktree add failed"
+commit6() { # <checkout> → C6OUT, C6=landed|refused (read from HEAD, never from the exit code alone)
+  local before; before=$(git -C "$1" rev-parse HEAD)
+  C6OUT=$(env -u DHX_RED_COMMIT HOME="$GR/home" git -C "$1" commit -qm six 2>&1)
+  [ "$(git -C "$1" rev-parse HEAD)" = "$before" ] && C6=refused || C6=landed
+}
+block6() { grep -A8 '^BLOCKED: the live-runtime probe tier' <<<"$C6OUT"; }
+# Each checkout stages a file that arms 8c: the primary and lane-a a probe, lane-b a hook.
+mkdir -p "$WA/tests/probes"; cp "$SB/tests/probes/probe-alpha.sh" "$WA/tests/probes/"; git -C "$WA" add -- tests/probes/probe-alpha.sh
+mkdir -p "$WB/dhx"; echo '// Patterns: none' > "$WB/dhx/dhx-six.js"; git -C "$WB" add -- dhx/dhx-six.js
+git -C "$GR" add -- tests/probes/probe-alpha.sh
+
+# 6a — no record in the primary: refused in the worktree with the primary's own block.
+commit6 "$GR"; P6=$(block6)
+for w in "$WA" "$WB"; do
+  commit6 "$w"
+  chk "$([ "$C6" = refused ] && [ -n "$P6" ] && [ "$(block6)" = "$P6" ] && echo yes || echo no)" \
+      "[6a] absent record: ${w##*/} is refused with the same block as the primary"
+done
+
+# 6b — the writer, run from a worktree. beta reds, so the record names what THIS run saw.
+cp "$SB/tests/probes/probe-beta.sh" "$WA/tests/probes/"
+HOME="$GR/home" bash "$WA/scripts/run-probes.sh" --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=yes --stamp >/dev/null 2>&1
+rm -f "$WA/tests/probes/probe-beta.sh"
+chk "$(jq -e '.failing == ["probe-beta.sh"]' "$GREC_DIR/status.json" >/dev/null 2>&1 && echo yes || echo no)" \
+    "[6b] --stamp run from a linked worktree writes the primary's tests/probes/.results/live-tier/status.json"
+chk "$([ -e "$WA/tests/probes/.results/live-tier" ] && echo no || echo yes)" \
+    "[6b] … and leaves no record in the worktree"
+
+# 6c — that record gone stale (an install): refused everywhere, again with one block.
+echo "9.9.11" > "$GR/home/.claude/gsd-core/VERSION"
+commit6 "$GR"; P6=$(block6)
+for w in "$WA" "$WB"; do
+  commit6 "$w"
+  chk "$([ "$C6" = refused ] && grep -q 'last ran: gsd-core 9.9.9;' <<<"$P6" && [ "$(block6)" = "$P6" ] && echo yes || echo no)" \
+      "[6c] stale record: ${w##*/} is refused with the same block as the primary"
+done
+echo "9.9.9" > "$GR/home/.claude/gsd-core/VERSION"
+
+# 6d — fresh again: the one run above clears every checkout, the one that ran nothing included.
+for w in "$WA" "$WB" "$GR"; do
+  commit6 "$w"
+  chk "$([ "$C6" = landed ] && echo yes || echo no)" \
+      "[6d] one live-tier run clears 8c in ${w##*/}: the commit lands"
+done
 
 echo
 echo "$pass passed, $fail failed"

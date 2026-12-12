@@ -1346,7 +1346,7 @@ if [ "$STAMP" -eq 1 ]; then
   if bash "$STAMP_LIB" write --key "$STAMP_KEY" --started "$STAMP_STARTED" --passed "$PASS" -- "${FAILED_NAMES[@]}"; then
     _sk_gsd=$(sed -E 's/.*"gsd_version":"([^"]*)".*/\1/' <<<"$STAMP_KEY")
     _sk_cc=$(sed -E 's/.*"cc_active":"([^"]*)".*/\1/' <<<"$STAMP_KEY")
-    echo "Live-tier stamp written: gsd-core $_sk_gsd, Claude Code $_sk_cc (+ installed set), $PASS passed, ${#FAILED_NAMES[@]} failing → tests/probes/.results/live-tier/status.json"
+    echo "Live-tier stamp written: gsd-core $_sk_gsd, Claude Code $_sk_cc (+ installed set), $PASS passed, ${#FAILED_NAMES[@]} failing → the primary checkout's tests/probes/.results/live-tier/status.json"
   else
     echo "run-probes: the live-tier stamp was NOT written — the next probe-touching commit still asks for this run" >&2
     FAIL=$((FAIL + 1))
