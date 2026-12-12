@@ -84,6 +84,7 @@ build_sandbox() {
   mkdir -p "$tmp/scripts" "$tmp/tests/probes"
   cp "$REAL_RUN_PROBES" "$tmp/scripts/run-probes.sh"
   [[ -f "$tmp/scripts/run-probes.sh" ]] || { echo "FAIL fixture setup: run-probes.sh copy missing in $tmp (case $case_name)"; exit 1; }
+  { mkdir -p "$tmp/scripts/lib" && cp "$SCRIPT_DIR/../../scripts/lib/probe-budget.sh" "$tmp/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
 
   local probe="$tmp/tests/probes/probe-fixture-${case_name}.sh"
   {
@@ -216,15 +217,14 @@ echo "---"
 # children at 39s) — the second died at 30s on EVERY run under
 # --filter SAFE_FOR_LIVE=no.
 #
-# The parser is SOURCED OUT OF THE LIVE SCRIPT, never transcribed. A copied
-# regex passes while the shipped one is wrong, which is the failure these cells
-# exist to catch.
+# The parser is SOURCED FROM THE LIVE LIB the runner itself sources, never transcribed. A copied
+# regex passes while the shipped one is wrong, which is the failure these cells exist to catch.
+# Since 2026-12-12 it lives in scripts/lib/probe-budget.sh (shared with the fixture audit), so the
+# cell also checks that run-probes.sh sources that file rather than carrying a parser of its own.
 
-BUDGET_FN=$(mktemp)
-[[ -n "$BUDGET_FN" && -f "$BUDGET_FN" ]] || { echo "FAIL fixture setup: mktemp failed for BUDGET_FN (TMPDIR='${TMPDIR-}')"; exit 1; }
-sed -n '/^probe_budget() {/,/^}/p' "$REAL_RUN_PROBES" > "$BUDGET_FN"
-assert "budget parser extracted from the live run-probes.sh" \
-  "$([[ -s "$BUDGET_FN" ]] && grep -q 'MALFORMED' "$BUDGET_FN" && echo true || echo false)"
+BUDGET_LIB="$(dirname "$REAL_RUN_PROBES")/lib/probe-budget.sh"
+assert "budget parser: the live lib that run-probes.sh sources" \
+  "$([[ -s "$BUDGET_LIB" ]] && grep -q 'MALFORMED' "$BUDGET_LIB" && grep -q '^source .*lib/probe-budget\.sh' "$REAL_RUN_PROBES" && ! grep -q '^probe_budget() {' "$REAL_RUN_PROBES" && echo true || echo false)"
 
 # bt <rc-var> <out-var> <tag-line> — runs the live parser over a one-line probe carrying
 # <tag-line>; sets its rc and stdout into the two out-vars. Out-vars, never `$(bt …)`: inside
@@ -238,7 +238,7 @@ bt() {
   _bt_f=$(mktemp)
   [[ -n "$_bt_f" && -f "$_bt_f" ]] || { echo "FAIL fixture setup: mktemp failed for a budget-parser case (TMPDIR='${TMPDIR-}')"; exit 1; }
   { echo '#!/usr/bin/env bash'; [[ -n "$tagline" ]] && echo "$tagline"; echo 'echo hi'; } > "$_bt_f"
-  _bt_o=$(bash -c 'BUDGET_DEFAULT=30; source "$1"; probe_budget "$2"' _ "$BUDGET_FN" "$_bt_f"); _bt_r=$?
+  _bt_o=$(bash -c 'source "$1"; probe_budget "$2" 30' _ "$BUDGET_LIB" "$_bt_f"); _bt_r=$?
   rm -f "$_bt_f"
   printf -v "$_rcv" '%s' "$_bt_r"
   printf -v "$_outv" '%s' "$_bt_o"
@@ -261,7 +261,6 @@ for bad in 'banana' '-5' '901' '0'; do
   assert "malformed budget '$bad' REFUSES (rc!=0), never silently falls back to 30" \
     "$([[ "$_r" -ne 0 && "$_o" != "30" ]] && echo true || echo false)"
 done
-rm -f "$BUDGET_FN"
 
 # End-to-end: the budget must actually reach `timeout`. A parser that returns the
 # right number while the loop still passes 30 to `timeout` satisfies every cell above.
@@ -273,6 +272,7 @@ bsleep() {
   mkdir -p "$tmp/scripts" "$tmp/tests/probes"
   cp "$REAL_RUN_PROBES" "$tmp/scripts/run-probes.sh"
   [[ -f "$tmp/scripts/run-probes.sh" ]] || { echo "FAIL fixture setup: run-probes.sh copy missing in $tmp (budget case $name)"; exit 1; }
+  { mkdir -p "$tmp/scripts/lib" && cp "$SCRIPT_DIR/../../scripts/lib/probe-budget.sh" "$tmp/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
   { echo '#!/usr/bin/env bash'
     echo '# SAFE_FOR_LIVE: yes'
     [[ -n "$tagline" ]] && echo "$tagline"

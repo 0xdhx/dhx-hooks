@@ -80,6 +80,7 @@ route_token() {
   TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes"
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
+  { mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$t/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
   printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: no\nexit 2\n' \
     > "$t/tests/probes/probe-fixture-taxonomy.sh"
   chmod +x "$t/tests/probes/probe-fixture-taxonomy.sh"

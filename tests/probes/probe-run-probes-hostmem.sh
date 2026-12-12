@@ -59,6 +59,7 @@ mkcase() {
   local d="$ROOT/$1"
   mkdir -p "$d/scripts" "$d/dhx" "$d/tests/probes"
   cp "$RUNNER" "$d/scripts/run-probes.sh"
+  { mkdir -p "$d/scripts/lib" && cp "$REPO_DIR/scripts/lib/probe-budget.sh" "$d/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
   cp "$LIB" "$d/dhx/dhx-cgroup-cap.sh"
   echo "$d"
 }

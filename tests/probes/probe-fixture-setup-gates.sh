@@ -77,6 +77,7 @@ for p in "${PROBES[@]}"; do
   cp "$REPO/tests/probes/$p" "$C/tests/probes/$p" || { echo "FAIL fixture setup: cannot overlay $p"; exit 1; }
 done
 cp "$REPO/scripts/run-probes.sh" "$C/scripts/run-probes.sh" || { echo "FAIL fixture setup: cannot overlay run-probes.sh"; exit 1; }
+{ mkdir -p "$C/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$C/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
 # Peer work of every kind a sweep can take: unstaged edit, staged edit, staged new file,
 # untracked file.
 echo "peer unstaged edit" >> "$C/docs/backlog.md"

@@ -75,6 +75,7 @@ start_case() {
   local name="$1" load="$2" tagline="$3" body="$4" t="$ROOT/$1"
   mkdir -p "$t/scripts" "$t/tests/probes"
   cp "$RUNNER" "$t/scripts/run-probes.sh" || { echo "FAIL fixture setup: cannot copy $RUNNER (case $name)"; exit 1; }
+  { mkdir -p "$t/scripts/lib" && cp "$SCRIPT_DIR/../../scripts/lib/probe-budget.sh" "$t/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
   if [[ "$load" == ABSENT ]]; then
     : # the seam points at a file that does not exist
   else

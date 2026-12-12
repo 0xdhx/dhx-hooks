@@ -111,7 +111,7 @@ fi
 SB="$TMPROOT/sandbox"
 mkdir -p "$SB/scripts" "$SB/tests/probes" "$SB/home/.claude/gsd-core"
 cp "$REPO/scripts/run-probes.sh" "$SB/scripts/run-probes.sh"
-mkdir -p "$SB/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$SB/scripts/lib/"
+mkdir -p "$SB/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$REPO/scripts/lib/probe-budget.sh" "$SB/scripts/lib/"
 echo "9.9.9" > "$SB/home/.claude/gsd-core/VERSION"
 # A CC install for the key: two builds (sort -V order differs from lexical), a non-release
 # name the enumeration must ignore, and the active link.

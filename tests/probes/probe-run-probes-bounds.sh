@@ -176,6 +176,7 @@ mk_tree() {
   local name="$1" mode="$2" t="$ROOT/$1"
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/mark" || { echo "FAIL fixture setup: mkdir in $t (case $name)"; exit 1; }
   cp "$RUNNER" "$t/scripts/run-probes.sh" || { echo "FAIL fixture setup: cannot copy $RUNNER (case $name)"; exit 1; }
+  { mkdir -p "$t/scripts/lib" && cp "$REPO_DIR/scripts/lib/probe-budget.sh" "$t/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
   if [[ "$mode" != nolib ]]; then
     mkdir -p "$t/dhx" || { echo "FAIL fixture setup: mkdir $t/dhx (case $name)"; exit 1; }
     cp "$LIB" "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: cannot copy $LIB (case $name)"; exit 1; }

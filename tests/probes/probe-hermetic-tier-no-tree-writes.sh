@@ -104,6 +104,7 @@ mkdir -p "$TMPDIR" || { echo "FAIL fixture setup: mkdir failed for TMPDIR='$TMPD
 SB="$TMPROOT/sandbox"
 mkdir -p "$SB/scripts" "$SB/tests/probes"
 cp "$REPO/scripts/run-probes.sh" "$SB/scripts/"
+{ mkdir -p "$SB/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$SB/scripts/lib/"; } || { echo "FAIL fixture setup: cannot copy scripts/lib/probe-budget.sh"; exit 1; }
 chmod +x "$SB/scripts/run-probes.sh"
 
 # Stub probes: report what the runner exported into their environment.

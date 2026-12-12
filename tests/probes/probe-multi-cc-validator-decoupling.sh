@@ -89,7 +89,7 @@ build_runner_sandbox() {
   TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/tests/probes/.results/v1.3-multi-cc-ver/$ACTIVE_CC"
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
-  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$t/scripts/lib/"   # --stamp writes through it
+  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$REPO/scripts/lib/probe-budget.sh" "$t/scripts/lib/"   # --stamp writes through it
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-multi-cc-results.sh"
   printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: no\nexit %s\n' "$rc" \
@@ -154,7 +154,7 @@ build_git_sandbox() {
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
-  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$t/scripts/lib/"   # --stamp writes through it
+  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$REPO/scripts/lib/probe-budget.sh" "$t/scripts/lib/"   # --stamp writes through it
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-hook-patterns.sh" "$t/scripts/verify-multi-cc-results.sh"
   : > "$t/docs/hook-patterns.md"

@@ -513,16 +513,12 @@ load_sample() {
 # Read a probe's declared budget. A MALFORMED tag is a hard failure, never a fallback:
 # a `SUITE_TIMEOUT: banana` silently reading as 30 is the shape where someone's intended
 # 300 quietly does not apply, which is indistinguishable from not having written it.
-probe_budget() {
-  local file="$1" raw
-  raw=$(grep -m1 -oE '^(# |// )SUITE_TIMEOUT: *[^ ]*' "$file" 2>/dev/null | sed -E 's|^(# \|// )SUITE_TIMEOUT: *||')
-  if [ -z "$raw" ]; then echo "$BUDGET_DEFAULT"; return 0; fi
-  case "$raw" in
-    ''|*[!0-9]*) echo "MALFORMED:$raw"; return 1 ;;
-  esac
-  if [ "$raw" -lt 1 ] || [ "$raw" -gt 900 ]; then echo "MALFORMED:$raw"; return 1; fi
-  echo "$raw"
-}
+# probe_budget <file> [default] lives in scripts/lib/probe-budget.sh (2026-12-12), shared with the
+# fixture audit so a declaration means the same to both. A copy of this runner in a sandbox tree
+# carries the lib beside it; without it the runner stops here rather than read every budget as 30.
+# shellcheck source=lib/probe-budget.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/probe-budget.sh" \
+  || { echo "run-probes: cannot load $(dirname "${BASH_SOURCE[0]}")/lib/probe-budget.sh" >&2; exit 2; }
 
 # ----- Per-probe memory cap and hard kill (2026-10-22) -----
 # WHAT. Every probe runs in its own transient scope, built by dhx/dhx-cgroup-cap.sh's
@@ -1004,7 +1000,7 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
     echo "---"
     continue
   fi
-  if ! BUDGET=$(probe_budget "$p"); then
+  if ! BUDGET=$(probe_budget "$p" "$BUDGET_DEFAULT"); then
     echo "[FAIL] $(basename "$p") — malformed SUITE_TIMEOUT tag (${BUDGET#MALFORMED:}); expected an integer 1-900 seconds."
     echo "       Refusing to run it under the default budget: a silently-ignored tag is"
     echo "       indistinguishable from never having written one."
