@@ -202,6 +202,9 @@ echo "transcripts: $N_AGENTS agent ($N_BYPARENT of them only because their paren
 
 # grep -a throughout: a transcript can carry a run of NUL bytes (a zero-filled block left by an
 # unclean VM stop), after which plain grep prints "binary file matches" and no further line.
+# Such a block usually has no newline after it, so the next row starts at its end: every jq reader
+# here strips leading NULs (`unnul`, the hook's own idiom since 016db8b7b) before `fromjson?`, or
+# that row would be dropped. The per-row function path needs none: bash `read` drops NUL bytes.
 LAUNCH_PATS=(-e async_launched -e backgroundTaskId -e resumedAgentId
              -e 'Command running in background with ID:' -e 'Command was moved to the background (ID:')
 : > "$TMP/cands"
@@ -211,9 +214,10 @@ LAUNCH_PATS=(-e async_launched -e backgroundTaskId -e resumedAgentId
 # separator (0x1f): A <line> <id|?> <form>.
 read -r -d '' ANNOUNCE_JQ <<'JQ'
 def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
+def unnul: (if startswith("\u0000") then sub("^\u0000+"; "") else . end);
 def tail_ok($t; $end): ($t[$end:] | [match("\n"; "g")] | length) <= 3;
 inputs as $l | input_line_number as $n
-| ($l | fromjson? // null) | select(type == "object" and .type == "user") as $r
+| ($l | unnul | fromjson? // null) | select(type == "object" and .type == "user") as $r
 | [$r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_result")
    | [.content | texts] | join("\n")] as $parts
 | ( ( $parts[] as $t
@@ -230,6 +234,7 @@ JQ
 # Terminal evidence for stuck ids, in one transcript: one JSON line per hit.
 read -r -d '' EVIDENCE_JQ <<'JQ'
 def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
+def unnul: (if startswith("\u0000") then sub("^\u0000+"; "") else . end);
 def final_block($id): scan("<task-notification>[\\s\\S]*?</task-notification>")
   | select(contains("<task-id>" + $id + "</task-id>"))
   | select(test(">(completed|failed|killed|stopped)<"))
@@ -247,7 +252,7 @@ def tool_of($r; $p):
   elif $p[0] == "toolUseResult"
   then ([$r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_result") | .tool_use_id] | first)
   else null end;
-reduce (inputs | . as $l | (fromjson? // null) | select(type == "object") | {r: ., l: $l}) as $x ({names: {}, hits: []};
+reduce (inputs | . as $l | (unnul | fromjson? // null) | select(type == "object") | {r: ., l: $l}) as $x ({names: {}, hits: []};
   $x.r as $r
   | (if $r.type == "assistant" then
        reduce ($r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_use")) as $u
@@ -292,7 +297,7 @@ dispatch_isolation() {
   for src in "$(dirname "$(dirname "$1")").jsonl" "$(dirname "$1")"/agent-*.jsonl; do
     [[ -f "$src" ]] || continue
     got=$(LC_ALL=C grep -a -F -- "\"$tuid\"" "$src" 2>/dev/null | jq -rR --arg t "$tuid" '
-      fromjson? // empty | select(type == "object" and .type == "assistant") | .message.content
+      (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object" and .type == "assistant") | .message.content
       | select(type == "array") | .[] | select(type == "object" and .type == "tool_use" and .id == $t)
       | if (.input | type) == "object" and .input.isolation == "worktree" then "worktree" else "other" end' 2>/dev/null)
     [[ -n "$got" ]] && { echo "${got%%$'\n'*}"; return; }
@@ -436,7 +441,8 @@ fi
 # ---- measure 3a: the cache-hold WAITING pattern ----------------------------------------------------
 read -r -d '' WAITBLOCKS_JQ <<'JQ'
 def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
-inputs as $l | input_line_number as $n | ($l | fromjson? // null) | select(type == "object")
+def unnul: (if startswith("\u0000") then sub("^\u0000+"; "") else . end);
+inputs as $l | input_line_number as $n | ($l | unnul | fromjson? // null) | select(type == "object")
 | ( (select(.type == "user" and (.origin | type) == "object" and .origin.kind == "task-notification") | [.message.content | texts] | join("\n")),
     (select(.type == "attachment") | .attachment | select(type == "object" and .type == "queued_command"
        and (.origin | type) == "object" and .origin.kind == "task-notification") | [.prompt | texts] | join("\n")) )

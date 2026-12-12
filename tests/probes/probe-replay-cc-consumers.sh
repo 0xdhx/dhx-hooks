@@ -27,6 +27,8 @@
 #       exit 2 with ERROR, never a clean, also beside an independent finding;
 #   (h) a run without --since writes the stamp; a --since run, or a run where a reader failed, leaves
 #       it untouched;
+#   (n) a NUL-filled line hides no later row, and a row a NUL block runs into with no newline
+#       (announcement, terminal, dispatching Agent call, waiting notice) is read by every reader;
 #   (w) an agent transcript whose parent session moved after the stamp is read again and joined to
 #       the parent's late terminal; an unreadable directory under the root is exit 2, stamp kept.
 # Every cell reads its own fixture under a mktemp HOME; the real stamp, transcripts and ledger are
@@ -229,6 +231,33 @@ H=$(new_home n)
 run "$H" "${SINCE[@]}"
 ck $(( RC == 0 ? 0 : 1 )) "(n) a launch after a NUL-filled line is still read (got $RC)"
 ck "$(has "$OUT" 'launch: 3 announcements, 0 not counted'; echo $?)" "(n) ... and counted by both readers"
+
+# (n) a NUL block with no newline after it runs straight into the next row (62 of 95 blocks on disk,
+# 2026-12-12): every reader of the replay's own still reads that row. Agent anglu: a glued
+# announcement and a glued terminal notice. Agent anglw: its worktree dispatch, its witness and a
+# waiting notice, each glued, in the parent.
+NULS() { printf '\0\0\0\0'; }
+H=$(new_home n2)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home n2"; exit 1; }
+{ tool_use toolu_b12 Bash; NULS; bash_launch toolu_b12 bglu0001; NULS; attachment_notice bglu0001 completed; } > "$(agents_dir "$H")/agent-anglu.jsonl"
+{ tool_use toolu_b13 Bash; bash_launch toolu_b13 bglu0002; } > "$(agents_dir "$H")/agent-anglw.jsonl"
+{ NULS; dispatch "$(agents_dir "$H")/agent-anglw.jsonl" toolu_d4 worktree; NULS; user_notice bglu0002 completed
+  NULS; user_notice aglu0300000001 completed 'Agent "probe agent" is waiting on its own background work'; } >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 0 ? 0 : 1 )) "(n) rows a NUL block runs into: no finding (got $RC)"
+ck "$(has "$OUT" 'launch: 4 announcements, 0 not counted'; echo $?)" "(n) ... a glued announcement is counted by the second reader"
+ck "$(has "$OUT" '0 counted launches with no announcement'; echo $?)" "(n) ... so no counted launch lacks its announcement"
+ck "$(has "$OUT" 'stuck: 1 of 3 launch-bearing transcripts'; echo $?)" "(n) ... a glued terminal notice ends its launch"
+ck "$(has "$OUT" 'released by the parent recheck bglu0002'; echo $?)" "(n) ... a glued dispatching Agent call is found (worktree)"
+ck "$(has "$OUT" 'waiting: 2 waiting notices, the WAITING pattern matches 2'; echo $?)" "(n) ... a glued waiting notice is tested"
+# a glued terminal neither hook function reads (a queued row for an async agent) is still MISREAD
+H=$(new_home n3)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home n3"; exit 1; }
+{ tool_use toolu_a6 Agent; NULS; async_launch toolu_a6 amglu000000000001; } > "$(agents_dir "$H")/agent-amglu.jsonl"
+{ NULS; queued_row "$(notice amglu000000000001 completed 'Agent "x" finished')"; } >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'MISREAD amglu000000000001'; echo $?)" "(n) a glued terminal the hook does not read is MISREAD, never 'no terminal seen'"
+ck "$(has "$OUT" 'launch: 3 announcements, 0 not counted'; echo $?)" "(n) ... and its glued async announcement is counted"
 
 # ---- (c) empty window --------------------------------------------------------------------------------
 H="$TMP/c"; mkdir -p "$H/.ccs/shared/context-groups/default/projects" "$H/.local/share/dhx-guards/current/dhx"
