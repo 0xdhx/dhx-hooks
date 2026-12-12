@@ -135,6 +135,8 @@ ran_scope() {
   case "$cg" in dhx-cap-*-t"$2"-*.scope) printf '%s\n' "$cg" ;; esac
 }
 # still_loaded UNIT → the manager's line for UNIT while it holds it; empty once collected.
+# Its exit status is the lookup's: a failed lookup prints nothing too, and must never read
+# as "collected" (close review 2026-12-12, round 1) — [3] SKIPs on it instead.
 still_loaded() { systemctl --user list-units --all --plain --no-legend "$1" 2>/dev/null; }
 # A journalctl shim that counts the reporter's queries (the real binary does the work).
 SHIM="$TMP/shim"; mkdir -p "$SHIM"; REAL_JCTL=$(command -v journalctl)
@@ -174,8 +176,11 @@ OUT3=$(jq -nc --arg id "$ID3" --arg c "$R3" \
        | env "PATH=$SHIM:$PATH" "JQ_LOG=$TMP/jq3" bash "$REP" 2>/dev/null)
 NQ3=$(wc -l < "$TMP/jq3" 2>/dev/null || echo 0); NQ3="${NQ3// /}"
 UNIT3=$(ran_scope "$TMP/cg3" "$TOK3")
-LOADED3=""; [ -n "$UNIT3" ] && LOADED3=$(still_loaded "$UNIT3")
-if [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$UNIT3" ] && [ -z "$LOADED3" ] \
+LOADED3=""; LOOKUP3=ok
+if [ -n "$UNIT3" ]; then LOADED3=$(still_loaded "$UNIT3") || LOOKUP3=failed; fi
+if [ "$LOOKUP3" = failed ]; then
+  echo "SKIP [3] no clean-end signal: the manager's unit table could not be read (systemctl --user list-units failed for $UNIT3), so its end is unobserved"
+elif [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$UNIT3" ] && [ -z "$LOADED3" ] \
    && [ -z "$(ran_scope "$TMP/cg3" "$PLANT3")" ] && [ -z "$(oom_units "-t${TOK3}-")" ] \
    && [ "$NQ3" -ge 1 ] && [ "$NQ3" -lt 10 ]; then
   ok "[3] non-OOM capped compound → silent; its scope $UNIT3 ran and ended with no kill; planted token unseen; reporter stopped after $NQ3 journal queries (bound 10)"

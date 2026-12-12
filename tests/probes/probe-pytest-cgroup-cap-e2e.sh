@@ -50,7 +50,7 @@
 #                 pre-kill baseline on disk (the stale-snapshot shape that failed
 #                 [A4] under load): [A4] must come from the journal.
 #   no-journal    skip the journal fallback. With no-inscope, [A4] must report
-#                 "not asserted", never FAIL.
+#                 SKIP "not asserted", never FAIL and never a counted pass.
 #
 # SAFE_FOR_LIVE: no   (executes real `systemd-run --user --scope` to enforce a
 #                       cgroup MemoryMax on real subprocesses; the transient scope
@@ -282,7 +282,7 @@ else
   # cgroup, read inside it after the kill (see the [A4] EVIDENCE comment above). A
   # zero there is a real finding (killed while capped, but not by the memcg) and
   # fails. Without a usable in-scope read the journal may still prove the kill;
-  # without either, [A4] is reported as not asserted. [A2]+[A3] already prove the
+  # without either, [A4] is a SKIP, not asserted. [A2]+[A3] already prove the
   # cap applied, and a red that comes and goes with host load trains people to
   # ignore this assertion.
   A_UNIT="${A_CGPATH##*/}"
@@ -301,14 +301,16 @@ else
     if [ -z "$A_POSTCG" ]; then A_WHY="no in-scope read after the kill"
     elif [ -z "$A_CGPATH" ]; then A_WHY="the workload never published its cgroup"
     else A_WHY="the in-scope read ran in '$A_POSTCG', not the workload's cgroup"; fi
+    # Unobserved is a SKIP, never a counted pass (close review 2026-12-12, round 1): the
+    # SKIP still keeps a load-dependent miss from reading red.
     if seam no-journal; then
-      echo "OK   [A4] oom_kill UNCAPTURED ($A_WHY; journal not consulted) — not asserted"
+      echo "SKIP [A4] oom_kill UNCAPTURED ($A_WHY; journal not consulted) — not asserted"
     elif journal_kill "$A_UNIT" "$((A_T0 - 2))"; then
       echo "OK   [A4] journal: $A_UNIT 'A process of this unit has been killed by the OOM killer.' ($A_WHY)"
+      PASS=$((PASS+1))
     else
-      echo "OK   [A4] oom_kill UNCAPTURED ($A_WHY; no journal kill record) — not asserted"
+      echo "SKIP [A4] oom_kill UNCAPTURED ($A_WHY; no journal kill record) — not asserted"
     fi
-    PASS=$((PASS+1))
   fi
 fi
 
