@@ -30,7 +30,8 @@
 #
 # Backs: docs/decisions.md 2026-04-19 agent-leak-check row + 2026-04-20
 #        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
-#        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h]).
+#        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h])
+#        + 2026-12-12 parent-recheck row ([23a]-[23l]).
 # Companion: probe-worktree-write-guard.sh covers the top-level/Skill detector.
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
@@ -1097,6 +1098,174 @@ tx_agent_notify "$TP_LC" atsresume1 final
 OUT=$(post_input "$SID" "$TMP" exec-tsresume "$TP_LC" | "$POST" 2>/dev/null || true)
 grep -q "tsresume-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[22h] ...and its final notice releases it: the stop reports the write" pass || check "[22h] the final stop after the resume did not report the write" fail
 rm -f "$TMP/tsresume-leak.txt"
+
+# ============================================================================
+# [23] parent recheck (decisions.md 2026-12-12 parent-recheck row; operator picks in
+# reports/2026-12-12-presteer-leak-recheck-parent-evidence/). Shapes from real transcripts:
+# CC 2.1.332–2.1.336 dropped a background Bash's finish notice for a stopped worktree agent and
+# recorded it only as a parent {"type":"queue-operation","operation":"enqueue"} row whose
+# <tool-use-id> names the launching call. Clock: DHX_AGENT_LEAK_NOW (stop at T0, rechecks at T0+N).
+# ============================================================================
+T0=1000000000                       # 2001-09-09T01:46:40Z
+iso_at() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+stop_input_p() {   # <sid> <agent> <agent transcript> <parent transcript> — a SubagentStop with transcript_path
+  jq -n --arg s "$1" --arg a "$2" --arg tp "$3" --arg pp "$4" \
+    '{agent_type:$a, session_id:$s, cwd:"/x", hook_event_name:"SubagentStop", agent_transcript_path:$tp, transcript_path:$pp}'
+}
+recheck_input() { jq -n --arg s "$1" --arg m "$2" '{session_id:$s, leak_recheck_marker:$m}'; }
+tx_launch_bash() {   # <transcript> <task-id> <launching call id> <epoch>
+  jq -nc --arg id "$2" --arg tu "$3" --arg ts "$(iso_at "$4")" \
+    '{type:"user", timestamp:$ts, message:{role:"user", content:[{type:"tool_result", tool_use_id:$tu, content:("Command running in background with ID: " + $id + ".")}]}, toolUseResult:{backgroundTaskId:$id}}' >> "$1"
+}
+tx_launch_agent() {  # <transcript> <agent-id> <launching call id> <epoch>
+  jq -nc --arg id "$2" --arg tu "$3" --arg ts "$(iso_at "$4")" \
+    '{type:"user", timestamp:$ts, message:{role:"user", content:[{type:"tool_result", tool_use_id:$tu, content:[{type:"text", text:"Async agent launched successfully."}]}]}, toolUseResult:{status:"async_launched", agentId:$id}}' >> "$1"
+}
+tx_queue() {         # <parent> <task-id> <tool-use-id or -> <epoch> [status]
+  local tu=""; [[ "$3" != - ]] && tu="
+<tool-use-id>$3</tool-use-id>"
+  jq -nc --arg ts "$(iso_at "$4")" --arg c "<task-notification>
+<task-id>$2</task-id>$tu
+<output-file>/tmp/x/$2.output</output-file>
+<status>${5:-completed}</status>
+<summary>Background command \"x\" completed (exit code 0)</summary>
+</task-notification>" '{type:"queue-operation", operation:"enqueue", timestamp:$ts, sessionId:"p", content:$c}' >> "$1"
+}
+tx_parent_notice() { # <parent> <task-id> <epoch> — a notification row the parent model received
+  jq -nc --arg ts "$(iso_at "$3")" --arg c "<task-notification>
+<task-id>$2</task-id>
+<status>completed</status>
+<summary>Agent \"child\" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own.</note>
+</task-notification>" '{type:"user", timestamp:$ts, isMeta:true, origin:{kind:"task-notification"}, message:{role:"user", content:$c}}' >> "$1"
+}
+rc_case() {   # <tag> [bash|agent] → SID, LC (records), TP_LC, PP (parent), MK (marker); the agent stops with its launch live
+  SID="${SESSION_TAG}-$1"
+  pre_input "$SID" "$TMP" worktree "exec-$1" "toolu_$1" | "$PRE" >/dev/null 2>&1
+  track_session_files "$SID"
+  mapfile -t LC < <(metas_in_dispatch_order "$SID")
+  TP_LC=$(mk_agent "toolu_$1")
+  PP="$AGDIR/parent-$1.jsonl"; : > "$PP"
+  if [[ "${2:-bash}" == agent ]]; then tx_launch_agent "$TP_LC" "a$1" "toolu_l$1" $((T0 - 60))
+  else tx_launch_bash "$TP_LC" "b$1" "toolu_l$1" $((T0 - 60)); fi
+  MK="${LC[0]%.meta.json}.deferred"
+  stop_input_p "$SID" "exec-$1" "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$T0 "$POST" >/dev/null 2>&1
+}
+recheck_at() { recheck_input "$SID" "$MK" | DHX_AGENT_LEAK_NOW=$((T0 + $1)) "$POST" 2>/dev/null || true; }
+
+# [23a] a stop with a live launch claims nothing and writes the marker: launch kind and call id,
+# the parent transcript, and the checkout's status at the stop
+rc_case rcmark
+echo "before-stop" > "$TMP/rc-mark-leak.txt"
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" ]] \
+  && [[ "$(jq -r '.launches[0] | "\(.id) \(.kind) \(.tool_use_id)"' "$MK")" == "brcmark bash toolu_lrcmark" ]] \
+  && [[ "$(jq -r '.parent_transcript_path' "$MK")" == "$PP" ]] && jq -e '.status_at_stop | type == "string"' "$MK" >/dev/null \
+  && check "[23a] a deferring stop keeps the record and writes the recheck marker (launch, call id, parent, status)" pass \
+  || check "[23a] the deferring stop wrote no usable marker" fail
+rm -f "$TMP/rc-mark-leak.txt"
+
+# [23b] the backlog case: a write before the stop, the finish recorded only as a parent queue row
+# carrying the launching call's id, no later stop → the recheck claims, reports the write as
+# present by the stop, and retires record and marker. Fails against the hooks as of filing.
+SID="${SESSION_TAG}-rcdrop"
+pre_input "$SID" "$TMP" worktree exec-rcdrop toolu_rcdrop | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t LC < <(metas_in_dispatch_order "$SID")
+TP_LC=$(mk_agent toolu_rcdrop); PP="$AGDIR/parent-rcdrop.jsonl"; : > "$PP"
+tx_launch_bash "$TP_LC" brcdrop toolu_lrcdrop $((T0 - 60))
+echo "agent-wrote" > "$TMP/rc-drop-leak.txt"
+MK="${LC[0]%.meta.json}.deferred"
+stop_input_p "$SID" exec-rcdrop "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$T0 "$POST" >/dev/null 2>&1
+tx_queue "$PP" brcdrop toolu_lrcdrop $((T0 + 10))
+echo "someone-else" > "$TMP/rc-drop-later.txt"
+OUT=$(recheck_at 100)
+grep -q "late check" <<<"$OUT" && grep -q "parent session 100 s after the agent's last stop" <<<"$OUT" \
+  && grep -q "rc-drop-leak.txt" < <(awk '/^Present by the agent.s stop/{p=1} /^First seen/{p=0} p' <<<"$OUT") \
+  && grep -q "rc-drop-later.txt" < <(awk '/^First seen at this late check/{p=1} p' <<<"$OUT") \
+  && [[ ! -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] \
+  && check "[23b] a parent queue row with the launching call id lets the recheck claim and report the pre-stop write apart from a later one" pass \
+  || check "[23b] the dropped-notice case was not checked from the parent (out=${OUT:0:60})" fail
+rm -f "$TMP/rc-drop-leak.txt" "$TMP/rc-drop-later.txt"
+
+# [23c] grace not yet expired since the stop → nothing claimed
+rc_case rcgrace
+tx_queue "$PP" brcgrace toolu_lrcgrace $((T0 + 1))
+recheck_at 30 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" ]] && check "[23c] a recheck inside the grace after the stop claims nothing" pass || check "[23c] claimed inside the grace" fail
+
+# [23d] a witness younger than the grace → nothing claimed
+rc_case rcyoung
+tx_queue "$PP" brcyoung toolu_lrcyoung $((T0 + 80))
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[23d] a finish row younger than the grace claims nothing" pass || check "[23d] claimed on a witness younger than the grace" fail
+
+# [23e] AC-2: no terminal event in either transcript → the record stays, however late
+rc_case rcnone
+recheck_at 100000 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" ]] && check "[23e] with no finish anywhere the record and marker stay (no early check)" pass || check "[23e] claimed with no finish witness" fail
+
+# [23f] a queued look-alike with no or the wrong call id (a typed prompt quoting a notice) → nothing
+rc_case rcforge
+tx_queue "$PP" brcforge - $((T0 + 10))
+tx_queue "$PP" brcforge toolu_someoneelse $((T0 + 10))
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[23f] a queued notice without the launching call's id releases nothing" pass || check "[23f] a look-alike queue row released the launch" fail
+
+# [23g] an agent id comes back with a resume: a finish older than its latest launch → nothing
+rc_case rcold agent
+tx_parent_notice "$PP" arcold $((T0 - 120))
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[23g] a finish older than the agent child's latest launch releases nothing" pass || check "[23g] an old finish closed a newer launch" fail
+
+# [23g2] a shell command that ends at once is queued just BEFORE its launch row is stamped (real
+# shape: 25-45 ms, 6 of 134 pre-2.1.285 cases); its call id pins it to that launch → claims
+rc_case rcfast
+tx_queue "$PP" brcfast toolu_lrcfast $((T0 - 61))
+recheck_at 100 >/dev/null
+[[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[23g2] a shell finish queued just before its launch row still releases it" pass || check "[23g2] a fast shell finish was rejected by time order: never checked" fail
+
+# [23h] the agent ran again after its stop (an assistant row stamped after it) → no claim, the
+# stale marker is retired; the agent's own next stop decides
+rc_case rcresume
+tx_queue "$PP" brcresume toolu_lrcresume $((T0 + 10))
+jq -nc '{type:"assistant", timestamp:"2099-01-01T00:00:00.000Z", message:{role:"assistant", content:[{type:"text", text:"resumed"}]}}' >> "$TP_LC"
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] && check "[23h] an agent that ran again is not claimed from the parent; its stale marker is retired" pass || check "[23h] a resumed agent was claimed, or its marker kept" fail
+
+# [23i] bookkeeping rows after the stop (prompt_snapshot; the final assistant row flushed late,
+# stamped before the stop) are not a resume → the recheck claims
+rc_case rcbook
+tx_queue "$PP" brcbook toolu_lrcbook $((T0 + 10))
+jq -nc '{type:"attachment", timestamp:"2099-01-01T00:00:00.000Z", attachment:{type:"prompt_snapshot"}}' >> "$TP_LC"
+jq -nc '{type:"assistant", timestamp:"2001-01-01T00:00:00.000Z", message:{role:"assistant", content:[{type:"text", text:"final"}]}}' >> "$TP_LC"
+recheck_at 100 >/dev/null
+[[ ! -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] && check "[23i] bookkeeping rows after the stop do not block the recheck" pass || check "[23i] bookkeeping growth read as a resume: never checked" fail
+
+# [23j] an async child agent: a queue row (even with its call id) is not accepted; a notification
+# row the parent model received is
+rc_case rcagent agent
+tx_queue "$PP" arcagent toolu_lrcagent $((T0 + 10))
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" ]] && check "[23j] a queue row does not release an agent child (shell launches only)" pass || check "[23j] a queue row released an agent child" fail
+tx_parent_notice "$PP" arcagent $((T0 + 20))
+recheck_at 100 >/dev/null
+[[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[23j] ...a received notification row in the parent does" pass || check "[23j] a received parent notification did not release the agent child" fail
+
+# [23k] a newer deferring stop rewrites the marker; a recheck after it reads the new stop and
+# leaves its marker in place
+rc_case rcnewer
+jq -nc '{type:"assistant", timestamp:"2099-01-01T00:00:00.000Z", message:{role:"assistant", content:[{type:"text", text:"resumed"}]}}' >> "$TP_LC"
+stop_input_p "$SID" exec-rcnewer "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$((T0 + 50)) "$POST" >/dev/null 2>&1
+OFF2=$(jq -r '.agent_offset' "$MK" 2>/dev/null)
+recheck_at 200 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" && "$(jq -r '.agent_offset' "$MK" 2>/dev/null)" == "$OFF2" && "$OFF2" == "$(stat -c %s "$TP_LC")" ]] \
+  && check "[23k] a newer stop's marker survives a recheck and is the one read" pass || check "[23k] a newer stop's marker was lost or not read" fail
+
+# [23l] the agent's own later final stop (its notice delivered normally) claims and retires the marker
+rc_case rcown
+tx_att_notify "$TP_LC" brcown completed
+OUT=$(stop_input_p "$SID" exec-rcown "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$((T0 + 5)) "$POST" 2>/dev/null || true)
+[[ ! -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] && check "[23l] the agent's own final stop claims the record and retires its marker" pass || check "[23l] the own-stop claim left the record or the marker" fail
 
 echo ""
 echo "$PASS passed, $FAIL failed"
