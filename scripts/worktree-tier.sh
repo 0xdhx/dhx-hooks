@@ -18,7 +18,8 @@
 #       ... -- bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --only probe-grep-fn-cap.sh
 #
 # REFUSES a dirty worktree, untracked files included: the jail holds a commit, so an uncommitted edit would go
-# untested. Checked again after a queue wait. It also refuses when the current directory belongs to another
+# untested. A file git is told not to watch (assume-unchanged, skip-worktree) is refused too. Checked again after
+# a queue wait. It also refuses when the current directory belongs to another
 # checkout than this copy of the script, since either could be the one you meant.
 #
 # THE BASE is where the worktree's branch left the primary's HEAD (their merge base), so inside the jail HEAD is
@@ -61,6 +62,13 @@ require_clean() {
     echo "$TAG: $TOP has changes no commit holds, and only its HEAD commit would be tested. Commit or remove:" >&2
     printf '%s\n' "$dirty" >&2
     refuse "uncommitted changes"
+  fi
+  # A file flagged assume-unchanged (a lowercase tag) or skip-worktree (S) can be edited with status still silent.
+  dirty="$(git -C "$TOP" ls-files -v | grep -E '^([a-z]|S) ')"
+  if [ -n "$dirty" ]; then
+    echo "$TAG: git status never reports an edit to these files in $TOP. Clear the flag with git update-index --no-assume-unchanged --no-skip-worktree:" >&2
+    printf '%s\n' "$dirty" >&2
+    refuse "edits to flagged files would go untested"
   fi
   SHA="$(git -C "$TOP" rev-parse --verify -q 'HEAD^{commit}')" || refuse "$TOP has no HEAD commit"
 }

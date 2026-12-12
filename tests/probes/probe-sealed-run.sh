@@ -34,8 +34,8 @@
 #   (i) a missing candidate is a usage refusal (exit 2), and nothing runs;
 #   (j) scripts/worktree-tier.sh in a linked worktree under the primary (2026-12-12): a command naming the
 #       primary's path reads the worktree's committed bytes, the staged set is every commit of its branch, and
-#       the worktree is left clean; an untracked file there is refused by name (exit 2), and so is a current
-#       directory in another checkout, nothing run.
+#       the worktree is left clean; an untracked file there, or an edit git status cannot see, is refused by
+#       name (exit 2), and so is a current directory in another checkout, nothing run.
 #
 # Backs: docs/decisions.md 2026-10-31 "sealed-run.sh: a same-path jail runs a command against a
 #        candidate's exact bytes"; launcher docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md
@@ -206,6 +206,11 @@ assert "(j) the worktree is left clean" "$(tt -z "$(git -C "$WL" status --porcel
 OUT=$(cd "$P" && bash "$WL/scripts/worktree-tier.sh" -- touch "$ROOT/ran" 2>&1); RC=$?
 assert "(j) a current directory in another checkout is refused for that reason, nothing run" \
   "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cF "current directory is in $P;" <<<"$OUT")" = 1)"
+git -C "$WL" update-index --skip-worktree dhx/h.sh; echo 'echo hidden; exit 6' > "$WL/dhx/h.sh"
+OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
+assert "(j) an edit git status does not report (skip-worktree) is refused by name, nothing run" \
+  "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cx 'S dhx/h.sh' <<<"$OUT")" = 1)"
+git -C "$WL" update-index --no-skip-worktree dhx/h.sh; git -C "$WL" checkout -q -- dhx/h.sh
 echo x > "$WL/dhx/untracked.sh"
 OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
 assert "(j) an untracked file is refused by name, nothing run" \
