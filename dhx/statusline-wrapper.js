@@ -1069,6 +1069,32 @@ function gsdIntegrityToken(state) {
   return red('gsd-files:?');
 }
 
+// CCS plugin-links token (2026-12-12). Producer: dhx-health-check.sh via scripts/lib/plugin-links.sh,
+// health.json `plugin_links` (machine-wide): ok | DIVERGED:<n>:<lanes> | UNREADABLE | LIB_MISSING.
+// Has a set-up CCS lane's managed `plugins/<entry>` link been replaced by a private file (Claude
+// Code's rename-writes of installed_plugins.json)? Its OWN token for the gsd_integrity reason, and
+// more so: there is no repair verb by design (skills sym SKILL.md), so `— /dhx:sym repair` would
+// send the operator to a no-op. Every fault names the operator recipe instead: skills
+// docs/troubleshooting.md § "`claude plugin update` reported success and the other instances still
+// show the old version" (repair the SHARED file, then relink; never the private copy). Lanes over
+// 15 chars render as a count, which holds every token within 76. Faults render even from a stale
+// health.json (the tier rule). ok / no field → ''. Unrecognised → `plugin-links:?`.
+const PLUGIN_LINKS_RECIPE = 'skills troubleshooting § plugin update';
+function pluginLinksToken(state) {
+  if (state === undefined || state === null || state === 'ok') return '';
+  const red = (s) => `\x1b[31m⚠ plugin-links:${s}\x1b[0m`;
+  if (typeof state === 'string') {
+    const m = /^DIVERGED:(\d{1,4}):([A-Za-z0-9_,?-]+)$/.exec(state);
+    if (m) {
+      const lanes = m[2].length <= 15 ? m[2] : `${m[2].split(',').length}-lanes`;
+      return red(`${m[1]} ${lanes} — ${PLUGIN_LINKS_RECIPE}`);
+    }
+    if (state === 'UNREADABLE') return red('? — shared plugins dir unreadable');
+    if (state === 'LIB_MISSING') return red('? — check could not run');
+  }
+  return red('?');
+}
+
 // Hook delivery token (2026-10-09). Producer: dhx-health-check.sh via scripts/lib/dhx-delivery.sh
 // dd_health, health.json `hooks_delivery` (machine-wide): ok | MISSING | LINKS:<n> | SOURCE | FAILED |
 // RED | STALLED | PINNED | BEHIND | DRIFT (pre-2026-10-31) | LIB_MISSING (SOURCE: settings loads the plugin manifest from somewhere other than
@@ -1514,7 +1540,7 @@ function readHealthCache(sessionId) {
         procStartMs: staleCtx.procStartMs,
       });
       const modsState = mergeModsState(laneReading.mods, readSessionMods(sessionId));
-      const tail = [advisoryTail, gsdIntegrityToken(h.gsd_integrity), hooksDeliveryToken(h.hooks_delivery), modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
+      const tail = [advisoryTail, gsdIntegrityToken(h.gsd_integrity), pluginLinksToken(h.plugin_links), hooksDeliveryToken(h.hooks_delivery), modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4896,6 +4922,8 @@ module.exports = {
   leakGcToken,
   // gsd-shipped file integrity token (2026-10-06) — probe-gsd-integrity-check.sh pins the render.
   gsdIntegrityToken,
+  // CCS plugin-links token (2026-12-12) — probe-plugin-links-health.sh pins every state's text and width.
+  pluginLinksToken,
   // Hook delivery token (2026-10-09) — probe-deploy-dhx-hooks.sh pins every state's text and width.
   hooksDeliveryToken,
   // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.

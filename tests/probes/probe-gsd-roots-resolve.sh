@@ -2,7 +2,7 @@
 # Probe: the hardcoded gsd-runtime path constants track the live gsd install
 # dir name. Five surfaces hardcode it:
 #   - dhx/statusline-wrapper.js          GSD_LIVE_ROOT / GSD_FORK_ROOT (drift detection)
-#   - dhx/dhx-health-check.sh            symlink-checklist `for item in ...` loop
+#   - dhx/dhx-health-check.sh            symlink-checklist PROFILE_LINK_ITEMS list (named 2026-12-12)
 #   - dhx/dhx-gsd-canonical-mirror-gate.sh  GSD_LIVE_ROOT write-protection subtree
 #   - scripts/dhx-gsd-triad.sh           LIVE_ROOT/CANONICAL_ROOT defaults + rel-strip dialect
 #   - scripts/dhx-draft-buffer.sh        canonical path-dialect normalizer
@@ -49,7 +49,7 @@ assert() {
 # --- Static: source literals name the live gsd dir, not the retired name ---
 LIVE_LINE="$(grep -nE 'const GSD_LIVE_ROOT' "$WRAPPER" || true)"
 FORK_LINE="$(grep -nE 'const GSD_FORK_ROOT' "$WRAPPER" || true)"
-HEALTH_LOOP="$(grep -nE '^for item in .* hooks ' "$HEALTH" || true)"
+HEALTH_LOOP="$(grep -nE '^PROFILE_LINK_ITEMS=\(.* hooks ' "$HEALTH" || true)"
 
 assert "statusline GSD_LIVE_ROOT names 'gsd-core'"            "grep -q \"'gsd-core'\" <<<\"\$LIVE_LINE\""
 assert "statusline GSD_LIVE_ROOT drops retired 'get-shit-done'" "! grep -q 'get-shit-done' <<<\"\$LIVE_LINE\""
