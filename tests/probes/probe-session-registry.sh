@@ -389,6 +389,12 @@ chk "failopen: failing setsid row kept"   '[ "$(cut -f3 "$REG")" = uuid-FSS ]'
 # `out=$(...)` waits for EOF on the hook's stdout pipe, so an inherited pipe in the stuck
 # sync would hold this for the stub's full 30 s. Bound: 3 s (the hook takes ~10-30 ms), scaled by load.
 _B3000=$(probe_scaled 3000)
+# The probe's own xtrace file, when this shell is traced with BASH_XTRACEFD (the fixture audit's
+# traced pass, 2026-12-12): every child inherits that fd, the hook and its stuck sync included, so it
+# is the probe's instrumentation, not the hook's. Only its exact target is dropped from the fd set; an
+# untraced run reads XTRACE_TGT empty and checks every fd as before.
+XTRACE_TGT=""
+[ -n "${BASH_XTRACEFD:-}" ] && XTRACE_TGT=$(readlink "/proc/$$/fd/$BASH_XTRACEFD" 2>/dev/null)
 for h in E P; do
   : > "$REG"; : > "$SLOG"
   t0=$(ms)
@@ -398,7 +404,7 @@ for h in E P; do
   settle 1
   hp=$(cut -f1 "$SLOG" | head -1)
   st=$(cat "/proc/$hp/stat" 2>/dev/null); rest=${st##*) }; read -r _ _ _ hsid _ <<< "$rest"
-  fds=$(for f in /proc/"$hp"/fd/*; do readlink "$f"; done 2>/dev/null | sort -u | tr '\n' ' ')
+  fds=$(for f in /proc/"$hp"/fd/*; do t=$(readlink "$f") || continue; [ -n "$XTRACE_TGT" ] && [ "$t" = "$XTRACE_TGT" ] && continue; printf '%s\n' "$t"; done 2>/dev/null | sort -u | tr '\n' ' ')
   chk "hang[$h]: exit 0, silent"           '[ "$rc" = 0 ] && [ -z "$out" ]'
   chk "hang[$h]: returned < ${_B3000} ms (${dt} ms)" '[ "$dt" -lt "$_B3000" ]'
   chk "hang[$h]: row written"              '[ "$(cut -f3 "$REG")" = "uuid-HANG-$h" ]'

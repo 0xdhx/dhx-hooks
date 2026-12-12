@@ -33,7 +33,10 @@
 # SAFE_FOR_LIVE: yes   (mktemp HOME isolation; reads/writes confined to $TMPHOME/.cache/dhx)
 set -uo pipefail
 
-GUARD="/home/dhx/repos/hooks/dhx/dhx-read-guard.js"
+# The guard in THIS tree (2026-12-12): a clone run — the fixture audit, the validation worker — tests the
+# bytes it ships with, never the live checkout's.
+GUARD="$(cd "$(dirname "$0")/../.." && pwd)/dhx/dhx-read-guard.js"
+[ -f "$GUARD" ] || { echo "FAIL fixture setup: no guard at $GUARD"; exit 1; }
 TMPHOME=$(mktemp -d)
 [[ -n "$TMPHOME" && -d "$TMPHOME" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPHOME (TMPDIR='${TMPDIR-}')"; exit 1; }
 WORK=$(mktemp -d)
@@ -62,8 +65,30 @@ OUT=$(edit "$SID" "$TGT")
 echo "$OUT" | has_note || cleanup_fail "V-NOTE-FIRES: detected partial-read did not fire the NOTE (got: '$OUT')"
 
 # V-DEDUP: 2nd Edit, same session_id + same live ticks + same file → silent.
-OUT=$(edit "$SID" "$TGT")
-[ -z "$OUT" ] || cleanup_fail "V-DEDUP: 2nd same-(session,ticks,file) Edit should be silent (got: '$OUT')"
+# The guard keys its seen-set on the start ticks of the first non-shell ancestor within 5 hops of
+# node's parent (findCCTicks), and fires every time without one. node's parent is edit()'s $( )
+# subshell (hop 0), then this shell (hop 1), so this shell's own ancestors are hops 2-4. In a fresh pid
+# namespace whose pid 1 is this shell's parent (the fixture audit's bwrap, 2026-12-12) the walk ends at
+# pid 1 with no such process: the dedup arm is then unmeasurable here, not failed — SKIP it alone.
+ticks_anchor() {
+  local pid=$PPID i st comm rest
+  for i in 2 3 4; do
+    [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    st=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+    comm=${st#*(}; comm=${comm%)*}
+    case $comm in sh|bash|zsh|dash|fish|tcsh|ksh) ;; *) return 0 ;; esac
+    rest=${st##*) }; read -r _ pid _ <<< "$rest"
+  done
+  return 1
+}
+N_ASSERT=8 DEDUP_NOTE=", dedup"
+if ticks_anchor; then
+  OUT=$(edit "$SID" "$TGT")
+  [ -z "$OUT" ] || cleanup_fail "V-DEDUP: 2nd same-(session,ticks,file) Edit should be silent (got: '$OUT')"
+else
+  echo "SKIP V-DEDUP: no non-shell ancestor process within the guard's 5-hop walk (parent pid $PPID) — the guard keys dedup on one and fires every time without it"
+  N_ASSERT=7 DEDUP_NOTE="; dedup skipped"
+fi
 
 # V-DIFF-FILE-FIRES: a different detected file in the same session fires (per-file dedup).
 seed_detect "$SID" "$RTGT2"
@@ -94,5 +119,5 @@ for bad in "a/b" ".." ""; do
   [ -z "$OUT" ] || cleanup_fail "V-INVALID-SID-SILENT: unsafe session_id '$bad' should be silent, got: '$OUT'"
 done
 
-echo "[PASS] probe-read-guard-partial-detection.sh: 8/8 assertions (NOTE fires on detection, silent otherwise, session_id-alone keying, dedup)"
+echo "[PASS] probe-read-guard-partial-detection.sh: $N_ASSERT/$N_ASSERT assertions (NOTE fires on detection, silent otherwise, session_id-alone keying$DEDUP_NOTE)"
 exit 0

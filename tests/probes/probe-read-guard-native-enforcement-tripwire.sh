@@ -155,9 +155,11 @@ emit_outcome() { # $1 = conclusion, $2 = note
   if ! mkdir -p "$outdir" 2>/dev/null; then
     echo "WARN: cannot create $outdir — outcome not recorded there" >&2; outdir=/dev/null/x
   fi
-  local json
+  # cc_binary is written ~-relative (2026-12-12): .results/ is published to the public mirror, whose
+  # leak check (scripts/sync-public-mirror.sh) refuses any /home/ path, so an absolute one blocked publishing.
+  local json bin_rel="${CLAUDE_BIN/#"$HOME"/\~}"
   json=$(printf '{"probe":"read-guard-native-enforcement-tripwire","cc_version":"%s","cc_binary":"%s","conclusion":"%s","observed_model":"%s","legacy_control_model":"%s","cells":{%s},"path_reachable":true,"note":"%s","ts":%s}' \
-    "$CC_VERSION" "$CLAUDE_BIN" "$1" "$OBSERVED_MODEL" "$LEGACY_CONTROL_MODEL" "$CELLS" "$2" "$(date +%s)")
+    "$CC_VERSION" "$bin_rel" "$1" "$OBSERVED_MODEL" "$LEGACY_CONTROL_MODEL" "$CELLS" "$2" "$(date +%s)")
   printf '%s\n' "$json" > "$outdir/outcome.json" 2>/dev/null \
     || echo "WARN: cannot write $outdir/outcome.json" >&2
   if [ -n "${DHX_TRIPWIRE_OUTCOME:-}" ]; then

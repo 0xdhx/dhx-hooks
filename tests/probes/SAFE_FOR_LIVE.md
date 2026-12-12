@@ -22,7 +22,7 @@ asserts row count == file count.
 |-------|---------------|--------|
 | `probe-agy-statusline.js` | yes | fixture-only: all transcripts, drift snapshots, GSD repos, palette overrides, and error logs live inside one `mkdtempSync` dir removed on exit; `DHX_CCBURN_PALETTE_FILE`, `DHX_AGY_CACHE_DIR`, and `DHX_AGY_ERROR_LOG` isolate every read/write from live `$HOME` |
 | `probe-agent-leak-cache-gc.sh` | yes | fixture-only: `HOME`, the agent-leak cache, the janitor's state dir, the CC config root (pid-files, transcripts) and the `/proc` fixture are all under one mktemp dir, reached through the janitor's test seams; it never reads live `/proc` or a live config root |
-| `probe-agent-leak-check.sh` | no | writes baselines under live `$HOME/.cache/dhx/` (session-tag prefixed + trap cleanup, but writes hit the live cache directory) |
+| `probe-agent-leak-check.sh` | yes | the hooks run under a probe-owned mktemp HOME (2026-12-12), so their `$HOME/.cache/dhx` baselines never reach the live cache |
 | `probe-agent-leak-relay.sh` | yes | fixture-only: `HOME` is a mktemp dir, so the check's mailbox and the relay's cache resolve inside it; the git repo, subagent meta files and parent transcripts are mktemp too |
 | `probe-agent-skills-inject.sh` | yes | fixture-only: mktemp projects + a mktemp `CLAUDE_CONFIG_DIR` (the hook's dhx-state log and gsd-core's global: skills base both resolve inside it); runs the real gsd-core resolver read-only against fixture configs |
 | `probe-restart-hold.sh` | yes | fixture-only: a mktemp state root via `DHX_RESTART_HOLD_DIR` and a `sleep` child standing in for the Claude Code process (`CLAUDE_PID`); no live state read or written |
@@ -303,11 +303,9 @@ asserts row count == file count.
   criterion "Existing Phase 3 tags preserved", the existing `yes` is kept and
   the audit row matches.
 
-- **`probe-agent-leak-check.sh`** writes baseline files to LIVE `$HOME/.cache/dhx/`
-  (session-tag prefixed + trap-cleaned, but real-cache writes nonetheless). It
-  doesn't run `claude` subprocesses, so the prior `no` heuristic ("runs `claude`")
-  doesn't apply directly — it falls under the "writes to `~/.cache/dhx/` under
-  live `$HOME`" criterion.
+- **`probe-agent-leak-check.sh`** — `yes` since 2026-12-12: both hooks derive their cache dir from `$HOME`
+  alone, and the probe now runs them (and itself) under a probe-owned mktemp HOME, so no baseline
+  reaches the live `~/.cache/dhx/`. Before, it wrote session-tagged baselines there and was `no`.
 
 - **`probe-drift-cleanup.sh`** uses `TMPHOME=$(mktemp -d)` + `HOME=$TMPHOME` for
   the hook invocation, BUT the comment explicitly notes "/proc is real (can't

@@ -72,7 +72,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/dhx-ss-dtcap-XXXXXX")
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d under ${TMPDIR:-/tmp}"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 
-BW=(bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp)
+# The tmpfs over /tmp would hide this tree when it lives under /tmp (a clone in $TMPDIR); re-binding
+# it read-only at its own path restores the view a run from anywhere else gets through `/`, nothing more.
+BW=(bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp
+    --ro-bind "$REPO" "$REPO")
 if ! command -v bwrap >/dev/null 2>&1 || ! "${BW[@]}" true 2>/dev/null; then
   fail "capability: bwrap cannot build the read-only / no-network sandbox with the flags every run uses" \
        "this probe runs nothing without it, so it is a FAIL, not a SKIP"
@@ -80,7 +83,6 @@ if ! command -v bwrap >/dev/null 2>&1 || ! "${BW[@]}" true 2>/dev/null; then
 fi
 [ -d "$LIVE_DHX" ] && [ -d "$LIVE_SCRIPTS" ] \
   || { echo "FAIL fixture setup: the delivered tree $LIVE_ROOT has no dhx/ or scripts/"; exit 1; }
-case "$REPO" in /tmp/*) echo "FAIL fixture setup: this tree ($REPO) is under /tmp, which the sandbox's tmpfs hides"; exit 1 ;; esac
 
 # ── The fixture machine ──
 mkdir -p "$T/home/.claude/dhx-tools/dhx-history" "$T/home/repos" "$T/cache" "$T/watch" "$T/dhx" \

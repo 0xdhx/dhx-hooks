@@ -27,9 +27,10 @@
 #   run 3 over ev, a caller canary exported: in each of R, T and M the probe's environment is the
 #         caller's, canary included, plus the audit's documented sandbox settings — none of the
 #         audit's own exported variables or functions (read from each pass's log, not the verdict)
-#   run 4 over tx + mf: a traced run that exits 1 (passes R and M) keeps `ok` and is named on the
-#         last line as traced only in part; a malformed SUITE_TIMEOUT → UNVERIFIED; the undeclared
-#         case's T.budget reads "240 default"
+#   run 4 over tx + ts + mf: a traced run that exits 1 with no SKIP (passes R and M fine) is
+#         UNVERIFIED by name and named on the last line as traced only in part; one that prints SKIP
+#         before exiting 1 keeps `ok` (positive control); a malformed SUITE_TIMEOUT → UNVERIFIED; the
+#         undeclared case's T.budget reads "240 default"
 #   run 5 over a with --deadline 61: no pass can start → UNVERIFIED by name, summary printed
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
@@ -105,6 +106,9 @@ echo "ENV-FUNCS $(declare -Fx | sed "s/^declare -fx //" | sort -u | tr "\n" " ")
 echo "PASS: 1"'
 # tx: fails only when traced (pass T's bootstrap sets -x), passes R and M (run 4).
 bare tx 'case $- in *x*) echo "FAIL only when traced"; exit 1 ;; esac
+echo "PASS: 1"'
+# ts: as tx, but declares a SKIP before it stops (run 4's positive control).
+bare ts 'case $- in *x*) echo "SKIP traced arm: a resource this sandbox withholds"; exit 1 ;; esac
 echo "PASS: 1"'
 # mf: a malformed budget declaration (run 4).
 bare mf '# SUITE_TIMEOUT: banana
@@ -186,15 +190,17 @@ for P in R T M; do
 done
 
 # Run 4 (2026-12-12): pass T's exit and a malformed budget. Pass T injects no fault, so a traced
-# run that exits non-zero without a SKIP traced only the run before it stopped; the last line names
-# it whatever its verdict (before, its rc was read only for a timeout and nothing said so). A
-# malformed SUITE_TIMEOUT is an error here as in run-probes.sh, never a silent default.
+# run that exits non-zero without a SKIP traced only the run before it stopped: UNVERIFIED by name,
+# and named on the last line (before, its rc was read only for a timeout and nothing said so). A
+# SKIP line exempts it (ts). A malformed SUITE_TIMEOUT is an error here as in run-probes.sh, never
+# a silent default.
 OUT4="$W/out4"
-( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 2 --out "$OUT4" probe-tx.sh probe-mf.sh ) > "$W/audit4.log" 2>&1
+( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 3 --out "$OUT4" probe-tx.sh probe-ts.sh probe-mf.sh ) > "$W/audit4.log" 2>&1
 rc4=$?
 OUT="$OUT4"
 [[ "$rc4" -eq 3 ]] && ok "[run 4] the audit exits 3 (UNVERIFIED)" || bad "[run 4] the audit exit code" "want 3, got $rc4" "$(tail -n1 "$W/audit4.log")"
-expect tx ok "no temp-dir dependency" "a traced-only failure keeps its verdict (R and M passed)"
+expect tx UNVERIFIED "pass T exited 1 with no SKIP line — trace covers only the run before it stopped" "a traced run that stops early with no SKIP is UNVERIFIED by name"
+expect ts ok "no temp-dir dependency" "a traced run that declares a SKIP before it stops keeps its verdict"
 last4=$(tail -n1 "$W/audit4.log")
 [[ "$last4" == *"(1 traced only in part, pass T exited non-zero: probe-tx.sh)"* ]] \
   && ok "[run 4] the last line names probe-tx.sh as traced only in part" \

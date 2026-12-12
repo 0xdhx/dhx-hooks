@@ -34,7 +34,7 @@
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
 
-# SAFE_FOR_LIVE: no   (writes baselines under live `$HOME/.cache/dhx/` (session-tag prefixed + trap cleanup, but writes hit the live cache directory))
+# SAFE_FOR_LIVE: yes  (since 2026-12-12 the hooks run under a probe-owned mktemp HOME, so their `$HOME/.cache/dhx` baselines never reach the live cache)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -51,8 +51,9 @@ done
 
 # Isolate probe cache entries so concurrent probes don't collide
 SESSION_TAG="probe-$$-$(date +%s%N)"
-CACHE="$HOME/.cache/dhx"
-mkdir -p "$CACHE"
+# CACHE is set below, once the probe-owned HOME exists; the cleanup trap reads it.
+CACHE=""
+FAKEHOME=""
 
 # Track baseline files we create so cleanup can remove them.
 # WR-07: default-initialize TMP and BASELINES BEFORE installing the EXIT trap.
@@ -72,14 +73,21 @@ cleanup() {
   for b in "${BASELINES[@]}"; do
     rm -f "$b" 2>/dev/null
   done
-  # Defensive sweep for any probe-$$ entries left behind, including .claimed.* artifacts
-  shopt -s nullglob
-  rm -f "$CACHE/agent-leak-probe-$$-"*.pre "$CACHE/agent-leak-probe-$$-"*.meta.json "$CACHE/agent-leak-probe-$$-"*.meta.json.claimed.* 2>/dev/null
-  # Parent-relay mailbox files the check publishes for every verdict (2026-10-28).
-  rm -rf "$CACHE/agent-leak-verdict-probe-$$-"* 2>/dev/null
-  shopt -u nullglob
+  # The whole probe-owned HOME goes, so the hooks' cache, its .claimed.* artifacts and
+  # the verdict mailboxes go with it.
+  [[ -n "${FAKEHOME:-}" ]] && rm -rf "$FAKEHOME" 2>/dev/null
 }
 trap cleanup EXIT
+
+# Both hooks write to "$HOME/.cache/dhx" (snapshot.sh and check.sh derive CACHE from HOME
+# and nothing else). The probe gives them, and itself, a probe-owned HOME so a run never
+# writes into the operator's live cache and works where the real HOME is read-only.
+FAKEHOME=$(mktemp -d)
+[[ -n "$FAKEHOME" && -d "$FAKEHOME" ]] || { echo "FAIL fixture setup: mktemp -d failed for the probe-owned HOME (TMPDIR='${TMPDIR-}')"; exit 1; }
+export HOME="$FAKEHOME"
+CACHE="$HOME/.cache/dhx"
+mkdir -p "$CACHE" && [[ -d "$CACHE" && -w "$CACHE" ]] \
+  || { echo "FAIL fixture setup: cannot create the probe-owned cache dir $CACHE"; exit 1; }
 
 # Seed a minimal fake git repo we can mutate
 TMP=$(mktemp -d)

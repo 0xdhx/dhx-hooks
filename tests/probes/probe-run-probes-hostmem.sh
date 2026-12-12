@@ -75,6 +75,24 @@ runc() {   # runc DIR [env...] — run the copied runner; output to DIR/out, rc 
 # journal line in journalctl -o short-unix shape
 JL='printf "%s.000000 host earlyoom[283]: sending SIGTERM to process %s uid 1000 \"bash\": badness 1000, VmRSS 3 MiB\n"'
 
+# (a)-(d) read the annotation, and run-probes.sh samples scope pids and reads the journal only
+# when it caps (HM_DIR is set under CAPPED=1 alone). It caps when its own gate passes:
+# dhx_cgroup_available from the cap lib each case copies — `systemctl --user is-active
+# default.target`, which needs a reachable user systemd manager. The memory controller showing
+# in /sys does not prove that (a sandbox with an empty /run/user, measured 2026-12-12), so test
+# exactly the runner's gate, on the same lib file. A lib that does not define it is a broken
+# fixture. (e) and (f) assert silence and run either way.
+bash -c '. "$1" 2>/dev/null && declare -F dhx_cgroup_available' _ "$LIB" >/dev/null 2>&1 \
+  || { echo "FAIL fixture setup: $LIB does not define dhx_cgroup_available"; exit 1; }
+CASES="e f"
+if bash -c '. "$1" 2>/dev/null && dhx_cgroup_available' _ "$LIB" >/dev/null 2>&1; then
+  CASES="a b c d e f"
+else
+  UM_EV=$(systemctl --user is-active default.target 2>&1 | head -1)
+  echo "SKIP (a) (b) (c) (d): user systemd manager unavailable — the runner's cap gate dhx_cgroup_available fails, so it runs uncapped with no [HOST-MEMORY] sampling: systemctl --user is-active default.target: '${UM_EV:-no output}'; systemd-run: $(command -v systemd-run || echo missing)"
+fi
+
+if [[ "$CASES" == "a b c d e f" ]]; then
 # (a) a recorded pid: named as the probe's, verdict unchanged
 A=$(mkcase a)
 [[ -n "$A" && -d "$A" ]] || { echo "FAIL fixture setup: mkcase a"; exit 1; }
@@ -112,6 +130,8 @@ runc "$D" RUN_PROBES_EARLYOOM_JOURNAL_CMD='true'
 assert "(d) no kill on record reads inconclusive for an exit-143 probe" \
   "$(tg -q "^\[HOST-MEMORY\] probe-red.sh — exited 143 and earlyoom's journal shows no kill in its run" "$D/out")"
 
+fi
+
 # (e) disabled
 E=$(mkcase e)
 [[ -n "$E" && -d "$E" ]] || { echo "FAIL fixture setup: mkcase e"; exit 1; }
@@ -127,10 +147,10 @@ runc "$F" RUN_PROBES_EARLYOOM_JOURNAL_CMD='true'
 assert "(f) a clean run with an empty journal prints no [HOST-MEMORY] line" \
   "$(tt -z "$(grep '^\[HOST-MEMORY\]' "$F/out")" -a "$(cat "$F/rc")" = 0)"
 assert "(f) and no annotation machinery noise (no awk: or hm_ line) on any case" \
-  "$(tt -z "$(cat "$ROOT"/{a,b,c,d,e,f}/out | grep -E '^awk:|hm_(sample|report)')")"
+  "$(tt -z "$(for c in $CASES; do cat "$ROOT/$c/out"; done | grep -E '^awk:|hm_(sample|report)')")"
 
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in a b c d e f; do echo "--- case $c (rc=$(cat "$ROOT/$c/rc" 2>/dev/null)):"; sed 's/^/     /' "$ROOT/$c/out" 2>/dev/null | grep -v '^     ---$'; done
+  for c in $CASES; do echo "--- case $c (rc=$(cat "$ROOT/$c/rc" 2>/dev/null)):"; sed 's/^/     /' "$ROOT/$c/out" 2>/dev/null | grep -v '^     ---$'; done
 fi
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

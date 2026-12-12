@@ -81,16 +81,17 @@
 #     never starts is UNVERIFIED by name, and the summary always prints — so a caller's outer
 #     timeout is only a backstop. Each pass's budget and its source go to <case>/<pass>.budget.
 #   Pass T's exit (2026-12-12): pass T injects no fault, so a case whose traced run exits non-zero
-#     without a SKIP line traced only the run before it stopped. The last line names every such case
-#     whatever its verdict ("traced only in part"); it does not change the verdict, because on the
-#     first measured run 20 of 208 did so, the sampled ones for this sandbox's own limits (no user
-#     systemd, a hidden runtime dir, no network). Pass M's exit is not judged — a failed mkdir is
-#     meant to change it.
+#     without a line starting SKIP traced only the run before it stopped: UNVERIFIED by name ("trace
+#     covers only the run before it stopped"), after every RED rule. A probe that cannot measure an arm
+#     here (no user systemd, a read-only $HOME, a pid namespace) prints SKIP for that arm and runs the
+#     rest. The last line also names every such case whatever its verdict ("traced only in part").
+#     Pass M's exit is not judged — a failed mkdir is meant to change it.
 #
 # Verdict: exit 0 GREEN (every probe verified, no defect) · 1 RED (a defect, named) ·
 #          3 UNVERIFIED (no defect found, but bwrap or the socket trap was unusable, a clone
-#          failed on its retry too, a probe timed out, a budget declaration was malformed, or
-#          the deadline came first — never reported as green) · 2 usage.
+#          failed on its retry too, a probe timed out, a budget declaration was malformed, a
+#          traced pass stopped early with no SKIP, or the deadline came first — never reported
+#          as green) · 2 usage.
 # Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~9 min at -j 8 (170 probes).
 # Backs docs/decisions.md "Probe mktemp residual gated" row, its 2026-10-13 amendment (pass R's
 # declared-skip class), the 2026-10-15 foreign-repo row and the two 2026-10-15 rows that cut
@@ -508,7 +509,9 @@ for rec in "${CASES[@]}"; do PROBES+=("${rec%%$'\t'*}"); done
 
 cat > "$WORK/trace-env.sh" <<'TRACEENV'
 # BASH_ENV bootstrap: traces ONLY the probe's own shell and its subshells; unsets itself so
-# no child bash (a hook under test) reads it; the trace fd is not exported either.
+# no child bash (a hook under test) reads it. BASH_XTRACEFD is not exported, but descriptor 219
+# itself is inherited by every child (bash cannot mark it close-on-exec without a loadable builtin):
+# a probe that inspects a child's descriptors discounts it by target (probe-session-registry).
 unset BASH_ENV
 exec 219>>"$PROBE_TRACE_FILE"; unset PROBE_TRACE_FILE
 BASH_XTRACEFD=219
@@ -860,6 +863,10 @@ case_line() {
     # close review of its audit brief, 2026-10-16: a dialing case read `skip`).
     elif [ "$rrc" = 0 ] && [ -z "${ALLOW[$p]:-}" ] && [ "${count:-0}" -gt 0 ]; then
       line="RED $p: exit 0 under rotmp although it runs $count mktemp call(s) — a failed setup was swallowed"
+    # Pass T injects no fault: a traced run that exits non-zero with no SKIP line traced only part of
+    # the probe (header, "Pass T's exit"). After every RED rule, so a defect still reads RED.
+    elif [ "$trc" != 0 ] && ! grep -qE '^[[:space:]]*SKIP' "$o/T.log"; then
+      line="UNVERIFIED $p: pass T exited $trc with no SKIP line — trace covers only the run before it stopped (see $o/T.log)"
     elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"

@@ -606,12 +606,35 @@ fi
 # producer that assembles the key name dynamically or emits through a sourced
 # helper is therefore still fully swept for overlaps; it merely escapes the
 # liveness requirement, which under-asserts rather than false-greens.
-CAPABLE=(); SILENT=()
+#
+# HOST-GATED producers (2026-12-12). A capable producer whose own source calls
+# dhx_cgroup_available (non-comment line — read from the script, no name list)
+# rewrites only when that gate passes, i.e. when a user systemd manager answers
+# `systemctl --user is-active default.target`. Where the gate fails here, the
+# probe evaluates the same gate from the cap lib beside that script, and a
+# silent host-gated producer is a SKIP of its liveness arm naming the evidence,
+# not a FAIL — the disjointness verdict above is vacuous for it and the SKIP
+# says so. A host-gated producer that is silent while its gate PASSES is still
+# a FAIL, and every producer without that gate is judged exactly as before.
+CAPABLE=(); SILENT=(); HOSTGATED=(); HG_EV=""
 for i in "${!HOOKS[@]}"; do
   awk '/updatedInput/ && $0 !~ /^[[:space:]]*#/ {found=1} END{exit !found}' "${HOOKS[$i]}" || continue
   CAPABLE+=("${NAMES[$i]}")
-  [ -n "${PRODUCED_BY[${NAMES[$i]}]:-}" ] || SILENT+=("${NAMES[$i]}")
+  [ -n "${PRODUCED_BY[${NAMES[$i]}]:-}" ] && continue
+  if awk '/dhx_cgroup_available/ && $0 !~ /^[[:space:]]*#/ {found=1} END{exit !found}' "${HOOKS[$i]}"; then
+    _caplib="$(dirname "${HOOKS[$i]}")/dhx-cgroup-cap.sh"
+    if bash -c '. "$1" 2>/dev/null && declare -F dhx_cgroup_available' _ "$_caplib" >/dev/null 2>&1 \
+       && ! bash -c '. "$1" 2>/dev/null && dhx_cgroup_available' _ "$_caplib" >/dev/null 2>&1; then
+      HOSTGATED+=("${NAMES[$i]}")
+      [ -n "$HG_EV" ] || HG_EV=$(systemctl --user is-active default.target 2>&1 | head -1)
+      continue
+    fi
+  fi
+  SILENT+=("${NAMES[$i]}")
 done
+if [ "${#HOSTGATED[@]}" -gt 0 ]; then
+  echo "SKIP liveness (${HOSTGATED[*]}): user systemd manager unavailable — dhx_cgroup_available fails, so the producer emits nothing on this host and the disjointness verdict is vacuous for it: systemctl --user is-active default.target: '${HG_EV:-no output}'; systemd-run: $(command -v systemd-run || echo missing)"
+fi
 
 # The floor of 1 is the CURRENT producer count, not a law (it was 2 until
 # 2026-10-02, when dhx-pkg-install-filter.sh moved to the output side). It catches a producer
@@ -628,8 +651,11 @@ done
   echo "       thing standing between a vanished producer and a vacuous green."
 }
 
-if [ "${#SILENT[@]}" -eq 0 ]; then
+if [ "${#SILENT[@]}" -eq 0 ] && [ "${#HOSTGATED[@]}" -eq 0 ]; then
   ck 0 "liveness: every capable producer actually produced (${#CAPABLE[@]}/${#CAPABLE[@]})"
+elif [ "${#SILENT[@]}" -eq 0 ]; then
+  _ran=$(( ${#CAPABLE[@]} - ${#HOSTGATED[@]} ))
+  [ "$_ran" -eq 0 ] || ck 0 "liveness: every capable producer this host can run actually produced ($_ran/$_ran; host-gated, skipped above: ${HOSTGATED[*]})"
 else
   ck 1 "liveness: ${#SILENT[@]} capable producer(s) emitted NOTHING across the whole corpus — disjointness above is VACUOUS for them:"
   printf '       %s\n' "${SILENT[@]}"

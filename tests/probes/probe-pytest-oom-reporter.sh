@@ -57,6 +57,21 @@ if [ ! -r "$CONTROLLERS" ] || ! grep -qw memory "$CONTROLLERS" 2>/dev/null \
   echo "0 passed, 0 failed (skipped)"
   exit 0
 fi
+# A delegated controller is not a reachable manager: /sys can show `memory` while no user
+# systemd answers (a sandbox with an empty /run/user, measured 2026-12-12). Every cell needs
+# the interceptor's rewrite ([6] reuses [1]'s, [7] reads its label), and the interceptor
+# rewrites only when its gate dhx_cgroup_available (the cap lib beside it) passes, so test
+# exactly that gate. A lib that does not define the gate is a broken fixture, not an absent
+# resource.
+CAPLIB="$REPO/dhx/dhx-cgroup-cap.sh"
+bash -c '. "$1" 2>/dev/null && declare -F dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1 \
+  || { echo "FAIL fixture setup: $CAPLIB does not define dhx_cgroup_available"; exit 1; }
+if ! bash -c '. "$1" 2>/dev/null && dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1; then
+  UM_EV=$(systemctl --user is-active default.target 2>&1 | head -1)
+  echo "SKIP [1]-[8]: user systemd manager unavailable — the interceptor's gate dhx_cgroup_available fails: systemctl --user is-active default.target: '${UM_EV:-no output}'; systemd-run: $(command -v systemd-run || echo missing)"
+  echo "0 passed, 0 failed (skipped)"
+  exit 0
+fi
 
 BIN_OOM="$TMP/bin-oom"; BIN_OK="$TMP/bin-ok"; mkdir -p "$BIN_OOM" "$BIN_OK"
 cat > "$BIN_OOM/pytest" <<'EOF'

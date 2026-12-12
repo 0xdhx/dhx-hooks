@@ -139,36 +139,69 @@ run "[14] NUL inside a worktree cwd → BLOCK, as the @tsv parse did (a guard ne
 # `(.resumeSessionId // .sessionId)` — never $CLAUDE_JOB_DIR, which is settable to anything ([18]),
 # and never the dir NAME: a dir is named after the BIRTH id, and 85 of 193 job dirs on this host
 # had rotated away from it (2026-09-25, `resumeSessionId != sessionId` over
-# ~/.ccs/instances/*/jobs/*/state.json) — [26]-[33] pin that. Fixtures live OUTSIDE /tmp (under ~/.cache) so the
+# ~/.ccs/instances/*/jobs/*/state.json) — [26]-[33] pin that. Fixtures live OUTSIDE /tmp (FIX, below) so the
 # job-dir cells cannot pass on the /tmp rule by accident. The hardlink cell is a real attack
 # here: /tmp and $HOME share one filesystem on this host (df, 2026-09-25).
 WT='/home/dhx/repos/hooks/.claude/worktrees/agent-aaa'
-FIX="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/probe-wwg.XXXXXX")"
-[[ -n "$FIX" && -d "$FIX" ]] || { echo "FAIL fixture setup: mktemp -d under the cache dir failed for FIX"; exit 1; }
-trap 'rm -rf "$FIX" "${TFIX-}"' EXIT
+FIX=""; TFIX=""
+trap 'rm -rf "${FIX:-}" "${TFIX:-}"' EXIT
 TFIX="$(mktemp -d /tmp/probe-wwg.XXXXXX)"
 [[ -n "$TFIX" && -d "$TFIX" ]] || { echo "FAIL fixture setup: mktemp -d under /tmp failed for TFIX (read-only /tmp?)"; exit 1; }
+ln -s /home/dhx/repos/hooks "$TFIX/main-alias"
+printf 'x' > "$TFIX/linked"; ln "$TFIX/linked" "$TFIX/linked2"
+# Setup is load-bearing, so a failed fixture is a FAIL, never a quiet pass: with TFIX empty, [19]'s
+# path becomes /main-alias/… and [21]'s /linked, and both deny for the wrong reason (outside /tmp).
+# Found by the close review 2026-09-25, whose sandbox mounts /tmp read-only: the probe printed 53/0.
+if ! [[ -n "$TFIX" && -L "$TFIX/main-alias" && "$(stat -c %h -- "$TFIX/linked" 2>/dev/null)" == 2 ]]; then
+  echo "FAIL fixture setup: TFIX='$TFIX' — the /tmp fixtures did not build, so [19]-[21] would not test what they name"
+  exit 1
+fi
+_p() { jq -nc --arg c "$WT" --arg f "$1" --arg s "${2-}" \
+  'if $s == "" then {cwd:$c,tool_input:{file_path:$f}} else {session_id:$s,cwd:$c,tool_input:{file_path:$f}} end'; }
+# [19]-[22] and [24] need no fixture outside /tmp, so they run before FIX is chosen and run even
+# where no such directory can be had.
+run "[19] /tmp symlink alias into the main repo → BLOCK (canonicalized)" \
+  "$(_p "$TFIX/main-alias/dhx/x.sh")" deny
+run "[20] /tmp/../ traversal into the main repo → BLOCK" \
+  "$(_p "/tmp/../home/dhx/repos/hooks/dhx/x.sh")" deny
+run "[21] existing /tmp target with a second hard link → BLOCK" \
+  "$(_p "$TFIX/linked")" deny
+run "[22] \$HOME dotfile → BLOCK (not a scratch root)" \
+  "$(_p "/home/dhx/.bashrc")" deny
+run "[24] /tmpfoo prefix spoof → BLOCK" \
+  "$(_p "/tmpfoo/x.txt")" deny
+
+# FIX: the first candidate that is a writable directory and does not resolve under /tmp. The
+# operator's cache dir first; /dev/shm where $HOME is read-only (a sandbox that bind-mounts / read-only
+# and gives the probe a private /tmp). The check is the capability itself — `-w` on the resolved
+# directory — taken before the mktemp, so a mktemp that then fails is a FAIL fixture setup.
+for _fp in "${XDG_CACHE_HOME:-$HOME/.cache}" /dev/shm; do
+  _fpr=$(realpath -e -- "$_fp" 2>/dev/null) || continue
+  [[ -d "$_fpr" && -w "$_fpr" && "$_fpr/" != /tmp/* ]] || continue
+  FIX="$(mktemp -d "$_fpr/probe-wwg.XXXXXX")"
+  [[ -n "$FIX" && -d "$FIX" ]] || { echo "FAIL fixture setup: mktemp -d under $_fpr failed for FIX (the directory tested writable)"; exit 1; }
+  break
+done
+if [[ -z "$FIX" ]]; then
+  echo "SKIP [15]-[18] [23] [25]-[60]: a writable directory outside /tmp unavailable — neither ${XDG_CACHE_HOME:-$HOME/.cache} nor /dev/shm is a writable directory that resolves outside /tmp"
+  echo ""
+  echo "$PASS passed, $FAIL failed"
+  [[ $FAIL -eq 0 ]]
+  exit
+fi
 CFG="$FIX/cfg"; mkdir -p "$CFG/jobs/abcd1234/tmp" "$CFG/jobs/ffff0000/tmp" "$FIX/fakebin"
 SID='abcd1234-0000-4000-8000-000000000000'
 _state() { jq -nc --arg s "$2" --arg r "${3-}" 'if $r == "" then {sessionId:$s} else {sessionId:$s,resumeSessionId:$r} end' > "$1/state.json"; }
 _state "$CFG/jobs/abcd1234" "$SID" "$SID"
 _state "$CFG/jobs/ffff0000" 'ffff0000-0000-4000-8000-000000000000' 'ffff0000-0000-4000-8000-000000000000'
-ln -s /home/dhx/repos/hooks "$TFIX/main-alias"
-printf 'x' > "$TFIX/linked"; ln "$TFIX/linked" "$TFIX/linked2"
 printf '#!/bin/sh\nexit 1\n' > "$FIX/fakebin/realpath"; chmod +x "$FIX/fakebin/realpath"
-# Setup is load-bearing, so a failed fixture is a FAIL, never a quiet pass: with TFIX empty, [19]'s
-# path becomes /main-alias/… and [21]'s /linked, and both deny for the wrong reason (outside /tmp).
-# Found by the close review 2026-09-25, whose sandbox mounts /tmp read-only: the probe printed 53/0.
-if ! [[ -n "$FIX" && -n "$TFIX" && -L "$TFIX/main-alias" && "$(stat -c %h -- "$TFIX/linked" 2>/dev/null)" == 2 \
-        && -x "$FIX/fakebin/realpath" && -f "$CFG/jobs/abcd1234/state.json" ]]; then
-  echo "FAIL fixture setup: FIX='$FIX' TFIX='$TFIX' — the scratch fixtures did not build, so the arms below would not test what they name"
+if ! [[ -x "$FIX/fakebin/realpath" && -f "$CFG/jobs/abcd1234/state.json" ]]; then
+  echo "FAIL fixture setup: FIX='$FIX' — the job-dir fixtures did not build, so the arms below would not test what they name"
   exit 1
 fi
 # Per-arm gate for a fixture an arm builds for itself: every such arm expects a deny, and a missing
 # symlinked state file or transcript is denied too, for a different reason (probe sweep 2026-09-25).
 _fx() { local tag=$1; shift; test "$@" || { echo "FAIL fixture setup $tag: test $*"; exit 1; }; }
-_p() { jq -nc --arg c "$WT" --arg f "$1" --arg s "${2-}" \
-  'if $s == "" then {cwd:$c,tool_input:{file_path:$f}} else {session_id:$s,cwd:$c,tool_input:{file_path:$f}} end'; }
 run_env() { # $1 env assignment(s) as one string, then run's args
   local envs="$1"; shift
   local name="$1" input="$2" kind="$3" code=0 out
@@ -188,20 +221,10 @@ run_env "CLAUDE_CONFIG_DIR=$CFG" "[17] job-dir path but no session_id on stdin �
   "$(_p "$CFG/jobs/abcd1234/tmp/x.txt")" deny
 run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=/home/dhx/repos/hooks" "[18] CLAUDE_JOB_DIR aimed at main is ignored → BLOCK" \
   "$(_p "/home/dhx/repos/hooks/dhx/x.sh" "$SID")" deny
-run "[19] /tmp symlink alias into the main repo → BLOCK (canonicalized)" \
-  "$(_p "$TFIX/main-alias/dhx/x.sh")" deny
-run "[20] /tmp/../ traversal into the main repo → BLOCK" \
-  "$(_p "/tmp/../home/dhx/repos/hooks/dhx/x.sh")" deny
-run "[21] existing /tmp target with a second hard link → BLOCK" \
-  "$(_p "$TFIX/linked")" deny
-run "[22] \$HOME dotfile → BLOCK (not a scratch root)" \
-  "$(_p "/home/dhx/.bashrc")" deny
 # A fixed PATH, not "$FIX/fakebin:$PATH": run_env word-splits its env string and this host's
 # PATH carries "/mnt/c/Program Files/…" (WSL), which split it into a command -> exit 127.
 run_env "PATH=$FIX/fakebin:/usr/local/bin:/usr/bin:/bin" "[23] realpath fails → BLOCK (structured deny, never exit 1)" \
   "$(_p "/tmp/scratch2.txt")" deny
-run "[24] /tmpfoo prefix spoof → BLOCK" \
-  "$(_p "/tmpfoo/x.txt")" deny
 run_env "CLAUDE_CONFIG_DIR=$CFG" "[25] session with no job dir (interactive) → BLOCK" \
   "$(_p "$CFG/jobs/eeee1111/tmp/x.txt" "eeee1111-0000-4000-8000-000000000000")" deny
 

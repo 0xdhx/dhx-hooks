@@ -79,7 +79,22 @@ OWN_HOOK="$_cdir/hooks/pre-commit"
 # runs from a snapshot of the commit's base"): the loader runs the dispatcher out of HEAD's scripts/, so the
 # gate is installed when the hook is that loader (a regular file, install-gate-loader.sh's LOADER) or, before
 # it, a symlink to the dispatcher itself. Anything else — a stale copy, another script — still fails.
-if [ -L "$OWN_HOOK" ] && diff -q "$OWN_HOOK" scripts/hooks/pre-commit >/dev/null 2>&1; then
+#
+# A checkout nobody installed hooks into — a fresh clone, whose hooks/ holds git's *.sample files
+# and nothing else — has no installed gate to judge, so this one arm SKIPs there. Only that state:
+# a checkout with ANY other installed hook (commit-msg, pre-merge-commit, reference-transaction …)
+# but no right pre-commit still FAILs below, so a live repo that lost its gate stays red.
+_installed=()
+if [ -d "$_cdir/hooks" ]; then
+  for _h in "$_cdir/hooks"/*; do
+    { [ -e "$_h" ] || [ -L "$_h" ]; } || continue
+    case "$_h" in *.sample) continue ;; esac
+    _installed+=("${_h##*/}")
+  done
+fi
+if [ "${#_installed[@]}" -eq 0 ]; then
+  echo "SKIP repo's own hooks/pre-commit arm: an installed hook set in this checkout unavailable — $_cdir/hooks holds no hook but git's *.sample files (never installed, as in a fresh clone)"
+elif [ -L "$OWN_HOOK" ] && diff -q "$OWN_HOOK" scripts/hooks/pre-commit >/dev/null 2>&1; then
   ok "repo's own hooks/pre-commit symlink resolves to the dispatcher (scripts/hooks/pre-commit content)"
 elif [ -f "$OWN_HOOK" ] && [ ! -L "$OWN_HOOK" ] && diff -q "$OWN_HOOK" scripts/hooks/gate-loader.sh >/dev/null 2>&1; then
   ok "repo's own hooks/pre-commit is the gate loader (a copy of scripts/hooks/gate-loader.sh, which runs HEAD's dispatcher)"

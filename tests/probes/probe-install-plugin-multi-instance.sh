@@ -25,6 +25,27 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# install-plugin.sh runs only from the checkout it pins (EXPECTED_REPO, its D-06 refusal block):
+# from anywhere else — a clone at another path, as a fixture audit runs — it exits 1 before reading
+# a single instance, and the arms below then pass or fail for that reason, not theirs (the two
+# .ccburn* untouched arms pass on a script that never ran). So the probe runs it from that checkout
+# (the script under test is still "$REPO/scripts/install-plugin.sh"; the checkout only satisfies the
+# refusal block, which reads nothing from it but marketplace.json's presence), and SKIPs where it
+# does not exist. The check repeats the refusal block's own steps.
+EXPECTED_REPO=$(sed -n 's/^EXPECTED_REPO="\([^"]*\)"$/\1/p' "$REPO/scripts/install-plugin.sh")
+_canon_why=$( { [[ -n "$EXPECTED_REPO" ]] || { echo "no EXPECTED_REPO= line in scripts/install-plugin.sh"; exit 0; }
+  cd "$EXPECTED_REPO" 2>/dev/null || { echo "cannot cd to $EXPECTED_REPO"; exit 0; }
+  gcd=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "$EXPECTED_REPO is not a git checkout"; exit 0; }
+  top=$(cd "$(dirname "$gcd")" && pwd)
+  [[ "$(realpath "$top" 2>/dev/null || echo "$top")" == "$(realpath "$EXPECTED_REPO" 2>/dev/null || echo "$EXPECTED_REPO")" ]] \
+    || { echo "$EXPECTED_REPO resolves to the checkout at $top"; exit 0; }
+  [[ -f dhx-plugin/.claude-plugin/marketplace.json ]] || echo "$EXPECTED_REPO has no dhx-plugin/.claude-plugin/marketplace.json"; } )
+if [[ -n "$_canon_why" ]]; then
+  echo "SKIP all arms: the checkout install-plugin.sh pins (EXPECTED_REPO=${EXPECTED_REPO:-unset}) unavailable — $_canon_why"
+  exit 0
+fi
+cd "$EXPECTED_REPO" || { echo "FAIL fixture setup: cd $EXPECTED_REPO failed after it checked usable"; exit 1; }
 TMPDIR=$(mktemp -d)
 [[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT

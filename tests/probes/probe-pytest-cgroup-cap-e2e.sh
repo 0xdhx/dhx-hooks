@@ -81,6 +81,23 @@ if [ ! -r "$CONTROLLERS" ] || ! grep -qw memory "$CONTROLLERS" 2>/dev/null; then
   exit 0
 fi
 
+# A delegated controller is not a reachable manager: /sys can show `memory` while no user
+# systemd answers (a sandbox with an empty /run/user, measured 2026-12-12). Every scenario
+# needs the hook's rewrite, and the hook rewrites only when its own gate passes —
+# dhx_cgroup_available from the cap lib beside it, plus busctl for the self-scope helper —
+# so test exactly that gate. A lib that does not define the gate is a broken fixture, not
+# an absent resource.
+CAPLIB="$(dirname "$HOOK")/dhx-cgroup-cap.sh"
+bash -c '. "$1" 2>/dev/null && declare -F dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1 \
+  || { echo "FAIL fixture setup: $CAPLIB does not define dhx_cgroup_available"; exit 1; }
+if ! bash -c '. "$1" 2>/dev/null && dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1 \
+   || ! command -v busctl >/dev/null 2>&1; then
+  UM_EV=$(systemctl --user is-active default.target 2>&1 | head -1)
+  echo "SKIP [A] [B] [C]: user systemd manager unavailable — the hook's gate (dhx_cgroup_available + busctl) fails: systemctl --user is-active default.target: '${UM_EV:-no output}'; systemd-run: $(command -v systemd-run || echo missing); busctl: $(command -v busctl || echo missing)"
+  echo "0 passed, 0 failed (skipped)"
+  exit 0
+fi
+
 SEAM="${PROBE_E2E_SEAM:-}"
 seam() { case ",$SEAM," in *",$1,"*) return 0 ;; esac; return 1; }
 if [ -n "$SEAM" ]; then

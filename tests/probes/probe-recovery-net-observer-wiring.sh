@@ -94,7 +94,10 @@ if [ ! -L "$LINK" ] || [ ! -r "$(readlink -f "$LINK")" ]; then
   echo "SKIP B: no installed observer link at $LINK (cross-repo scripts/install-dhx-tools.sh provisions it)"
   finish
 fi
-BW=(bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp)
+# The tmpfs over /tmp would hide this tree when it lives under /tmp (a clone in $TMPDIR); re-binding
+# it read-only at its own path restores the view a run from anywhere else gets through `/`, nothing more.
+BW=(bwrap --unshare-net --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp
+    --ro-bind "$REPO" "$REPO")
 if ! command -v bwrap >/dev/null 2>&1 || ! "${BW[@]}" true 2>/dev/null; then
   fail "B capability: bwrap cannot build the read-only / no-network sandbox" "group B has nothing else to run"
   finish

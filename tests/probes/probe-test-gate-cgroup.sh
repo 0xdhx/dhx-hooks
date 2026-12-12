@@ -258,18 +258,29 @@ assert_no_argv_log() {
 
 # Skip cgroup-dependent scenarios if host preconditions are missing.
 #
-# D-10 (Phase 14): align HOST_HAS_CGROUP to the canonical capability surface
-# (`cgroup.controllers` for the literal token `memory`) per
-# systemd/docs/CGROUP_DELEGATION.md. Replaces the prior 2-check shape
-# (systemd-run on PATH + user-manager active-target); both signals are
-# subsumed by the canonical read (memory controller delegated => systemd-run
-# will succeed on the user-manager bus). Both probes (cgroup +
-# host-preconditions) now share the canonical surface, eliminating the
-# cross-probe drift gemini flagged at MEDIUM.
+# Two conditions, both required. (1) The canonical capability surface
+# (`cgroup.controllers` for the literal token `memory`, per
+# systemd/docs/CGROUP_DELEGATION.md — D-10, Phase 14, shared with
+# probe-test-gate-host-preconditions.sh): MemoryMax can enforce. (2) The gate's
+# OWN wrap condition, dhx_cgroup_available from the cap lib beside $HOOK
+# (systemd-run on PATH AND `systemctl --user is-active default.target`): the
+# gate composes a scope only when it passes, and falls back to a bare argv
+# otherwise ([11]/[12] assert that fallback). (1) does not imply (2): /sys can
+# show `memory` while no user manager answers on its bus (a sandbox with an
+# empty /run/user, measured 2026-12-12 — [5], [15]-[17], [19], [19b], [19d] and
+# [21] then failed instead of skipping).
 HOST_HAS_CGROUP=0
 CONTROLLERS="/sys/fs/cgroup/user.slice/user-${UID}.slice/user@${UID}.service/cgroup.controllers"
+CAPLIB="$(dirname "$HOOK")/dhx-cgroup-cap.sh"
+bash -c '. "$1" 2>/dev/null && declare -F dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1 \
+  || { echo "FAIL fixture setup: $CAPLIB does not define dhx_cgroup_available"; exit 1; }
 if [ -r "$CONTROLLERS" ] && grep -qw memory "$CONTROLLERS" 2>/dev/null; then
-  HOST_HAS_CGROUP=1
+  if bash -c '. "$1" 2>/dev/null && dhx_cgroup_available' _ "$CAPLIB" >/dev/null 2>&1; then
+    HOST_HAS_CGROUP=1
+  else
+    UM_EV=$(systemctl --user is-active default.target 2>&1 | head -1)
+    echo "SKIP [5] [6] [6b] [15]-[20] [21] [21b]: user systemd manager unavailable — the gate's wrap condition dhx_cgroup_available fails, so it runs bare: systemctl --user is-active default.target: '${UM_EV:-no output}'; systemd-run: $(command -v systemd-run || echo missing)"
+  fi
 else
   # D-02 (Phase 14): make the silent-skip operator-visible. Emit diagnostic
   # + pointer to the canonical fail-fast probe. Does NOT change exit semantics
