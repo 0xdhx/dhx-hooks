@@ -178,9 +178,12 @@ NQ3=$(wc -l < "$TMP/jq3" 2>/dev/null || echo 0); NQ3="${NQ3// /}"
 UNIT3=$(ran_scope "$TMP/cg3" "$TOK3")
 LOADED3=""; LOOKUP3=ok
 if [ -n "$UNIT3" ]; then LOADED3=$(still_loaded "$UNIT3") || LOOKUP3=failed; fi
-if [ "$LOOKUP3" = failed ]; then
-  echo "SKIP [3] no clean-end signal: the manager's unit table could not be read (systemctl --user list-units failed for $UNIT3), so its end is unobserved"
-elif [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$UNIT3" ] && [ -z "$LOADED3" ] \
+# The SKIP covers only the unobservable end: rc, silence, the planted control and the kill
+# check still decide, and the query bound is waived (the reporter's own lookup fails too).
+if [ "$LOOKUP3" = failed ] && [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] \
+   && [ -z "$(ran_scope "$TMP/cg3" "$PLANT3")" ] && [ -z "$(oom_units "-t${TOK3}-")" ]; then
+  echo "SKIP [3] no clean-end signal: the manager's unit table could not be read (systemctl --user list-units failed for $UNIT3), so its end is unobserved; rc 0, reporter silent, no kill"
+elif [ "$LOOKUP3" = ok ] && [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$UNIT3" ] && [ -z "$LOADED3" ] \
    && [ -z "$(ran_scope "$TMP/cg3" "$PLANT3")" ] && [ -z "$(oom_units "-t${TOK3}-")" ] \
    && [ "$NQ3" -ge 1 ] && [ "$NQ3" -lt 10 ]; then
   ok "[3] non-OOM capped compound → silent; its scope $UNIT3 ran and ended with no kill; planted token unseen; reporter stopped after $NQ3 journal queries (bound 10)"
