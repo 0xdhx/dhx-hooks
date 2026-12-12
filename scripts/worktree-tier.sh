@@ -21,6 +21,11 @@
 # untested. Checked again after a queue wait. It also refuses when the current directory belongs to another
 # checkout than this copy of the script, since either could be the one you meant.
 #
+# THE BASE is where the worktree's branch left the primary's HEAD (their merge base), so inside the jail HEAD is
+# that commit and the staged set ($DHX_SEALED_STAGED, `git diff --cached`) is everything the branch changes, as a
+# merge would bring it. With sealed-run.sh's default base, HEAD^1, a hook added two commits ago reads MISS in
+# scripts/verify-hooks.sh instead of pending (reproduced 2026-12-12).
+#
 # The worktree's own runner judges (the worker judges main with the validated copy, so a commit that breaks the
 # runner into always passing is caught there, not here).
 #
@@ -82,7 +87,12 @@ if [ $# -eq 0 ]; then
   set -- bash scripts/tier-run.sh --repo "$PRIMARY" --runner scripts/run-probes.sh --out "$OUT" --jobs 8
 fi
 
-bash "$TOP/scripts/sealed-run.sh" --primary "$PRIMARY" --commit "$SHA" -- "$@"
+# No base of our own (a branch with no commit yet, unrelated histories): sealed-run.sh's default.
+BASE_ARG=()
+BASE="$(git -C "$TOP" merge-base "$SHA" "$(git -C "$PRIMARY" rev-parse HEAD 2>/dev/null)" 2>/dev/null)" || BASE=""
+if [ -n "$BASE" ] && [ "$BASE" != "$SHA" ]; then BASE_ARG=(--base "$BASE"); fi
+
+bash "$TOP/scripts/sealed-run.sh" --primary "$PRIMARY" --commit "$SHA" ${BASE_ARG[@]+"${BASE_ARG[@]}"} -- "$@"
 RC=$?
 # The per-probe files go at exit, so a red's own output is printed now.
 if [ -n "$OUT" ] && [ "$RC" -ne 0 ] && [ -f "$OUT/results.tsv" ]; then

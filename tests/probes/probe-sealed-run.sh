@@ -7,7 +7,7 @@
 #                      ~/.claude, ~/.ccs or ~/.local/share/dhx-guards)
 # LIVE_RUNTIME: no
 # HERMETIC_TIER: yes
-# RUNTIME: ~3s idle (fifteen runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
+# RUNTIME: ~3s idle (sixteen runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
 #
 # INVARIANT: scripts/sealed-run.sh runs a command against EXACTLY a candidate's bytes, at the
 # primary's real path (2026-10-31, commit-tier arc step 1):
@@ -33,8 +33,9 @@
 #       reference-transaction hook is installed;
 #   (i) a missing candidate is a usage refusal (exit 2), and nothing runs;
 #   (j) scripts/worktree-tier.sh in a linked worktree under the primary (2026-12-12): a command naming the
-#       primary's path reads the worktree's committed bytes, and the worktree is left clean; an untracked file
-#       there is refused by name (exit 2), and so is a current directory in another checkout, nothing run.
+#       primary's path reads the worktree's committed bytes, the staged set is every commit of its branch, and
+#       the worktree is left clean; an untracked file there is refused by name (exit 2), and so is a current
+#       directory in another checkout, nothing run.
 #
 # Backs: docs/decisions.md 2026-10-31 "sealed-run.sh: a same-path jail runs a command against a
 #        candidate's exact bytes"; launcher docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md
@@ -42,7 +43,8 @@
 #        (j): docs/decisions.md 2026-12-12 "The hermetic tier can test a linked worktree".
 #
 # DHX_PROBE_SEALED_RUN=<path> runs the cells against a candidate runner (AGENTS.md: probe the scratch
-# copy before the mv); DHX_PROBE_WORKTREE_TIER=<path> does the same for (j). Red before the change: the runner does not exist, so every cell fails.
+# copy before the mv); DHX_PROBE_WORKTREE_TIER=<path> does the same for (j).
+# Red before the change: the runner does not exist, so every cell fails.
 #
 # Run: bash tests/probes/probe-sealed-run.sh
 #
@@ -195,6 +197,11 @@ git -C "$WL" add -A && git -C "$WL" -c user.name=probe -c user.email=probe@inval
 OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- bash "$P/dhx/h.sh" 2>/dev/null); RC=$?
 assert "(j) the primary's path reads the worktree's commit (rc 5, 'lane'); the primary's file does not change" \
   "$(tt "$RC" -eq 5 -a "$OUT" = lane -a "$(cat "$P/dhx/h.sh")" = 'echo clean; exit 0')"
+git -C "$WL" -c user.name=probe -c user.email=probe@invalid -c commit.gpgsign=false commit -q --allow-empty -m later \
+  || { echo "FAIL fixture setup: second lane commit"; exit 1; }
+OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- bash -c 'git rev-parse HEAD; tr "\n" " " < "$DHX_SEALED_STAGED"' 2>/dev/null)
+assert "(j) the base is where the branch left the primary, so the staged set spans both its commits" \
+  "$(tt "$(sed -n 1p <<<"$OUT")" = "$BASE" -a "$(sed -n 2p <<<"$OUT")" = "dhx/h.sh scripts/sealed-run.sh scripts/worktree-tier.sh ")"
 assert "(j) the worktree is left clean" "$(tt -z "$(git -C "$WL" status --porcelain --untracked-files=all)")"
 OUT=$(cd "$P" && bash "$WL/scripts/worktree-tier.sh" -- touch "$ROOT/ran" 2>&1); RC=$?
 assert "(j) a current directory in another checkout is refused for that reason, nothing run" \
