@@ -549,7 +549,10 @@ if [[ -n "$RECHECK_MARKER" ]]; then
       (( NOW - w >= RECHECK_GRACE )) || exit 0
     done
   fi
-  agent_resumed "$MARKER" && exit 0           # re-confirm just before claiming
+  # Re-confirm just before claiming, against the stop the witnesses and grace were judged for:
+  # a newer stop may have rewritten the marker meanwhile, and its own pending check decides then.
+  [[ "$(jq -c '[.agent_offset, .stopped_at]' "$MARKER" 2>/dev/null)" == "$GEN" ]] || exit 0
+  agent_resumed "$MARKER" && exit 0
   LATE=1
 elif [[ -n "$LIVE" ]]; then
   # Not this agent's final stop while its own background work is live: claim nothing.
