@@ -117,11 +117,12 @@ if [[ -n "${TRANSCRIPT:-}" && -f "$TRANSCRIPT" ]]; then
 fi
 
 # Did attempt $1 reach the model? Reads transcript $2 forward from byte offset $3.
+# Leading NULs are stripped first: a NUL block in a transcript runs straight into the next row.
 confirmed() {
   local aid="$1" tp="$2" off="$3"
   [[ -n "$aid" && -f "$tp" && "$off" =~ ^[0-9]+$ ]] || return 1
   tail -c "+$((off + 1))" -- "$tp" 2>/dev/null | jq -e -R --arg a "attempt=$aid" '
-    fromjson? // empty
+    (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty
     | select(.type == "attachment" and (.attachment.type // "") == "hook_additional_context")
     | (.rendered // .attachment.content) | tostring | select(contains($a))
   ' >/dev/null 2>&1

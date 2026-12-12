@@ -32,7 +32,7 @@
 #        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
 #        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h])
 #        + 2026-12-12 parent-recheck row ([23a]-[23m])
-#        + 2026-12-12 parent-witness binary-read row ([23n]).
+#        + 2026-12-12 parent-witness binary-read row ([23n]; [22i], [23n2]-[23n4] NUL-glued rows).
 # Companion: probe-worktree-write-guard.sh covers the top-level/Skill detector.
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
@@ -1100,6 +1100,18 @@ OUT=$(post_input "$SID" "$TMP" exec-tsresume "$TP_LC" | "$POST" 2>/dev/null || t
 grep -q "tsresume-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[22h] ...and its final notice releases it: the stop reports the write" pass || check "[22h] the final stop after the resume did not report the write" fail
 rm -f "$TMP/tsresume-leak.txt"
 
+# [22i] a terminal notice glued to a NUL block (the block runs straight into the row, no newline:
+# 62 of 89 mid-file blocks on 2026-12-12) still releases the launch: the stop claims and reports
+leak_case attnul
+echo "after-att-nul" > "$TMP/att-nul-leak.txt"
+printf '\0\0\0\0' >> "$TP_LC"
+tx_att_notify "$TP_LC" battnul completed
+OUT=$(post_input "$SID" "$TMP" exec-attnul "$TP_LC" | "$POST" 2>/dev/null || true)
+grep -q "att-nul-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" ]] \
+  && check "[22i] a notice glued to a NUL block releases the launch: the stop claims and reports the write" pass \
+  || check "[22i] a notice glued to a NUL block was dropped: record unclaimed, write unreported" fail
+rm -f "$TMP/att-nul-leak.txt"
+
 # ============================================================================
 # [23] parent recheck (decisions.md 2026-12-12 parent-recheck row; operator picks in
 # reports/2026-12-12-presteer-leak-recheck-parent-evidence/). Shapes from real transcripts:
@@ -1310,6 +1322,42 @@ grep -q "late check" <<<"$OUT" && grep -q "rc-nul-leak.txt" <<<"$OUT" \
   && check "[23n] a witness after a NUL block in the parent transcript still lets the recheck claim and report" pass \
   || check "[23n] a NUL block hid the parent witness: the record was never checked (out=${OUT:0:50})" fail
 rm -f "$TMP/rc-nul-leak.txt"
+
+# [23n2] the same witness glued to the NUL block (no newline between them) still lets it claim
+rc_case rcglue
+echo "after-stop" > "$TMP/rc-glue-leak.txt"
+printf '\0\0\0\0' >> "$PP"
+tx_queue "$PP" brcglue toolu_lrcglue $((T0 + 10))
+OUT=$(recheck_at 100)
+grep -q "rc-glue-leak.txt" <<<"$OUT" && [[ ! -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] \
+  && check "[23n2] a parent witness glued to a NUL block still lets the recheck claim and report" pass \
+  || check "[23n2] a witness glued to a NUL block was dropped: never checked (out=${OUT:0:50})" fail
+rm -f "$TMP/rc-glue-leak.txt"
+
+# [23n3] a launch row glued to a NUL block in the agent transcript is still a live launch: the stop
+# defers and the marker names it (live_background_work and launch_info both read it)
+SID="${SESSION_TAG}-rclglue"
+pre_input "$SID" "$TMP" worktree exec-rclglue toolu_rclglue | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t LC < <(metas_in_dispatch_order "$SID")
+TP_LC=$(mk_agent toolu_rclglue); PP="$AGDIR/parent-rclglue.jsonl"; : > "$PP"
+printf '\0\0\0\0' >> "$TP_LC"
+tx_launch_bash "$TP_LC" brclglue toolu_lrclglue $((T0 - 60))
+MK="${LC[0]%.meta.json}.deferred"
+stop_input_p "$SID" exec-rclglue "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$T0 "$POST" >/dev/null 2>&1
+[[ -f "${LC[0]:-/nonexistent}" && -f "$MK" ]] && [[ "$(jq -r '.launches[0].id' "$MK" 2>/dev/null)" == brclglue ]] \
+  && check "[23n3] a launch glued to a NUL block keeps the stop deferred, and the marker names the launch" pass \
+  || check "[23n3] a launch glued to a NUL block was dropped: claimed early, or no launch in the marker" fail
+
+# [23n4] an assistant row glued to a NUL block after the stop still reads as a resume: no claim
+rc_case rcrglue
+tx_queue "$PP" brcrglue toolu_lrcrglue $((T0 + 10))
+printf '\0\0\0\0' >> "$TP_LC"
+jq -nc '{type:"assistant", timestamp:"2099-01-01T00:00:00.000Z", message:{role:"assistant", content:[{type:"text", text:"resumed"}]}}' >> "$TP_LC"
+recheck_at 100 >/dev/null
+[[ -f "${LC[0]:-/nonexistent}" && ! -f "$MK" ]] \
+  && check "[23n4] a resume row glued to a NUL block still stops the parent claim; the stale marker is retired" pass \
+  || check "[23n4] a resume row glued to a NUL block was dropped: a resumed agent was claimed" fail
 
 # [23l] the agent's own later final stop (its notice delivered normally) claims and retires the marker
 rc_case rcown

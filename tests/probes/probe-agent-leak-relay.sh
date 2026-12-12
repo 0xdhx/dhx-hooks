@@ -208,6 +208,22 @@ grep -q "late check" <<<"$CTX" && grep -q "leak-11.txt" <<<"$CTX" && [[ ! -f "${
 unset DHX_AGENT_LEAK_NOW
 rm -f "$GIT/leak-11.txt"
 
+# === [12] a delivery attachment glued to a NUL block in the parent transcript (decisions.md
+# 2026-12-12 parent-witness binary-read row) still confirms the attempt ===
+SID=s12
+dispatch $SID toolu_r12
+echo leak > "$GIT/leak-12.txt"
+stop $SID toolu_r12 >/dev/null
+rm -f "$GIT/leak-12.txt"
+PT12="$ROOT/parent-s12.jsonl"; : > "$PT12"
+OUT=$(relay $SID UserPromptSubmit "$PT12")   # mkdir-gate: returns hook output, never a path
+A12=$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT" 2>/dev/null | grep -oE 'attempt=[0-9a-f]+' | head -1 | cut -d= -f2)
+printf '\0\0\0\0' >> "$PT12"
+confirm_in "$PT12" "$A12"
+OUT=$(relay $SID UserPromptSubmit "$PT12")   # mkdir-gate: returns hook output, never a path
+[[ -n "$A12" && -z "$OUT" && $(pending $SID) -eq 0 ]] \
+  && check "[12] a delivery attachment glued to a NUL block confirms the attempt: not printed again" pass \
+  || check "[12] a delivery glued to a NUL block was missed: re-printed (attempt=$A12 out=${OUT:0:40})" fail
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

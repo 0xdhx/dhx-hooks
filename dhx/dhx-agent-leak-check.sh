@@ -188,7 +188,7 @@ live_background_work() {
              | select(type == "string" and . != "") | ["P", $call, .])
         else empty end;
     def events: select(type == "object") | (launched, notified, stop_calls, stopped);
-    reduce (inputs | fromjson? // empty | events) as $e ({live: {}, stops: {}};
+    reduce (inputs | (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | events) as $e ({live: {}, stops: {}};
       if   $e[0] == "L" then .live[$e[1]] = true
       elif $e[0] == "T" then .live[$e[1]] = false
       elif $e[0] == "S" then .stops[$e[1]] = true
@@ -222,7 +222,7 @@ now_epoch() { if [[ -n "${DHX_AGENT_LEAK_NOW:-}" ]]; then printf '%s' "$DHX_AGEN
 launch_info() {   # <agent transcript> <newline-separated live ids>
   jq -ncR --arg live "$2" '
     ($live | split("\n") | map(select(. != ""))) as $ids
-    | [ inputs | fromjson? // empty | select(type == "object" and .type == "user") as $r
+    | [ inputs | (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object" and .type == "user") as $r
         | ([$r.message.content | select(type == "array") | .[] | select(type == "object" and .type == "tool_result") | .tool_use_id | strings] | first // "") as $tu
         | $r.toolUseResult | select(type == "object")
         | ( (select(.status == "async_launched") | .agentId | strings | {id: ., kind: "agent"}),
@@ -238,6 +238,8 @@ launch_info() {   # <agent transcript> <newline-separated live ids>
 # holding one of the ids are parsed (a fixed-string prefilter), so cost follows those rows.
 # The prefilter reads as text (-a): a transcript holding a NUL block (a zero-filled region left by
 # an unclean VM stop) is binary to grep, which then prints no line past it and drops the witness.
+# Every transcript reader here strips leading NULs before parsing a row: such a block runs straight
+# into the next row (62 of the 89 mid-file blocks on 2026-12-12), and `fromjson?` would drop that row.
 parent_witnesses() {   # <parent transcript> <launches json>
   local pats
   pats=$(jq -r '.[].id' <<<"$2") || return 0
@@ -251,7 +253,7 @@ parent_witnesses() {   # <parent transcript> <launches json>
        | select(type == "object" and .type == "queued_command" and (.origin | type) == "object" and .origin.kind == "task-notification")
        | .prompt | texts);
     def queued: select(.type == "queue-operation" and .operation == "enqueue") | .content | strings;
-    [ inputs | fromjson? // empty | select(type == "object") | . as $row
+    [ inputs | (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object") | . as $row
       | (($row | marked | ["M", .]), ($row | queued | ["Q", .])) as [$src, $txt]
       | $txt | scan("<task-notification>[\\s\\S]*?</task-notification>")
       | select((tag("status") | test("^(completed|failed|killed|stopped)$"))
@@ -274,7 +276,7 @@ agent_resumed() {   # <marker>
   off=$(jq -r '.agent_offset // empty' "$1" 2>/dev/null); at=$(jq -r '.stopped_at // empty' "$1" 2>/dev/null)
   [[ "$off" =~ ^[0-9]+$ && -n "$at" ]] || return 0   # unreadable marker: treat as resumed (claim nothing)
   tail -c "+$((off + 1))" -- "$STOP_TRANSCRIPT" 2>/dev/null | jq -enR --arg at "$at" '
-    [ inputs | fromjson? // empty | select(type == "object" and ((.timestamp // "") | strings) > $at)
+    [ inputs | (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object" and ((.timestamp // "") | strings) > $at)
       | select(.type == "user" or .type == "assistant"
                or (.type == "attachment" and ((.attachment | objects | .type) // "") == "queued_command")) ]
     | length > 0' >/dev/null 2>&1
