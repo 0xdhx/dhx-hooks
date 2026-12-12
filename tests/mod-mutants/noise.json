@@ -331,6 +331,42 @@
       "file": "hooks/blocks.ts",
       "old": "    if (m.role === 'user' && !isResults) blocks.wall()\n",
       "new": ""
+    },
+    {
+      "name": "the off variable is never read",
+      "file": "hooks/register.tsx",
+      "old": "killed = (await $.env.get('DHX_MODS_OFF')) === '1'",
+      "new": "killed = false"
+    },
+    {
+      "name": "the off variable leaves rows folded",
+      "file": "hooks/register.tsx",
+      "old": "!killed && mode === 'calm' && !off.includes(key)",
+      "new": "mode === 'calm' && !off.includes(key)"
+    },
+    {
+      "name": "the off variable keeps the text width",
+      "file": "hooks/register.tsx",
+      "old": "width === 0 || killed || mode === 'off' ? 0",
+      "new": "width === 0 || mode === 'off' ? 0"
+    },
+    {
+      "name": "the panel marks its switches as set under the off variable",
+      "file": "hooks/register.tsx",
+      "old": "const isLive = isCalm && !killed",
+      "new": "const isLive = isCalm"
+    },
+    {
+      "name": "the panel does not say the off variable holds it",
+      "file": "hooks/register.tsx",
+      "old": "{killed ? <Text color=\"warning\">{HELD_PANEL}</Text> : null}",
+      "new": ""
+    },
+    {
+      "name": "/noise status does not say the off variable holds it",
+      "file": "hooks/register.tsx",
+      "old": "const held = killed ? ` (${HELD})` : ''",
+      "new": "const held = ''"
     }
   ]
 }

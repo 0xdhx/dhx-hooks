@@ -10,6 +10,6 @@
     "cold-return-gate@dhx-mods": "sha256:ef600757ca834ae46b9e2a3358b16966bcf4bffaec3a3cc94a1bb005ccf00489",
     "cache-hold@dhx-mods": "sha256:17cd9bc3992aea959d53e7432bf90b17a064812441d84812f552fb9b2ac1d31e",
     "cold-read@dhx-mods": "sha256:6b6f7abff346dcc56d1394a3c599fc1b9f67e9d4e47d0d6c8e92eb22aad5f733",
-    "noise@dhx-mods": "sha256:6b93a687b187c3c3c6485433f1232934379e40bde73f2510301ffa12adecc6e3"
+    "noise@dhx-mods": "sha256:91667da211f74a47d1e0a793464c6f9d9dda32ee8c642557a67301db7779caf4"
   }
 }
