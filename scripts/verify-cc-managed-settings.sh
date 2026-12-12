@@ -46,8 +46,10 @@
 #   3  usage / baseline missing
 #   4  every build that could be read matches, and at least one build is compiled ahead of time
 #      (scripts/lib/cc-build-kind.js says `aot`): its read order is NOT measured. Not a clean pass.
-#      2026-12-10, operator pick "Skip + brief snapshot": the replacement, a policy snapshot asked of
-#      Claude Code itself, is .planning/backlog/2026-12-10-managed-policy-snapshot-for-compiled-cc-builds.md.
+#      No replacement: the policy snapshot brief was declined 2026-12-12 (operator, live). The harm
+#      (a user-tier mod admitted while mod-policy.js says `on`) is watched from the outcome by
+#      scripts/lib/mods-scan.js --session, which reads Claude Code's own plugin.register verdict.
+#      Record: .planning/backlog/rejected/2026-12-10-managed-policy-snapshot-for-compiled-cc-builds.md.
 
 set -uo pipefail
 
@@ -125,7 +127,7 @@ for exe in "$VERSIONS_DIR"/*; do
   if { [ "$NO_CACHE" -eq 0 ] && [ "$CACHE_USABLE" -eq 1 ] && [ -f "$aotm" ]; } || [ "$(build_kind "$exe")" = aot ]; then
     [ "$NO_CACHE" -eq 1 ] || [ "$CACHE_USABLE" -eq 0 ] || { mkdir -p "$CACHE_DIR" && : > "$aotm"; } 2>/dev/null
     COMPILED=$((COMPILED + 1))
-    echo "$TAG UNMEASURED on $ver — compiled ahead of time: the managed-settings read order is not readable from it, so scripts/lib/mod-policy.js is unverified on this build (docs/decisions.md 2026-12-10); replacement filed: .planning/backlog/2026-12-10-managed-policy-snapshot-for-compiled-cc-builds.md" >&2
+    echo "$TAG UNMEASURED on $ver — compiled ahead of time: the managed-settings read order is not readable from it, so scripts/lib/mod-policy.js is unverified on this build (docs/decisions.md 2026-12-10); no replacement by design: an admitted user-tier mod is reported by scripts/lib/mods-scan.js --session from Claude Code's own log" >&2
     continue
   fi
 
