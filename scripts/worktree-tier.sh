@@ -54,22 +54,21 @@ case "$COMMON" in
   *) refuse "the common git dir $COMMON is not <primary>/.git, so the primary's path is unknown" ;;
 esac
 
-# require_clean — HEAD into $SHA, or refuse naming every path to commit or remove.
+# require_clean — HEAD into $SHA, or refuse naming every path to commit or remove, both kinds in one message.
 require_clean() {
-  local dirty
+  local dirty hidden
   dirty="$(git -C "$TOP" status --porcelain --untracked-files=all)" || refuse "git status failed in $TOP"
+  # A file flagged assume-unchanged (a lowercase tag) or skip-worktree (S) can be edited with status still silent.
+  hidden="$(git -C "$TOP" ls-files -v | grep -E '^([a-z]|S) ')"
   if [ -n "$dirty" ]; then
     echo "$TAG: $TOP has changes no commit holds, and only its HEAD commit would be tested. Commit or remove:" >&2
     printf '%s\n' "$dirty" >&2
-    refuse "uncommitted changes"
   fi
-  # A file flagged assume-unchanged (a lowercase tag) or skip-worktree (S) can be edited with status still silent.
-  dirty="$(git -C "$TOP" ls-files -v | grep -E '^([a-z]|S) ')"
-  if [ -n "$dirty" ]; then
-    echo "$TAG: git status never reports an edit to these files in $TOP. Clear the flag with git update-index --no-assume-unchanged --no-skip-worktree:" >&2
-    printf '%s\n' "$dirty" >&2
-    refuse "edits to flagged files would go untested"
+  if [ -n "$hidden" ]; then
+    echo "$TAG: git status never reports an edit to these files in $TOP. Clear the flag (S: git update-index --no-skip-worktree <file>; a lowercase letter: --no-assume-unchanged), then commit or remove any edit git status shows:" >&2
+    printf '%s\n' "$hidden" >&2
   fi
+  [ -z "$dirty$hidden" ] || refuse "the worktree is not clean"
   SHA="$(git -C "$TOP" rev-parse --verify -q 'HEAD^{commit}')" || refuse "$TOP has no HEAD commit"
 }
 require_clean
