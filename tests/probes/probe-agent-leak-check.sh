@@ -1243,13 +1243,26 @@ recheck_at 100 >/dev/null
 
 # [23j] an async child agent: a queue row (even with its call id) is not accepted; a notification
 # row the parent model received is
-rc_case rcagent agent
+# (the write is planted before the agent's stop, so the claim's report must carry it)
+SID="${SESSION_TAG}-rcagent"
+pre_input "$SID" "$TMP" worktree exec-rcagent toolu_rcagent | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t LC < <(metas_in_dispatch_order "$SID")
+TP_LC=$(mk_agent toolu_rcagent); PP="$AGDIR/parent-rcagent.jsonl"; : > "$PP"
+tx_launch_agent "$TP_LC" arcagent toolu_lrcagent $((T0 - 60))
+echo "agent-child-era" > "$TMP/rc-agent-leak.txt"
+MK="${LC[0]%.meta.json}.deferred"
+stop_input_p "$SID" exec-rcagent "$TP_LC" "$PP" | DHX_AGENT_LEAK_NOW=$T0 "$POST" >/dev/null 2>&1
 tx_queue "$PP" arcagent toolu_lrcagent $((T0 + 10))
 recheck_at 100 >/dev/null
 [[ -f "${LC[0]:-/nonexistent}" ]] && check "[23j] a queue row does not release an agent child (shell launches only)" pass || check "[23j] a queue row released an agent child" fail
 tx_parent_notice "$PP" arcagent $((T0 + 20))
-recheck_at 100 >/dev/null
-[[ ! -f "${LC[0]:-/nonexistent}" ]] && check "[23j] ...a received notification row in the parent does" pass || check "[23j] a received parent notification did not release the agent child" fail
+OUT=$(recheck_at 100)
+[[ ! -f "${LC[0]:-/nonexistent}" ]] && grep -q "late check" <<<"$OUT" \
+  && grep -q "rc-agent-leak.txt" < <(awk '/^Present by the agent.s stop/{p=1} /^First seen/{p=0} p' <<<"$OUT") \
+  && check "[23j] ...a received notification row in the parent releases it, and the late report carries the pre-stop write" pass \
+  || check "[23j] a received parent notification did not release the agent child or report its write (out=${OUT:0:50})" fail
+rm -f "$TMP/rc-agent-leak.txt"
 
 # [23k] a newer deferring stop rewrites the marker; a recheck after it reads the new stop and
 # leaves its marker in place
