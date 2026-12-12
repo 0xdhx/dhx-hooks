@@ -4,7 +4,7 @@
 # Regression probe for dhx/dhx-agent-leak-relay.sh (parent UserPromptSubmit + PostToolUse)
 # and the mailbox publish step in dhx/dhx-agent-leak-check.sh (SubagentStop).
 #
-# Invariants (decisions.md 2026-10-28, HP-100):
+# Invariants (decisions.md 2026-10-28, HP-100; [11] the 2026-12-12 parent-recheck row):
 #   - the check publishes every verdict it prints to
 #     $HOME/.cache/dhx/agent-leak-verdict-<session>-<sha16>.txt, one file per distinct text,
 #     and on a leak publishes BEFORE it deletes the consumed baseline pair;
@@ -172,6 +172,41 @@ jq -e '[.hooks.UserPromptSubmit[].hooks[].command | select(contains("dhx-agent-l
   && check "[10a] relay registered once on UserPromptSubmit" pass || check "[10a] relay not registered on UserPromptSubmit" fail
 jq -e '[.hooks.PostToolUse[] | select(.matcher == "*") | .hooks[].command | select(contains("dhx-agent-leak-relay.sh"))] | length == 1' "$MANIFEST" >/dev/null 2>&1 \
   && check "[10b] relay registered once on PostToolUse matcher \"*\"" pass || check "[10b] relay not registered on PostToolUse \"*\"" fail
+
+# === [11] parent recheck (decisions.md 2026-12-12 parent-recheck row): a background command's
+# finish notice Claude Code never delivered to the stopped agent, recorded only as a parent queue
+# row, is checked on the first parent event after the grace — the relay is that event's hook ===
+SID=s11; T0=1000000000
+dispatch $SID toolu_r11
+TP11="$AG/agent-ar11.jsonl"; jq -n '{toolUseId:"toolu_r11"}' > "$AG/agent-ar11.meta.json"
+jq -nc --arg ts "$(date -u -d @$((T0 - 60)) +%Y-%m-%dT%H:%M:%S.000Z)" \
+  '{type:"user", timestamp:$ts, message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_l11", content:"Command running in background with ID: b11."}]}, toolUseResult:{backgroundTaskId:"b11"}}' > "$TP11"
+PT11="$ROOT/parent-11.jsonl"; : > "$PT11"
+echo leak > "$GIT/leak-11.txt"
+jq -n --arg s $SID --arg tp "$TP11" --arg pp "$PT11" \
+  '{session_id:$s, agent_type:"general-purpose", agent_transcript_path:$tp, transcript_path:$pp, hook_event_name:"SubagentStop"}' \
+  | DHX_AGENT_LEAK_NOW=$T0 "$CHECK" >/dev/null 2>&1
+jq -nc --arg ts "$(date -u -d @$((T0 + 10)) +%Y-%m-%dT%H:%M:%S.000Z)" --arg c "<task-notification>
+<task-id>b11</task-id>
+<tool-use-id>toolu_l11</tool-use-id>
+<status>completed</status>
+<summary>Background command \"x\" completed (exit code 0)</summary>
+</task-notification>" '{type:"queue-operation", operation:"enqueue", timestamp:$ts, sessionId:"p", content:$c}' >> "$PT11"
+shopt -s nullglob; R11=("$CACHE/agent-leak-$SID-"*.meta.json); MK11=("$CACHE/agent-leak-$SID-"*.deferred); shopt -u nullglob
+[[ ${#R11[@]} -eq 1 && ${#MK11[@]} -eq 1 ]] && check "[11a] the agent's deferring stop leaves its record and a recheck marker" pass || check "[11a] record/marker missing after the deferring stop (${#R11[@]}/${#MK11[@]})" fail
+export DHX_AGENT_LEAK_NOW=$((T0 + 30))
+OUT=$(relay $SID PostToolUse "$PT11")   # mkdir-gate: returns hook output, never a path
+[[ -z "$OUT" && -f "${R11[0]}" ]] && check "[11b] a parent event inside the grace rechecks nothing" pass || check "[11b] rechecked inside the grace (out=${OUT:0:40})" fail
+export DHX_AGENT_LEAK_NOW=$((T0 + 100))
+OUT=$(relay $SID PostToolUse "$PT11" agent-x)   # mkdir-gate: returns hook output, never a path
+[[ -z "$OUT" && -f "${R11[0]}" ]] && check "[11c] a subagent's own payload (agent_id) rechecks nothing" pass || check "[11c] a subagent payload ran the recheck" fail
+OUT=$(relay $SID UserPromptSubmit "$PT11")   # mkdir-gate: returns hook output, never a path
+CTX=$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$OUT" 2>/dev/null)
+grep -q "late check" <<<"$CTX" && grep -q "leak-11.txt" <<<"$CTX" && [[ ! -f "${R11[0]}" && ! -f "${MK11[0]}" ]] \
+  && check "[11d] the first parent event after the grace claims the record and relays the late verdict in the same event" pass \
+  || check "[11d] the parent event did not recheck and relay (ctx=${CTX:0:50})" fail
+unset DHX_AGENT_LEAK_NOW
+rm -f "$GIT/leak-11.txt"
 
 echo ""
 echo "$PASS passed, $FAIL failed"

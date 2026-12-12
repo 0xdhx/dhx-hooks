@@ -88,6 +88,8 @@ rec() {     # <sid> <ns> <age> [v1|v2|claimed|malformed|tmp]
     claimed) echo '{"schema_version":2}' > "$b.meta.json.claimed.4242" ;;
     malformed) echo '{not json' > "$b.meta.json" ;;
     tmp) echo '{' > "$b.meta.json.tmp" ;;
+    deferred) echo '{"schema_version":2,"cwd":"/repo","isolation":"worktree","dispatched_at":"x","tool_use_id":"t"}' > "$b.meta.json"
+              echo '{"schema":1}' > "$b.deferred"; echo '{' > "$b.deferred.tmp.99"; echo '{}' > "$b.deferred.stale.98" ;;
   esac
   touch -d "$(ago "$3")" "$b".*
 }
@@ -124,6 +126,8 @@ rec "$G" 1000000002 $((10*D)) v2
 rec "$G" 1000000003 $((10*D)) claimed
 rec "$G" 1000000004 $((10*D)) malformed
 rec "$G" 1000000005 $((10*D)) tmp
+rec "$G" 1000000007 $((10*D)) deferred
+rec "$A" 1000000009 $((10*D)) deferred
 echo "" > "$CACHE/agent-leak-$G-1000000006.pre"; touch -d "$(ago $((10*D)))" "$CACHE/agent-leak-$G-1000000006.pre"   # orphan .pre
 ver "$G" 1111111111111111 txt $((10*D)) att
 ver "$G" 2222222222222222 confirmed $((10*D)) att
@@ -150,10 +154,12 @@ done
 there "$CACHE/agent-leak-$F-1000000002.meta.json" && check "[1c] a session live only by a fresh cache record keeps it" pass || check "[1c] fresh record removed" fail
 ! there "$CACHE/agent-leak-$B-1000000001.meta.json" && ! there "$CACHE/agent-leak-$B-1000000001.pre" \
   && check "[1d] a pid-file whose pid was reused (procStart mismatch) is no owner: gone" pass || check "[1d] reused pid kept the session live" fail
-none=1; for ns in 1000000001 1000000002 1000000003 1000000004 1000000005 1000000006; do
+none=1; for ns in 1000000001 1000000002 1000000003 1000000004 1000000005 1000000006 1000000007; do
   for f in "$CACHE/agent-leak-$G-$ns".*; do [[ -e "$f" ]] && none=0; done
 done
-(( none )) && check "[1e] gone session: v1, v2, claimed (with its .pre), malformed, temp and orphan records all removed" pass || check "[1e] gone session records remain: $(ls "$CACHE" | grep -c "agent-leak-$G-")" fail
+(( none )) && check "[1e] gone session: v1, v2, claimed (with its .pre), malformed, temp, orphan and recheck-marker (.deferred, .tmp, .stale) records all removed" pass || check "[1e] gone session records remain: $(ls "$CACHE" | grep -c "agent-leak-$G-")" fail
+there "$CACHE/agent-leak-$A-1000000009.deferred" && there "$CACHE/agent-leak-$A-1000000009.meta.json" \
+  && check "[1e2] a live session's recheck marker is kept with its record" pass || check "[1e2] a live session's recheck marker or record was removed" fail
 there "$CACHE/agent-leak-verdict-$G-1111111111111111.abandoned" && ! there "$CACHE/agent-leak-verdict-$G-1111111111111111.txt" \
   && there "$CACHE/agent-leak-verdict-$G-1111111111111111.attempts" \
   && check "[1f] gone session: pending .txt retired to .abandoned, its .attempts kept beside it" pass || check "[1f] pending .txt not retired" fail

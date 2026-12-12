@@ -75,7 +75,8 @@
 #   over 7 days reads as gone; its pending verdicts are retired, not deleted (below).
 #
 # PER CLASS, for a session judged gone (operator choice "Retire, relay restores"):
-#   - record pairs `agent-leak-<sid>-<ns>.{pre,meta.json,meta.json.claimed.*,meta.json.tmp}`:
+#   - record pairs `agent-leak-<sid>-<ns>.{pre,meta.json,meta.json.claimed.*,meta.json.tmp}`, with
+#     the check's recheck marker `.deferred` (and its `.deferred.tmp.*` / `.deferred.stale.*`):
 #     claimed first by renaming the sidecar (the check's own D-08 move; a lost rename means a
 #     consumer has it, so the group is skipped), then removed as one group — a `.claimed.*`
 #     alone is never removed, which would orphan its kept `.pre`;
@@ -241,8 +242,9 @@ done
 
 # --- index the cache by session ---------------------------------------------------------------
 # Record:  agent-leak-<sid>-<ns>.pre | .meta.json | .meta.json.claimed.<x> | .meta.json.tmp
+#          | .deferred | .deferred.tmp.<x> | .deferred.stale.<x>   (the check's recheck marker, 2026-12-12)
 # Verdict: agent-leak-verdict-<sid>-<sha16>.txt|confirmed|undelivered|abandoned|attempts|tmp.<x>
-REC_RE='^agent-leak-(.+)-([0-9]{10,})\.(pre|meta\.json|meta\.json\.claimed\..+|meta\.json\.tmp)$'
+REC_RE='^agent-leak-(.+)-([0-9]{10,})\.(pre|meta\.json|meta\.json\.claimed\..+|meta\.json\.tmp|deferred|deferred\.tmp\..+|deferred\.stale\..+)$'
 VER_RE='^agent-leak-verdict-(.+)-([0-9a-f]{16})\.(txt|confirmed|undelivered|abandoned|attempts|tmp\..+)$'
 declare -A GROUPS_R=() GROUPS_V=() FILE_M=() FILE_C=() UNREAD=()
 CACHE_FILES=("$CACHE"/agent-leak-*)
@@ -357,7 +359,7 @@ act_record() {
   if [[ -e "$key.meta.json" ]]; then
     mv -- "$key.meta.json" "$key.meta.json.claimed.gc$$" 2>/dev/null || return 0   # a consumer has it
   fi
-  rm -f -- "$key.pre" "$key.meta.json.tmp" "$key.meta.json.claimed."* 2>/dev/null
+  rm -f -- "$key.pre" "$key.meta.json.tmp" "$key.meta.json.claimed."* "$key.deferred" "$key.deferred."* 2>/dev/null
 }
 act_verdict() {
   local key=$1

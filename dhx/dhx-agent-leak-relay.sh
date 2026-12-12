@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-relay.sh — UserPromptSubmit + PostToolUse (all tools), parent session only
-# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-097, HP-100
+# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-097, HP-099, HP-100
 #
 # Carries dhx-agent-leak-check.sh's verdicts to the PARENT session. The check runs on
 # SubagentStop, whose output is recorded only in the stopping subagent's own transcript
@@ -33,8 +33,17 @@
 #   a pending .txt that scripts/agent-leak-cache-gc.sh retired when it judged the session gone;
 #   this hook renames its own session's back to .txt before draining.
 #
+# RECHECK (2026-12-12, decisions.md row of that date): a stop the check deferred on live
+# background work leaves <record>.deferred beside the record. When Claude Code never delivers the
+# work's finish notice to the agent (measured: on 2.1.285+ the only trace is a queue row in the
+# parent transcript), no later stop of the agent runs the check. Before draining, each of this
+# session's markers whose stop is RECHECK_GRACE old and whose live ids all appear somewhere in
+# the parent transcript (a fixed-string prefilter) is handed to the check, which decides: it
+# claims only on an accepted witness, re-confirms the agent has not run again, and publishes
+# to this mailbox, so the drain below can attempt delivery on the same event.
+#
 # OUTPUT: one JSON object or nothing; every error path exits 0 silently. Silent and cheap
-# on the happy path: with no pending verdict for ANY session, it exits before running jq.
+# on the happy path: with no pending verdict or marker for ANY session, it exits before jq.
 
 set -uo pipefail
 [[ "${DHX_SKIP_AGENT_LEAK_RELAY:-0}" == "1" ]] && exit 0
@@ -44,8 +53,12 @@ MAX_ATTEMPTS=3
 TEXT_CAP=3000      # per verdict; HP-080: output over ~10 KB is persisted to a 2 KB preview
 TOTAL_CAP=8000
 
+RECORDS="$HOME/.cache/dhx"   # the check's records and markers (the check derives it from HOME alone)
+CHECK_HOOK="${DHX_AGENT_LEAK_CHECK:-$(dirname "${BASH_SOURCE[0]}")/dhx-agent-leak-check.sh}"
+RECHECK_GRACE="${DHX_AGENT_LEAK_RECHECK_GRACE:-60}"
+
 shopt -s nullglob
-ANY=("$CACHE"/agent-leak-verdict-*.txt "$CACHE"/agent-leak-verdict-*.abandoned)
+ANY=("$CACHE"/agent-leak-verdict-*.txt "$CACHE"/agent-leak-verdict-*.abandoned "$RECORDS"/agent-leak-*.deferred)
 shopt -u nullglob
 [[ ${#ANY[@]} -gt 0 ]] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -71,6 +84,29 @@ for ab in "$CACHE/agent-leak-verdict-${SESSION}-"*.abandoned; do
   if [[ -e "${base}.txt" ]]; then rm -f "$ab" 2>/dev/null; else mv -f "$ab" "${base}.txt" 2>/dev/null; fi
   rmdir "${base}.lock" 2>/dev/null
 done
+MARKERS=("$RECORDS/agent-leak-${SESSION}-"*.deferred)
+shopt -u nullglob
+
+# Recheck gate, cheap first: the marker's own grace, then every live id present in the parent.
+NOW=$(if [[ -n "${DHX_AGENT_LEAK_NOW:-}" ]]; then printf '%s' "$DHX_AGENT_LEAK_NOW"; else date +%s; fi)
+for mk in "${MARKERS[@]}"; do
+  [[ -f "${mk%.deferred}.meta.json" ]] || continue          # claimed or gone: its claimer removes the marker
+  { IFS= read -r -d '' stop_epoch; IFS= read -r -d '' ptp; IFS= read -r -d '' ids; } < <(jq -j '
+    (.stop_epoch // "" | tostring), "\u0000", (.parent_transcript_path // "" | strings), "\u0000",
+    ([.launches[]?.id | strings] | join("\n")), "\u0000"' "$mk" 2>/dev/null) || continue
+  [[ "$stop_epoch" =~ ^[0-9]+$ && -f "$ptp" && -n "$ids" ]] || continue
+  (( NOW - stop_epoch >= RECHECK_GRACE )) || continue
+  all=1
+  while IFS= read -r id; do
+    [[ -z "$id" ]] && continue
+    grep -qF -- "$id" "$ptp" 2>/dev/null || { all=0; break; }
+  done <<<"$ids"
+  (( all )) || continue
+  jq -nc --arg s "$SESSION" --arg m "$mk" '{session_id:$s, leak_recheck_marker:$m}' \
+    | DHX_AGENT_LEAK_MAILBOX_DIR="$CACHE" "$CHECK_HOOK" >/dev/null 2>&1
+done
+
+shopt -s nullglob
 PENDING=("$CACHE/agent-leak-verdict-${SESSION}-"*.txt)
 shopt -u nullglob
 [[ ${#PENDING[@]} -gt 0 ]] || exit 0
