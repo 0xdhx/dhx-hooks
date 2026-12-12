@@ -86,44 +86,89 @@ fi
 # one of those fields was that launch, while the text rule had missed the 86 resumes CC
 # 2.1.197-2.1.231 worded "resumed from transcript" and would miss the next rewording the same
 # way. A Read of a file quoting a launch text carries no such field, so it forges nothing.
-# A launch is live until a later user-entry <task-notification> for that <task-id>
-# reaches a terminal <status>; the last event per id wins. A `completed` that CC marks
-# interim does not end it: its <note> says "background work of its own still running" (the
-# child stopped with its own background work running) or "will notify again" (late messages
-# resume it) — the two interim forms of CC 2.1.312's agent notification builder (close
-# review round 2, 2026-10-28; HP-099 addendum). Only the <note> is read: it is CC's fixed
-# text, while <result> carries the child's own words, which may quote either phrase (round 4). Only a row the harness marks
-# origin.kind "task-notification" is a notification: an agent prompt, a coordinator
-# message or any other user row QUOTING one (isMeta or not) releases nothing (close
-# review 2026-10-28; every genuine row on disk, CC 2.1.85-2.1.312, carries that origin).
-# HARNESS-FORMAT COUPLING: a renamed launch field makes every stop look final again
-# (today's pre-2026-10-27 behaviour); a change to the notification tags, the note wording
-# or that origin keeps the launch live, so the agent's record stays unclaimed (the residual
-# of an agent that is never resumed, decisions.md 2026-10-27). The interim note wording has
-# no structural twin in CC 2.1.312. scripts/verify-cc-leak-check-wording.sh pins every one
-# of these against the installed CC build and names a change at the first session on it.
+# A launch is live until a later terminal event for its id; the last event per id wins.
+# Three terminal events, read in two envelopes (2026-12-12):
+#   1. a <task-notification> for that <task-id> with a terminal <status>, in a row the harness
+#      marks as a notification: a type "user" row with origin.kind "task-notification" (its
+#      string content), or a type "attachment" row whose attachment is a queued_command with
+#      origin.kind "task-notification" (its .prompt). CC delivers most completions in a subagent
+#      transcript as the attachment (every such row on disk 2.1.285-2.1.346 carries the origin;
+#      22,619 rows); reading only user rows left 42 of 45 launch-bearing 2.1.34x transcripts
+#      ending live, so their agents were never checked.
+#   2. a TaskStop reply that is not is_error and whose toolUseResult object carries a string
+#      task_id (1,818 rows on disk, every one a TaskStop reply);
+#   3. a TaskStop reply recorded with no toolUseResult, its object only as JSON text in the
+#      tool_result content (56 successes on disk, 2.1.179-2.1.341), read only when the result
+#      answers an assistant tool_use named TaskStop, so another tool printing that JSON ends
+#      nothing. A failed stop is a string toolUseResult with is_error, and ends nothing.
+# Every non-error TaskStop reply ends the task, including CC's "may still be running: the machine
+# that runs it did not confirm the stop … no notice will come when it ends": no later event
+# follows, so waiting would mean the check never runs, while checking now still sees every
+# write made so far. A later resumedAgentId makes a stopped agent live again.
+# A `completed` that CC marks interim does not end a launch, in either envelope: its <note> says
+# "background work of its own still running" (the child stopped with its own background work
+# running) or "will notify again" (late messages resume it) — the two interim forms of CC
+# 2.1.312's agent notification builder (close review round 2, 2026-10-28; HP-099 addendum).
+# Only the <note> is read: it is CC's fixed text, while <result> carries the child's own words,
+# which may quote either phrase (round 4). A row without the notification origin — an agent
+# prompt, a coordinator message, a queued prompt the person typed — QUOTING a notification
+# releases nothing (close review 2026-10-28).
+# HARNESS-FORMAT COUPLING, and which way each change fails: a renamed launch field makes every
+# stop look final (an early check, the pre-2026-10-27 behaviour); a change to the notification
+# tags, the note wording, the origin marker, the attachment envelope or the TaskStop name or
+# task_id field leaves the launch live, so the agent's record is never claimed and the agent
+# is NEVER CHECKED — not a safe direction (decisions.md 2026-12-12). The interim note wording
+# has no structural twin. scripts/verify-cc-leak-check-wording.sh pins the JavaScript builds
+# and reports compiled builds (2.1.339 on) UNMEASURED; the transcript-replay brief
+# (.planning/backlog/2026-12-10-event-sample-replay-for-compiled-cc-builds.md) carries both
+# 2026-12-12 forms in its sample list.
 live_background_work() {
   jq -nrR '
     def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
+    def results: .message.content | select(type == "array") | .[] | select(type == "object" and .type == "tool_result");
     def launched:
-      select((.message.content | type) == "array"
-             and any(.message.content[]; type == "object" and .type == "tool_result"))
+      select(.type == "user" and any(results; true))
       | .toolUseResult | select(type == "object")
       | ((select(.status == "async_launched") | .agentId), .backgroundTaskId, .resumedAgentId)
       | select(type == "string" and . != "")
       | ["L", .];
+    def notices:
+      (select(.type == "user" and (.origin | type) == "object" and .origin.kind == "task-notification")
+       | .message.content | texts),
+      (select(.type == "attachment") | .attachment
+       | select(type == "object" and .type == "queued_command"
+                and (.origin | type) == "object" and .origin.kind == "task-notification")
+       | .prompt | texts);
     def notified:
-      select((.origin | type) == "object" and .origin.kind == "task-notification")
-      | .message.content | texts
+      notices
       | scan("<task-notification>[\\s\\S]*?</task-notification>") as $blk
       | $blk | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
       | select(length == 2 and (.[1] | test("^(completed|failed|killed|stopped)$")))
       | select(([$blk | capture("<note>(?<v>[^<]*)</note>") | .v] | first // ""
                 | contains("background work of its own still running") or contains("will notify again")) | not)
       | ["T", .[0]];
-    def events: select(type == "object" and .type == "user") | (launched, notified);
-    reduce (inputs | fromjson? // empty | events) as [$k, $id] ({}; .[$id] = ($k == "L"))
-    | to_entries[] | select(.value) | .key
+    def stop_calls:
+      select(.type == "assistant") | .message.content | select(type == "array") | .[]
+      | select(type == "object" and .type == "tool_use" and .name == "TaskStop")
+      | .id | strings | ["S", .];
+    def stopped:
+      select(.type == "user") as $row
+      | $row | results | select(.is_error != true) as $res
+      | if ($row.toolUseResult | type) == "object" then
+          ($row.toolUseResult.task_id | select(type == "string" and . != "") | ["T", .])
+        elif $row.toolUseResult == null then
+          ($res.tool_use_id | strings) as $call
+          | ($res.content | texts | fromjson? | select(type == "object") | .task_id
+             | select(type == "string" and . != "") | ["P", $call, .])
+        else empty end;
+    def events: select(type == "object") | (launched, notified, stop_calls, stopped);
+    reduce (inputs | fromjson? // empty | events) as $e ({live: {}, stops: {}};
+      if   $e[0] == "L" then .live[$e[1]] = true
+      elif $e[0] == "T" then .live[$e[1]] = false
+      elif $e[0] == "S" then .stops[$e[1]] = true
+      elif .stops[$e[1]] then .live[$e[2]] = false
+      else . end)
+    | .live | to_entries[] | select(.value) | .key
   ' "$1"
 }
 

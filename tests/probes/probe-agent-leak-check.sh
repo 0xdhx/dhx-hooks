@@ -29,7 +29,8 @@
 #   - malformed .meta.json (or missing required field per D-10) → DETECTION GAP
 #
 # Backs: docs/decisions.md 2026-04-19 agent-leak-check row + 2026-04-20
-#        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row.
+#        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
+#        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h]).
 # Companion: probe-worktree-write-guard.sh covers the top-level/Skill detector.
 #
 # Run: bash tests/probes/probe-agent-leak-check.sh
