@@ -243,6 +243,8 @@ H=$(new_home n2)
 { tool_use toolu_b13 Bash; bash_launch toolu_b13 bglu0002; } > "$(agents_dir "$H")/agent-anglw.jsonl"
 { NULS; dispatch "$(agents_dir "$H")/agent-anglw.jsonl" toolu_d4 worktree; NULS; user_notice bglu0002 completed
   NULS; user_notice aglu0300000001 completed 'Agent "probe agent" is waiting on its own background work'; } >> "$(parent_of "$H")"
+# the cache-hold ledger is appended on the same disk: a glued row there, and every row after it, is read
+{ NULS; printf '{"at":"%s","kind":"would-alert","task":"agent"}\n' "$T1"; printf '{"at":"%s","kind":"would-alert","task":"shell"}\n' "$T2"; } >> "$H/.local/state/dhx-cachehold/ledger.jsonl"
 run "$H" "${SINCE[@]}"
 ck $(( RC == 0 ? 0 : 1 )) "(n) rows a NUL block runs into: no finding (got $RC)"
 ck "$(has "$OUT" 'launch: 4 announcements, 0 not counted'; echo $?)" "(n) ... a glued announcement is counted by the second reader"
@@ -250,6 +252,7 @@ ck "$(has "$OUT" '0 counted launches with no announcement'; echo $?)" "(n) ... s
 ck "$(has "$OUT" 'stuck: 1 of 3 launch-bearing transcripts'; echo $?)" "(n) ... a glued terminal notice ends its launch"
 ck "$(has "$OUT" 'released by the parent recheck bglu0002'; echo $?)" "(n) ... a glued dispatching Agent call is found (worktree)"
 ck "$(has "$OUT" 'waiting: 2 waiting notices, the WAITING pattern matches 2'; echo $?)" "(n) ... a glued waiting notice is tested"
+ck "$(has "$OUT" 'held: held-task rows by kind · shell 2 · agent 1'; echo $?)" "(n) ... a glued ledger row, and the row after it, are counted"
 # a glued terminal neither hook function reads (a queued row for an async agent) is still MISREAD
 H=$(new_home n3)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home n3"; exit 1; }

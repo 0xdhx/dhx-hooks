@@ -507,7 +507,9 @@ fi
 
 # ---- measure 3c: held-task rows in the cache-hold ledger -------------------------------------------
 held=""
-[[ -r "$LEDGER" ]] && held=$(jq -r --arg s "$SINCE" 'select(type == "object" and (.at // "") >= $s and (.task | type) == "string") | .task' "$LEDGER" 2>/dev/null \
+# read line by line with the NUL strip: plain jq stops at the first row a NUL block runs into
+[[ -r "$LEDGER" ]] && held=$(jq -nrR --arg s "$SINCE" 'inputs | (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty
+  | select(type == "object" and (.at // "") >= $s and (.task | type) == "string") | .task' "$LEDGER" 2>/dev/null \
   | sort | uniq -c | sort -rn | awk '{printf "%s%s %s", sep, $2, $1; sep=" · "}')
 if [[ -z "$held" ]]; then
   echo "held: NOT MEASURED — no held-task row in ${LEDGER/#$HOME/~} since $SINCE"
