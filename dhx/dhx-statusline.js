@@ -28,7 +28,7 @@ try {
 } catch (e) { /* module absent → cc-novel segment stays inert */ }
 
 // cc-warning snooze (shared module — single source of truth for the snooze file
-// path/format/predicate). When `/dhx:statusline snooze cc <dur>` is active, the
+// path/format/predicate). When `/dhx:ack snooze cc <dur>` is active, the
 // cc version-drift cluster below collapses to a dim countdown token. try/catch
 // require so a missing module degrades to "no snooze" (warnings always show)
 // rather than throwing — fail-OPEN, since a snooze hides a real signal. See
@@ -1224,7 +1224,7 @@ function runStatusline() {
       : '';
 
     // --- cc-warning snooze: collapse the cc version-drift cluster ------------
-    // When `/dhx:statusline snooze cc <dur>` is active, the three cc version
+    // When `/dhx:ack snooze cc <dur>` is active, the three cc version
     // segments above (⬆ cc, ⚠ cc dev install, ⚠ cc-autoupd) collapse into ONE
     // DIM countdown token instead of vanishing — a quiet reminder that the
     // (deliberately-chosen, e.g. post-rollback) cc state still exists, plus the

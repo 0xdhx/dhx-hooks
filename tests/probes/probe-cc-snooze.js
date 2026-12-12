@@ -14,7 +14,7 @@
 //      is untouched (not asserted here — separate detector).
 //
 // Backs: docs/statusline-wrapper.md § "CC version-drift segments" (snooze
-// suppression) + the /dhx:statusline snooze subcommand. Integration probe per
+// suppression) + the /dhx:ack snooze subcommand. Integration probe per
 // tests/probes/README.md § "Integration probes" (module writer + renderer reader).
 //
 // Run: node tests/probes/probe-cc-snooze.js

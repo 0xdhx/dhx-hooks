@@ -128,7 +128,7 @@ module.exports = {
 };
 
 // --- CLI ---------------------------------------------------------------------
-// Invoked by /dhx:statusline snooze ... (the command strips the leading
+// Invoked by /dhx:ack snooze ... (the command strips the leading
 // `snooze` token and passes the rest here):
 //   cc <Xh|Xd|perma>   snooze the cc version-drift cluster
 //   cc clear | cc off  cancel an active snooze
@@ -149,10 +149,10 @@ if (require.main === module) {
     }
     const obj = readSnooze();
     if (st.perma) {
-      console.log(`${YEL}cc warnings snoozed permanently${RESET} ${DIM}(set ${obj && obj.set_at}). Clear with: /dhx:statusline snooze cc clear${RESET}`);
+      console.log(`${YEL}cc warnings snoozed permanently${RESET} ${DIM}(set ${obj && obj.set_at}). Clear with: /dhx:ack snooze cc clear${RESET}`);
     } else {
       const until = new Date(Number(obj.until));
-      console.log(`${YEL}cc warnings snoozed${RESET} — ${formatRemaining(st)} left, until ${until.toString().slice(0, 24)}. ${DIM}Clear: /dhx:statusline snooze cc clear${RESET}`);
+      console.log(`${YEL}cc warnings snoozed${RESET} — ${formatRemaining(st)} left, until ${until.toString().slice(0, 24)}. ${DIM}Clear: /dhx:ack snooze cc clear${RESET}`);
     }
   }
 
@@ -163,7 +163,7 @@ if (require.main === module) {
 
   if (target !== 'cc') {
     console.error(`${RED}Unknown snooze target "${argv[0]}". Only "cc" is supported.${RESET}`);
-    console.error(`${DIM}Usage: /dhx:statusline snooze cc <Xh|Xd|perma> | snooze cc clear | snooze status${RESET}`);
+    console.error(`${DIM}Usage: /dhx:ack snooze cc <Xh|Xd|perma> | snooze cc clear | snooze status${RESET}`);
     process.exit(2);
   }
 
@@ -185,7 +185,7 @@ if (require.main === module) {
     process.exit(0);
   } catch (e) {
     console.error(`${RED}${e.message}${RESET}`);
-    console.error(`${DIM}Usage: /dhx:statusline snooze cc <Xh|Xd|perma> | snooze cc clear | snooze status${RESET}`);
+    console.error(`${DIM}Usage: /dhx:ack snooze cc <Xh|Xd|perma> | snooze cc clear | snooze status${RESET}`);
     process.exit(2);
   }
 }
