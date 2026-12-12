@@ -16,7 +16,8 @@
 # since the last run's stamp, whatever build wrote it, so a notification that lands after the next
 # install is still read. No stamp: the last 7 days. --since <iso> overrides the window and never
 # writes the stamp (tests and one-off reads). The stamp is this script's only write:
-# ~/.local/state/dhx-consumer-replay/last-run, the run's start time, written only on exit 0, 1 or 4.
+# ~/.local/state/dhx-consumer-replay/last-run, the run's start time, written only when no reader
+# failed (an errored run would otherwise skip its unread window next time).
 #
 # MEASURES. Each prints NOT MEASURED when the window holds no sample for it, never a clean.
 #   stuck    the hook's own live_background_work, cut from the DEPLOYED copy
@@ -25,7 +26,9 @@
 #            transcript with a background launch. Each id it still calls live at the end is classed
 #            MISREAD when a terminal event for it (a final <task-notification>, a TaskStop or
 #            TaskOutput reply naming it) follows its last launch in the transcript or its parent
-#            session's transcript in a row that is not a quote, else `no terminal seen`. A quote is
+#            session's transcript in a row that is not a quote (interim wording read outside <result>;
+#            a reply naming the id must report a final status or answer a TaskStop, and not be an
+#            error), else `no terminal seen`. A quote is
 #            text inside the result of a tool that does not manage tasks (Read, Bash, Grep, ...) or
 #            an assistant's own text. A MISREAD is a finding; `no terminal seen` is listed, not a fault.
 #   launch   a second reader, written here and sharing no code with the hook, finds tool results
@@ -33,7 +36,8 @@
 #            moved to the background (ID:", an `async_launched` toolUseResult with the `agentId: `
 #            text) and compares, row by row, with the ids the extracted function counts as launched
 #            from that same row (the function run on the row alone). An announced id the function
-#            does not count is a LAUNCH MISMATCH: how a renamed launch field shows. Launches the
+#            does not count is a LAUNCH MISMATCH: how a renamed launch field shows; so is an
+#            `async_launched` row whose text names no id when the function counts nothing there. Launches the
 #            function counts with no announcement (resumes, wordings this reader does not know) are
 #            counted, not faulted. A Bash phrase counts only at the start of a line in the result's
 #            last lines (at most 3 newlines after it): CC writes it there, while quotes in command
@@ -41,10 +45,12 @@
 #            all at a line start, 18 quotes all mid-line).
 #   waiting  the cache-hold mod's WAITING pattern, copied from mods/cache-hold/hooks/subhold.ts at
 #            run time, over every notice block in the window (top-level and agent transcripts) whose
-#            text outside <result> carries "own background work". A block it fails is a finding.
-#   native   for the top-level sessions in the window, the share of
-#            ~/.cache/dhx/cache-telemetry/state-<sid>.json files carrying `native` (the statusline
-#            prompt_cache clock); none across a window that has state files is a finding.
+#            text outside <result> carries "own background work" (a phrase-bearing notice that no
+#            longer splits into such blocks is tested whole). A notice it fails is a finding.
+#   native   for the top-level sessions in the window that run the statusline (a state file, or
+#            an `"entrypoint":"cli"` transcript), the share whose
+#            ~/.cache/dhx/cache-telemetry/state-<sid>.json carries `native` (the statusline
+#            prompt_cache clock); none of them is a finding. Headless (sdk-cli) sessions do not count.
 #   held     held-task rows (rows with a `task`) in ~/.local/state/dhx-cachehold/ledger.jsonl since
 #            the window start, by task kind: reported, never a fault.
 #
@@ -65,7 +71,8 @@
 # EXIT
 #   0  every measure ran on samples and nothing was found
 #   1  a finding (MISREAD, LAUNCH MISMATCH, WAITING MISS, NATIVE ABSENT)
-#   2  the instrument could not run: an extraction failed, jq/node missing, no transcript root
+#   2  the instrument could not run: an extraction failed, a reader failed, jq/node missing, no
+#      transcript root
 #   3  usage
 #   4  nothing found, but a measure was NOT MEASURED (no sample in the window)
 # Precedence: 1 over 2 over 4 over 0; every line prints whatever the exit.
@@ -83,7 +90,7 @@ usage() { echo "usage: replay-cc-consumers.sh [--since <iso-8601>]" >&2; exit 3;
 SINCE="" EXPLICIT=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --since) [[ $# -ge 2 ]] || usage; SINCE="$2"; EXPLICIT=1; shift 2 ;;
+    --since) [[ $# -ge 2 && -n "${2//[[:space:]]/}" ]] || usage; SINCE="$2"; EXPLICIT=1; shift 2 ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
     *) usage ;;
   esac
@@ -95,7 +102,8 @@ WHY=""
 if [[ $EXPLICIT -eq 1 ]]; then
   s=$(date -u -d "$SINCE" +%s 2>/dev/null) || { echo "replay-cc-consumers: --since '$SINCE' is not a date" >&2; exit 3; }
   WHY="--since"
-elif [[ -s "$STAMP" ]] && s=$(date -u -d "$(head -1 "$STAMP")" +%s 2>/dev/null); then
+elif [[ -s "$STAMP" ]] && st_line=$(head -1 "$STAMP") && [[ -n "${st_line//[[:space:]]/}" ]] \
+     && s=$(date -u -d "$st_line" +%s 2>/dev/null); then
   WHY="since the last run"
 else
   [[ -e "$STAMP" ]] && echo "replay-cc-consumers: stamp $STAMP unreadable; reading 7 days" >&2
@@ -120,7 +128,7 @@ finish() {  # print the slot, write the stamp, exit
   else slot="ok"; rc=0; fi
   [[ ${#FINDINGS[@]} -gt 0 && ${#ERRORS[@]} -gt 0 ]] && slot="$slot · ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"
   echo "consumer replay: $slot"
-  if [[ $EXPLICIT -eq 0 && $rc -ne 2 ]]; then
+  if [[ $EXPLICIT -eq 0 && ${#ERRORS[@]} -eq 0 ]]; then
     mkdir -p "$(dirname "$STAMP")" && printf '%s\n' "$NOW_ISO" > "$STAMP.tmp.$$" && mv -f "$STAMP.tmp.$$" "$STAMP" \
       || echo "replay-cc-consumers: could not write the stamp $STAMP" >&2
   fi
@@ -164,15 +172,15 @@ def texts: if type == "string" then . elif type == "array" then (.[] | select(ty
 def tail_ok($t; $end): ($t[$end:] | [match("\n"; "g")] | length) <= 3;
 inputs as $l | input_line_number as $n
 | ($l | fromjson? // null) | select(type == "object" and .type == "user") as $r
-| [$r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_result") | .content | texts] as $parts
-| select($parts | length > 0)
-| ($parts | join("\n")) as $t
-| ( ( $t | match("(?:^|\n)Command running in background with ID: ([A-Za-z0-9_-]+)"; "g")
-      | select(tail_ok($t; .offset + .length)) | ["A", $n, .captures[0].string, "running"] ),
-    ( $t | match("(?:^|\n)Command was moved to the background \\(ID: ([A-Za-z0-9_-]+)"; "g")
-      | select(tail_ok($t; .offset + .length)) | ["A", $n, .captures[0].string, "moved"] ),
+| [$r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_result")
+   | [.content | texts] | join("\n")] as $parts
+| ( ( $parts[] as $t
+      | ( ( $t | match("(?:^|\n)Command running in background with ID: ([A-Za-z0-9_-]+)"; "g")
+            | select(tail_ok($t; .offset + .length)) | ["A", $n, .captures[0].string, "running"] ),
+          ( $t | match("(?:^|\n)Command was moved to the background \\(ID: ([A-Za-z0-9_-]+)"; "g")
+            | select(tail_ok($t; .offset + .length)) | ["A", $n, .captures[0].string, "moved"] ) ) ),
     ( $r.toolUseResult | select(type == "object" and .status == "async_launched")
-      | ([$t | match("agentId: ([A-Za-z0-9_-]+)") | .captures[0].string] | first // "?") as $id
+      | ([$parts[] | match("agentId: ([A-Za-z0-9_-]+)") | .captures[0].string] | first // "?") as $id
       | ["A", $n, $id, "async"] ) )
 | map(tostring) | join("\u001f")
 JQ
@@ -183,7 +191,14 @@ def texts: if type == "string" then . elif type == "array" then (.[] | select(ty
 def final_block($id): scan("<task-notification>[\\s\\S]*?</task-notification>")
   | select(contains("<task-id>" + $id + "</task-id>"))
   | select(test(">(completed|failed|killed|stopped)<"))
-  | select(test("background work of its own still running|will notify again") | not);
+  | select(gsub("<result>[\\s\\S]*?</result>"; "") | test("background work of its own still running|will notify again") | not);
+def res_of($r; $p):
+  if ($p[0] == "message" and $p[1] == "content" and ($p[2] | type) == "number")
+  then ($r.message.content[$p[2]] | if type == "object" and .type == "tool_result" then . else null end)
+  elif $p[0] == "toolUseResult"
+  then ([$r.message.content | if type == "array" then .[] else empty end | select(type == "object" and .type == "tool_result")] | first)
+  else null end;
+def terminal_status: (.status | strings // "") | test("^(completed|failed|killed|stopped)$");
 def tool_of($r; $p):
   if ($p[0] == "message" and $p[1] == "content" and ($p[2] | type) == "number")
   then ($r.message.content[$p[2]] | if type == "object" and .type == "tool_result" then .tool_use_id else null end)
@@ -199,14 +214,19 @@ reduce (inputs | . as $l | (fromjson? // null) | select(type == "object") | {r: 
   | .names as $names
   | ($r.timestamp // "") as $ts
   | .hits += [ $want | to_entries[] | .key as $id | .value as $after
-      | select($x.l | contains($id)) | select($ts > $after)
+      | select($x.l | contains($id)) | select($ts >= $after)
       | ( ( $r | paths(strings) as $p | ($r | getpath($p)) as $s | select($s | contains($id))
-            | (([$s | final_block($id)] | length > 0) or ([$s | fromjson? | objects | select((.task_id // .taskId) == $id)] | length > 0))
+            | ($names[tool_of($r; $p) // ""] // "") as $tool
+            | ((res_of($r; $p) // {}) | .is_error == true) as $failed
+            | (([$s | final_block($id)] | length > 0)
+               or ($failed | not) and ([$s | fromjson? | objects | select((.task_id // .taskId) == $id)
+                                        | select(terminal_status or $tool == "TaskStop")] | length > 0))
             | select(.) | $p ),
           ( select($r.type == "user") | $r | paths(objects) as $p | ($r | getpath($p)) as $o
             | select($p[0] == "toolUseResult" and (($o.task_id // $o.taskId) == $id))
+            | select((res_of($r; $p) // {}) | .is_error != true)
             | ($names[tool_of($r; $p) // ""] // "") as $tool
-            | select(($o.status // "" | test("^(completed|failed|killed|stopped)$")) or $tool == "TaskStop")
+            | select(($o | terminal_status) or $tool == "TaskStop")
             | $p ) )
       | . as $p
       | (tool_of($r; $p)) as $tuid
@@ -242,15 +262,21 @@ if [[ -n "$FN" ]]; then
     # compare row by row
     while IFS=$'\x1f' read -r kind n id form; do
       [[ "$kind" == A ]] || continue
-      if [[ "$id" == "?" ]]; then N_UNREAD=$((N_UNREAD + 1)); continue; fi
-      if ! awk -F'\t' -v n="$n" -v id="$id" '$2 == n && $3 == id {found=1} END {exit !found}' "$TMP/f.rows"; then
-        N_MISMATCH=$((N_MISMATCH + 1))
-        counted=$(awk -F'\t' -v n="$n" '$2 == n {printf "%s%s", sep, $3; sep=","}' "$TMP/f.rows")
-        printf '  MISMATCH %s announced (%s) at %s:%s · the function counts %s\n' "$id" "$form" "$rel" "$n" "${counted:-nothing}" >> "$TMP/mismatch.out"
+      if [[ "$id" == "?" ]]; then
+        # an async launch whose text names no agentId: a mismatch only when the function counts
+        # nothing on that row (then neither reader has an id); otherwise the ids cannot be compared
+        if awk -F'\t' -v n="$n" '$2 == n {found=1} END {exit !found}' "$TMP/f.rows"; then
+          N_UNREAD=$((N_UNREAD + 1)); continue
+        fi
+      elif awk -F'\t' -v n="$n" -v id="$id" '$2 == n && $3 == id {found=1} END {exit !found}' "$TMP/f.rows"; then
+        continue
       fi
+      N_MISMATCH=$((N_MISMATCH + 1))
+      counted=$(awk -F'\t' -v n="$n" '$2 == n {printf "%s%s", sep, $3; sep=","}' "$TMP/f.rows")
+      printf '  MISMATCH %s announced (%s) at %s:%s · the function counts %s\n' "$id" "$form" "$rel" "$n" "${counted:-nothing}" >> "$TMP/mismatch.out"
     done < "$TMP/a.rows"
     N_UNANN=$((N_UNANN + $(awk -F'\t' 'FILENAME == ARGV[1] {split($0, p, "\037"); a[p[2] "\t" p[3]] = 1; next} !(($2 "\t" $3) in a)' "$TMP/a.rows" "$TMP/f.rows" | wc -l)))
-    [[ $nf -gt 0 ]] || continue
+    [[ $nf -gt 0 || $na -gt 0 ]] || continue
     N_LAUNCH_T=$((N_LAUNCH_T + 1))
     live=$(live_background_work "$f") || { err "live_background_work failed on $rel"; continue; }
     [[ -n "$live" ]] || continue
@@ -291,7 +317,7 @@ if [[ -z "$FN" ]]; then
   echo "launch: ERROR — the function could not be cut out"
 else
   if [[ $N_LAUNCH_T -eq 0 ]]; then
-    echo "stuck: NOT MEASURED — no window transcript has a background launch the function counts"
+    echo "stuck: NOT MEASURED — no window transcript has a background launch"
     UNMEASURED+=("stuck")
   else
     echo "stuck: $N_STUCK_T of $N_LAUNCH_T launch-bearing transcripts end with an id the shipped function calls live · MISREAD $N_MISREAD · no terminal seen $N_NOTERM"
@@ -302,7 +328,7 @@ else
     echo "launch: NOT MEASURED — no tool result in the window announces a background id"
     UNMEASURED+=("launch")
   else
-    echo "launch: $N_ANN announced ids, $N_MISMATCH not counted by the function · $N_UNREAD async launches without a readable agentId · $N_UNANN counted launches with no announcement (resumes, other wordings)"
+    echo "launch: $N_ANN announcements, $N_MISMATCH not counted by the function · $N_UNREAD async launches without a readable agentId (the function counts one there) · $N_UNANN counted launches with no announcement (resumes, other wordings)"
     cat "$TMP/mismatch.out"
     [[ $N_MISMATCH -gt 0 ]] && FINDINGS+=("LAUNCH MISMATCH $N_MISMATCH")
   fi
@@ -315,7 +341,8 @@ inputs as $l | input_line_number as $n | ($l | fromjson? // null) | select(type 
 | ( (select(.type == "user" and (.origin | type) == "object" and .origin.kind == "task-notification") | [.message.content | texts] | join("\n")),
     (select(.type == "attachment") | .attachment | select(type == "object" and .type == "queued_command"
        and (.origin | type) == "object" and .origin.kind == "task-notification") | [.prompt | texts] | join("\n")) )
-| scan("<task-notification>[\\s\\S]*?</task-notification>")
+| . as $text
+| ([scan("<task-notification>[\\s\\S]*?</task-notification>")] | if length > 0 then .[] else $text end)
 | select(gsub("<result>[\\s\\S]*?</result>"; "") | contains("own background work"))
 | [($n | tostring), .] | @json
 JQ
@@ -352,21 +379,24 @@ case "$wres" in
 esac
 
 # ---- measure 3b: the statusline's native cache clock ------------------------------------------------
-n_state=0 n_native=0 n_nostate=0
+n_state=0 n_native=0 n_nostate=0 n_cli_nostate=0
 while IFS= read -r -d '' f; do
   sid=$(basename "$f" .jsonl); st="$TELE/state-$sid.json"
   if [[ -f "$st" ]]; then
     n_state=$((n_state + 1))
     jq -e 'type == "object" and has("native")' "$st" >/dev/null 2>&1 && n_native=$((n_native + 1))
+  elif LC_ALL=C grep -m1 -qF '"entrypoint":"cli"' -- "$f" 2>/dev/null; then
+    n_cli_nostate=$((n_cli_nostate + 1))   # an interactive session runs the statusline: it should have one
   else
-    n_nostate=$((n_nostate + 1))
+    n_nostate=$((n_nostate + 1))           # headless (sdk-cli) sessions run no statusline
   fi
 done < "$TMP/sessions"
-if [[ $n_state -eq 0 ]]; then
-  echo "native: NOT MEASURED — no window session has a cache-telemetry state file ($n_nostate sessions without one)"
+n_pop=$((n_state + n_cli_nostate))
+if [[ $n_pop -eq 0 ]]; then
+  echo "native: NOT MEASURED — no window session runs the statusline ($n_nostate headless sessions)"
   UNMEASURED+=("native")
 else
-  echo "native: $n_native of $n_state window sessions' state files carry native ($n_nostate sessions have no state file)"
+  echo "native: $n_native of $n_pop statusline sessions carry native ($n_cli_nostate interactive sessions have no state file; $n_nostate headless sessions not counted)"
   [[ $n_native -eq 0 ]] && FINDINGS+=("NATIVE ABSENT")
 fi
 

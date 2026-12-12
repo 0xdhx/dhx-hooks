@@ -7,18 +7,22 @@
 #
 # Guards output quality: a wrong verdict delivered as right. Invariants, one cell each:
 #   (a) a launch whose only terminal event is in a form the extracted function does not read (the
-#       final notice delivered to the parent session) is MISREAD, exit 1; a terminal seen only inside
-#       a Read result is a quote, `no terminal seen`, never MISREAD;
+#       final notice delivered to the parent session) is MISREAD, exit 1, even when its <result> quotes
+#       interim wording; a terminal seen only inside a Read result is a quote, and a task reply naming
+#       the id as still running is no terminal: both `no terminal seen`, never MISREAD;
 #   (b) a clean window (launch + terminal, an announcement the function counts, a waiting notice the
 #       pattern matches, a state file with native, a held-task row) is exit 0, slot ok, with the
 #       counts the fixture implies; a launch phrase quoted mid-line in command output is no mismatch;
 #   (c) an empty window prints NOT MEASURED for every measure and exits 4, never 0;
 #   (d) a background-id announcement with no launch the function counts (the toolUseResult-less row
-#       seen on disk) is a LAUNCH MISMATCH, exit 1;
-#   (e) a waiting notice the WAITING pattern fails is a WAITING MISS, exit 1;
-#   (f) state files without native are NATIVE ABSENT, exit 1;
+#       seen on disk), or an async launch neither reader names an id for, is a LAUNCH MISMATCH, exit 1;
+#   (e) a waiting notice the WAITING pattern fails is a WAITING MISS, exit 1, also when its block
+#       tags were renamed;
+#   (f) statusline sessions with no native (a state file without it, or no state file at all for an
+#       interactive session) are NATIVE ABSENT, exit 1;
 #   (g) a function or pattern that cannot be cut out is exit 2 with ERROR, never a clean;
-#   (h) a run without --since writes the stamp; a --since run leaves it untouched.
+#   (h) a run without --since writes the stamp; a --since run, or a run where a reader failed, leaves
+#       it untouched.
 # Every cell reads its own fixture under a mktemp HOME; the real stamp, transcripts and ledger are
 # never read. The extracted function is the one in this checkout's dhx/dhx-agent-leak-check.sh, copied
 # to where the script reads the deployed copy.
@@ -30,7 +34,7 @@
 #
 # SAFE_FOR_LIVE: yes   (fixtures under mktemp; HOME is redirected for every run of the subject)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes   (1.2–3.3 s wall, measured 2026-12-12)
+# HERMETIC_TIER: yes   (2.8 s wall, ~3.1 CPU-s, measured 2026-12-12)
 
 set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -79,6 +83,14 @@ quoted_in_result() {  # <tool_use_id> <text>
   jq -nc --arg u "$1" --arg t "$2" --arg ts "$T3" '{type: "user", timestamp: $ts, message: {content: [{type: "tool_result", tool_use_id: $u, content: $t}]}, toolUseResult: {stdout: $t}}'
 }
 
+raw_user() {  # <json text for .message.content> [origin] -> a user row; origin "" = none
+  if [[ -n "${2:-}" ]]; then
+    jq -nc --arg t "$1" --arg ts "$T2" --arg o "$2" '{type: "user", timestamp: $ts, origin: {kind: $o}, message: {role: "user", content: $t}}'
+  else
+    jq -nc --arg t "$1" --arg ts "$T2" '{type: "user", timestamp: $ts, message: {role: "user", content: $t}}'
+  fi
+}
+
 # ---- fixture ---------------------------------------------------------------------------------------
 new_home() {  # <name> -> prints the HOME path; the clean base fixture, every measure sampled
   local h="$TMP/$1" p
@@ -97,7 +109,8 @@ new_home() {  # <name> -> prints the HOME path; the clean base fixture, every me
   } > "$p/$SID/subagents/agent-aclean.jsonl"
   user_notice aclean0300000001 completed 'Agent "probe agent" is waiting on its own background work' > "$p/$SID.jsonl"
   printf '{"v":1,"native":{"exp":1797099419,"req":7}}\n' > "$h/.cache/dhx/cache-telemetry/state-$SID.json"
-  printf '{"at":"2026-12-12T10:00:00.000Z","session":"%s","kind":"would-alert","task":"shell"}\n' "$SID" > "$h/.local/state/dhx-cachehold/ledger.jsonl"
+  # the ledger row is stamped now, so a run on the 7-day default window still reads it next month
+  printf '{"at":"%s","session":"%s","kind":"would-alert","task":"shell"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$SID" > "$h/.local/state/dhx-cachehold/ledger.jsonl"
   echo "$h"
 }
 agents_dir() { echo "$1/.ccs/shared/context-groups/default/projects/-probe/$SID/subagents"; }
@@ -120,7 +133,7 @@ run "$H" "${SINCE[@]}"
 ck $(( RC == 0 ? 0 : 1 )) "(b) clean window exits 0 (got $RC)"
 ck "$(has "$OUT" 'consumer replay: ok'; echo $?)" "(b) slot ok"
 ck "$(has "$OUT" 'stuck: 0 of 1 launch-bearing transcripts'; echo $?)" "(b) stuck: 0 of 1, both launches ended"
-ck "$(has "$OUT" 'launch: 2 announced ids, 0 not counted'; echo $?)" "(b) launch: both announcements counted, the mid-line quote is none"
+ck "$(has "$OUT" 'launch: 2 announcements, 0 not counted'; echo $?)" "(b) launch: both announcements counted, the mid-line quote is none"
 ck "$(has "$OUT" 'waiting: 1 waiting notices, the WAITING pattern matches 1, misses 0'; echo $?)" "(b) waiting notice matched"
 ck "$(has "$OUT" 'native: 1 of 1'; echo $?)" "(b) native present"
 ck "$(has "$OUT" 'held: held-task rows by kind · shell 1'; echo $?)" "(b) held-task row reported"
@@ -145,6 +158,21 @@ ck $(( RC == 0 ? 0 : 1 )) "(a) a terminal quoted in a Read result is no finding 
 ck "$(has "$OUT" 'no terminal seen bquo0001'; echo $?)" "(a) ... the id is listed as no terminal seen"
 ck "$(has "$OUT" 'quoted only, in: Read'; echo $?)" "(a) ... with the quote named"
 
+H=$(new_home a3)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a3"; exit 1; }
+{ tool_use toolu_b5 Bash; bash_launch toolu_b5 bres0001; } > "$(agents_dir "$H")/agent-ares.jsonl"
+raw_user "$(printf '<task-notification>\n<task-id>bres0001</task-id>\n<status>completed</status>\n<summary>done</summary>\n<result>the log said it will notify again</result>\n</task-notification>')" task-notification >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'MISREAD bres0001'; echo $?)" "(a) interim wording quoted inside <result> does not hide a final notice"
+
+H=$(new_home a4)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a4"; exit 1; }
+{ tool_use toolu_b6 Bash; bash_launch toolu_b6 brun0001; tool_use toolu_o1 TaskOutput
+  quoted_in_result toolu_o1 '{"task_id":"brun0001","status":"running"}'; } > "$(agents_dir "$H")/agent-arun.jsonl"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 0 ? 0 : 1 )) "(a) a task reply reporting the id still running is no terminal (got $RC)"
+ck "$(has "$OUT" 'no terminal seen brun0001'; echo $?)" "(a) ... the id is listed as no terminal seen"
+
 # ---- (c) empty window --------------------------------------------------------------------------------
 H="$TMP/c"; mkdir -p "$H/.ccs/shared/context-groups/default/projects" "$H/.local/share/dhx-guards/current/dhx"
 cp "$REPO/dhx/dhx-agent-leak-check.sh" "$H/.local/share/dhx-guards/current/dhx/"
@@ -165,6 +193,15 @@ ck $(( RC == 1 ? 0 : 1 )) "(d) an announced id the function does not count exits
 ck "$(has "$OUT" 'MISMATCH bnul0001 announced (running)'; echo $?)" "(d) the mismatch names the id and form"
 ck "$(has "$OUT" 'consumer replay: LAUNCH MISMATCH 1'; echo $?)" "(d) slot LAUNCH MISMATCH 1"
 
+H=$(new_home d2)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home d2"; exit 1; }
+{ tool_use toolu_a2 Agent
+  jq -nc --arg ts "$T1" '{type: "user", timestamp: $ts, message: {content: [{type: "tool_result", tool_use_id: "toolu_a2", content: "Launched."}]}, toolUseResult: {status: "async_launched", agent_ref: "x"}}'
+} > "$(agents_dir "$H")/agent-anoid.jsonl"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 1 ? 0 : 1 )) "(d) an async launch neither reader can name an id for exits 1 (got $RC)"
+ck "$(has "$OUT" 'MISMATCH ? announced (async)'; echo $?)" "(d) ... reported as a mismatch"
+
 # ---- (e) waiting notice the pattern fails ----------------------------------------------------------
 H=$(new_home e)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home e"; exit 1; }
@@ -174,6 +211,12 @@ ck $(( RC == 1 ? 0 : 1 )) "(e) a reworded waiting notice exits 1 (got $RC)"
 ck "$(has "$OUT" 'misses 1'; echo $?)" "(e) the miss is counted"
 ck "$(has "$OUT" 'consumer replay: WAITING MISS 1'; echo $?)" "(e) slot WAITING MISS 1"
 
+H=$(new_home e2)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home e2"; exit 1; }
+raw_user "$(printf '<task-note>\n<task-id>aclean0500000001</task-id>\n<summary>Agent "probe agent" is waiting on its own background work</summary>\n</task-note>')" task-notification >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'consumer replay: WAITING MISS 1'; echo $?)" "(e) a waiting notice whose block tags were renamed is still tested, and missed"
+
 # ---- (f) native absent -----------------------------------------------------------------------------
 H=$(new_home f)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home f"; exit 1; }
@@ -181,6 +224,13 @@ printf '{"v":1}\n' > "$H/.cache/dhx/cache-telemetry/state-$SID.json"
 run "$H" "${SINCE[@]}"
 ck $(( RC == 1 ? 0 : 1 )) "(f) no state file with native exits 1 (got $RC)"
 ck "$(has "$OUT" 'consumer replay: NATIVE ABSENT'; echo $?)" "(f) slot NATIVE ABSENT"
+
+H=$(new_home f2)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home f2"; exit 1; }
+rm -f "$H/.cache/dhx/cache-telemetry/state-$SID.json"
+jq -c '. + {entrypoint: "cli"}' "$(parent_of "$H")" > "$TMP/f2.jsonl" && mv "$TMP/f2.jsonl" "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'consumer replay: NATIVE ABSENT'; echo $?)" "(f) an interactive session with no state file at all is NATIVE ABSENT, not NOT MEASURED"
 
 # ---- (g) extraction failures are loud ---------------------------------------------------------------
 H=$(new_home g)
@@ -209,6 +259,12 @@ run "$H" "${SINCE[@]}"
 ck "$(grep -qx '2026-01-01T00:00:00Z' "$ST"; echo $?)" "(h) a --since run leaves the stamp untouched"
 run "$H"
 ck "$(has "$OUT" 'since 2026-01-01T00:00:00Z (since the last run)'; echo $?)" "(h) the next run reads from the stamp"
+printf '2026-01-01T00:00:00Z\n' > "$ST"
+printf '{"v":1}\n' > "$H/.cache/dhx/cache-telemetry/state-$SID.json"
+sed -i 's/^live_background_work() {$/live_background_work_renamed() {/' "$H/.local/share/dhx-guards/current/dhx/dhx-agent-leak-check.sh"
+run "$H"
+ck $(( RC == 1 ? 0 : 1 )) "(h) a finding beside a reader error still exits 1 (got $RC)"
+ck "$(grep -qx '2026-01-01T00:00:00Z' "$ST"; echo $?)" "(h) ... and the stamp does not move, so the unread window is read next time"
 
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
