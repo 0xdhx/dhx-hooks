@@ -88,10 +88,13 @@ echo "PASS: 1"'
 sh_case unit/probe-hollow.sh 'true'
 # An explicit template inside the writable clone escapes a read-only /tmp; pass R must fail it too,
 # by PATH and by absolute path (close-review round 1 of the cross-repo audit brief, 2026-10-15).
+# Where the mktemp succeeds (pass T and M, by design) the case exits 0: a non-zero exit there would be
+# a traced pass stopping early, UNVERIFIED since 2026-12-12. A pass-R leak is still caught twice: the
+# case reads RED (exit 0 after a traced mktemp) and the MKTEMP_SUCCEEDED check below finds R.log's marker.
 sh_case unit/probe-pwd-mktemp.sh 'D=$(mktemp -d "$PWD/.alloc.XXXXXX" 2>/dev/null) || { echo "FAIL fixture setup: mktemp failed"; exit 1; }
-echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 3'
+echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 0'
 sh_case unit/probe-abs-mktemp.sh 'D=$(/usr/bin/mktemp -d "$PWD/.alloc.XXXXXX" 2>/dev/null) || { echo "FAIL fixture setup: mktemp failed"; exit 1; }
-echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 3'
+echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 0'
 # A write to a git-ignored path is still a write into the checkout (same review).
 sh_case unit/probe-ignored-write.sh 'mkdir -p ignored && echo leak > ignored/leaked.txt
 echo "FAIL: wrote an ignored file"; exit 1'
