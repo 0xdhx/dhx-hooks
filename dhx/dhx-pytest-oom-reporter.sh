@@ -39,8 +39,10 @@
 # in journald's socket is not missed: the common capped call costs two journal
 # queries, one ~8 ms unit lookup and one 50 ms pause. A `Failed with result` record
 # ends it at once. Only a scope still loaded (a backgrounded child running in it)
-# retries: at most 10 queries 50 ms apart, ~0.6 s, then silence. `run_in_background` calls are skipped outright: their PostToolUse fires
-# before the work ends, so no answer exists yet.
+# retries: at most 10 queries 50 ms apart, ~0.6 s, then silence. A cap never
+# applied has no scope to find, so it reads as ended: silence either way.
+# `run_in_background` calls are skipped outright: their PostToolUse fires before
+# the work ends, so no answer exists yet.
 #
 # COST on every other Bash call: a `read` builtin and one `case` — no fork — before
 # the exit (the payload must contain the helper's rewrite prefix to go further).
