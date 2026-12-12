@@ -110,8 +110,8 @@ echo '{}' > "$H/.claude/settings.json"
 export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_WORKER_STATE="$T/wstate"
 export DHX_WORKER_NO_SYSTEMD=1 DHX_WORKER_JOBS=3 DHX_DEPLOY_PROBE_JOBS=3
 export GIT_AUTHOR_NAME=p GIT_AUTHOR_EMAIL=p@invalid GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=p@invalid
-for f in scripts/deploy-dhx-hooks.sh scripts/lib/dhx-delivery.sh scripts/run-probes.sh scripts/tier-run.sh \
-         scripts/sealed-run.sh scripts/hooks/dhx-deploy-trigger.sh dhx/dhx-cgroup-cap.sh scripts/verify-hooks.sh; do
+for f in scripts/deploy-dhx-hooks.sh scripts/lib/dhx-delivery.sh scripts/run-probes.sh scripts/lib/probe-budget.sh \
+         scripts/tier-run.sh scripts/sealed-run.sh scripts/hooks/dhx-deploy-trigger.sh dhx/dhx-cgroup-cap.sh scripts/verify-hooks.sh; do
   cp -p "$REAL/$f" "$R/$f" || { echo "FAIL fixture setup: copy $f"; exit 1; }
 done
 printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\necho ok\n' > "$R/dhx/dhx-x.sh"; chmod +x "$R/dhx/dhx-x.sh"

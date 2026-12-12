@@ -650,8 +650,10 @@ attempt() {
     bash -c "$WORKER_TIER_CMD" _ "$REPO" "$sha" "$dir" "$prog" > "$dir/run.log" 2>&1 8>&- 9>&-; rc=$?
   else
     # The VALIDATED copy judges (run-probes.sh RUN_PROBES_REPO; F1's base-snapshot rule for the worker):
-    # copied out first, because inside the jail the delivery folder shows the candidate.
-    if ! { mkdir -p "$dir/runner" && cp "$SELF_ROOT/scripts/run-probes.sh" "$SELF_ROOT/scripts/tier-run.sh" "$dir/runner/"; }; then
+    # copied out first, because inside the jail the delivery folder shows the candidate. run-probes.sh
+    # sources lib/probe-budget.sh beside itself (2026-12-12), so the lib goes with it, from the same tree.
+    if ! { mkdir -p "$dir/runner/lib" && cp "$SELF_ROOT/scripts/run-probes.sh" "$SELF_ROOT/scripts/tier-run.sh" "$dir/runner/" \
+           && cp "$SELF_ROOT/scripts/lib/probe-budget.sh" "$dir/runner/lib/"; }; then
       kill "$hb" 2>/dev/null; log "attempt: cannot copy the validated runner"; return 1
     fi
     bash "$SELF_ROOT/scripts/sealed-run.sh" --primary "$REPO" --commit "$sha" -- \
