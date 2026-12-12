@@ -6,9 +6,12 @@
 # transcripts (.planning/backlog/2026-12-10-event-sample-replay-for-compiled-cc-builds.md, W4).
 #
 # Guards output quality: a wrong verdict delivered as right. Invariants, one cell each:
-#   (a) a launch whose only terminal event is in a form the extracted function does not read (the
-#       final notice delivered to the parent session) is MISREAD, exit 1, even when its <result> quotes
-#       interim wording; a terminal seen only inside a Read result is a quote, and a task reply naming
+#   (a) a launch whose only terminal is in the parent transcript, in a form the hook's parent
+#       recheck (launch_info + parent_witnesses) reads, is no finding: released for a worktree
+#       dispatch, parent-witnessed for a plain one; an agent with a second, unwitnessed live id is
+#       held; one in a form
+#       neither function reads (a queued row for an async agent) is MISREAD, exit 1, even when its
+#       <result> quotes interim wording; a terminal seen only inside a Read result is a quote, and a task reply naming
 #       the id as still running is no terminal: both `no terminal seen`, never MISREAD;
 #   (b) a clean window (launch + terminal, an announcement the function counts, a waiting notice the
 #       pattern matches, a state file with native, a held-task row) is exit 0, slot ok, with the
@@ -20,9 +23,12 @@
 #       tags were renamed;
 #   (f) statusline sessions with no native (a state file without it, or no state file at all for an
 #       interactive session) are NATIVE ABSENT, exit 1;
-#   (g) a function or pattern that cannot be cut out is exit 2 with ERROR, never a clean;
+#   (g) a function (live_background_work, parent_witnesses) or pattern that cannot be cut out is
+#       exit 2 with ERROR, never a clean, also beside an independent finding;
 #   (h) a run without --since writes the stamp; a --since run, or a run where a reader failed, leaves
-#       it untouched.
+#       it untouched;
+#   (w) an agent transcript whose parent session moved after the stamp is read again and joined to
+#       the parent's late terminal; an unreadable directory under the root is exit 2, stamp kept.
 # Every cell reads its own fixture under a mktemp HOME; the real stamp, transcripts and ledger are
 # never read. The extracted function is the one in this checkout's dhx/dhx-agent-leak-check.sh, copied
 # to where the script reads the deployed copy.
@@ -34,7 +40,7 @@
 #
 # SAFE_FOR_LIVE: yes   (fixtures under mktemp; HOME is redirected for every run of the subject)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes   (2.8 s wall, ~3.1 CPU-s, measured 2026-12-12)
+# HERMETIC_TIER: yes   (6.0 s wall, ~6.8 CPU-s, measured 2026-12-12)
 
 set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -83,6 +89,15 @@ quoted_in_result() {  # <tool_use_id> <text>
   jq -nc --arg u "$1" --arg t "$2" --arg ts "$T3" '{type: "user", timestamp: $ts, message: {content: [{type: "tool_result", tool_use_id: $u, content: $t}]}, toolUseResult: {stdout: $t}}'
 }
 
+dispatch() {  # <agent file> <dispatch tool_use_id> <worktree|plain> -> meta.json beside it + the parent's Agent call
+  local iso='{}'
+  [[ "$3" == worktree ]] && iso='{"isolation":"worktree"}'
+  printf '{"agentType":"general-purpose","toolUseId":"%s"}\n' "$2" > "${1%.jsonl}.meta.json"
+  jq -nc --arg id "$2" --argjson in "$iso" --arg ts "$T0" '{type: "assistant", timestamp: $ts, message: {content: [{type: "tool_use", id: $id, name: "Agent", input: $in}]}}'
+}
+queued_row() {  # <text> -> CC's session queue log row (the parent recheck reads it for a Bash launch)
+  jq -nc --arg t "$1" --arg ts "$T3" '{type: "queue-operation", operation: "enqueue", timestamp: $ts, content: $t}'
+}
 raw_user() {  # <json text for .message.content> [origin] -> a user row; origin "" = none
   if [[ -n "${2:-}" ]]; then
     jq -nc --arg t "$1" --arg ts "$T2" --arg o "$2" '{type: "user", timestamp: $ts, origin: {kind: $o}, message: {role: "user", content: $t}}'
@@ -138,16 +153,50 @@ ck "$(has "$OUT" 'waiting: 1 waiting notices, the WAITING pattern matches 1, mis
 ck "$(has "$OUT" 'native: 1 of 1'; echo $?)" "(b) native present"
 ck "$(has "$OUT" 'held: held-task rows by kind · shell 1'; echo $?)" "(b) held-task row reported"
 
-# ---- (a) misread, and a quote that is not one ------------------------------------------------------
+# ---- (a) misread, and what is not one ------------------------------------------------------------
+# (i) a terminal only in the parent transcript, in a form the hook's parent recheck reads: released
 H=$(new_home a)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a"; exit 1; }
 { tool_use toolu_b2 Bash; bash_launch toolu_b2 bmis0001; } > "$(agents_dir "$H")/agent-amis.jsonl"
-user_notice bmis0001 completed >> "$(parent_of "$H")"
+{ dispatch "$(agents_dir "$H")/agent-amis.jsonl" toolu_d1 worktree; user_notice bmis0001 completed; } >> "$(parent_of "$H")"
 run "$H" "${SINCE[@]}"
-ck $(( RC == 1 ? 0 : 1 )) "(a) terminal only in the parent transcript exits 1 (got $RC)"
-ck "$(has "$OUT" 'MISREAD bmis0001'; echo $?)" "(a) the stuck id is classed MISREAD"
-ck "$(has "$OUT" 'in the parent transcript'; echo $?)" "(a) the form names where the terminal was"
-ck "$(has "$OUT" 'consumer replay: MISREAD 1'; echo $?)" "(a) slot MISREAD 1"
+ck $(( RC == 0 ? 0 : 1 )) "(a)(i) a parent-only terminal the parent recheck reads is no finding (got $RC)"
+ck "$(has "$OUT" 'released by the parent recheck bmis0001'; echo $?)" "(a)(i) ... a worktree dispatch is released by the parent recheck"
+ck "$(has "$OUT" 'every live id parent-witnessed 1 (1 ids)'; echo $?)" "(a)(i) ... and counted there"
+# (i) the same through CC's queue row, which the recheck accepts for a Bash launch by its <tool-use-id>;
+# a second agent has two live ids and a witness for one: the recheck holds it, the other id is classed
+H=$(new_home aq)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home aq"; exit 1; }
+{ tool_use toolu_b9 Bash; bash_launch toolu_b9 bque0001; } > "$(agents_dir "$H")/agent-aque.jsonl"
+{ tool_use toolu_c1 Bash; bash_launch toolu_c1 btwo0001; tool_use toolu_c2 Bash; bash_launch toolu_c2 btwo0002; } > "$(agents_dir "$H")/agent-atwo.jsonl"
+{ dispatch "$(agents_dir "$H")/agent-aque.jsonl" toolu_d2 worktree
+  queued_row "$(printf '<task-notification>\n<task-id>bque0001</task-id>\n<tool-use-id>toolu_b9</tool-use-id>\n<status>completed</status>\n</task-notification>')"
+  queued_row "$(printf '<task-notification>\n<task-id>btwo0001</task-id>\n<tool-use-id>toolu_c1</tool-use-id>\n<status>completed</status>\n</task-notification>')"
+} >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'released by the parent recheck bque0001'; echo $?)" "(a)(i) a queued Bash witness with its <tool-use-id> releases the agent"
+ck "$(has "$OUT" 'parent-witnessed btwo0001'; echo $?)" "(a)(i) a witnessed id of an agent with another live id is held, not released"
+ck "$(has "$OUT" 'no terminal seen btwo0002'; echo $?)" "(a)(i) ... and the unwitnessed id is classed on its own"
+ck $(( RC == 0 ? 0 : 1 )) "(a)(i) ... none of it is a finding (got $RC)"
+# (i) eligibility: a dispatch without isolation "worktree" is never rechecked by the hook
+H=$(new_home ap)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home ap"; exit 1; }
+{ tool_use toolu_b10 Bash; bash_launch toolu_b10 bpln0001; } > "$(agents_dir "$H")/agent-apln.jsonl"
+{ dispatch "$(agents_dir "$H")/agent-apln.jsonl" toolu_d3 plain; user_notice bpln0001 completed; } >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck "$(has "$OUT" 'parent-witnessed bpln0001'; echo $?)" "(a)(i) a plain dispatch is parent-witnessed, not released"
+ck "$(has "$OUT" '(not a worktree dispatch'; echo $?)" "(a)(i) ... with the reason"
+ck "$(has "$OUT" 'released by the parent recheck bpln0001'; [[ $? -ne 0 ]]; echo $?)" "(a)(i) ... and never says released"
+# (ii) a parent-only terminal neither function reads (a queued row for an async agent): MISREAD
+H=$(new_home a1)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a1"; exit 1; }
+{ tool_use toolu_a3 Agent; async_launch toolu_a3 amisq000000000001; } > "$(agents_dir "$H")/agent-amisq.jsonl"
+queued_row "$(notice amisq000000000001 completed 'Agent "x" finished')" >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 1 ? 0 : 1 )) "(a)(ii) a parent-only terminal neither function reads exits 1 (got $RC)"
+ck "$(has "$OUT" 'MISREAD amisq000000000001'; echo $?)" "(a)(ii) the stuck id is classed MISREAD"
+ck "$(has "$OUT" 'queue-operation content in the parent transcript'; echo $?)" "(a)(ii) the form names the row and where it was"
+ck "$(has "$OUT" 'consumer replay: MISREAD 1'; echo $?)" "(a)(ii) slot MISREAD 1"
 
 H=$(new_home a2)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a2"; exit 1; }
@@ -160,10 +209,10 @@ ck "$(has "$OUT" 'quoted only, in: Read'; echo $?)" "(a) ... with the quote name
 
 H=$(new_home a3)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a3"; exit 1; }
-{ tool_use toolu_b5 Bash; bash_launch toolu_b5 bres0001; } > "$(agents_dir "$H")/agent-ares.jsonl"
-raw_user "$(printf '<task-notification>\n<task-id>bres0001</task-id>\n<status>completed</status>\n<summary>done</summary>\n<result>the log said it will notify again</result>\n</task-notification>')" task-notification >> "$(parent_of "$H")"
+{ tool_use toolu_a4 Agent; async_launch toolu_a4 ares0000000000001; } > "$(agents_dir "$H")/agent-ares.jsonl"
+queued_row "$(printf '<task-notification>\n<task-id>ares0000000000001</task-id>\n<status>completed</status>\n<summary>done</summary>\n<result>the log said it will notify again</result>\n</task-notification>')" >> "$(parent_of "$H")"
 run "$H" "${SINCE[@]}"
-ck "$(has "$OUT" 'MISREAD bres0001'; echo $?)" "(a) interim wording quoted inside <result> does not hide a final notice"
+ck "$(has "$OUT" 'MISREAD ares0000000000001'; echo $?)" "(a) interim wording quoted inside <result> does not hide a final notice"
 
 H=$(new_home a4)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home a4"; exit 1; }
@@ -172,6 +221,14 @@ H=$(new_home a4)
 run "$H" "${SINCE[@]}"
 ck $(( RC == 0 ? 0 : 1 )) "(a) a task reply reporting the id still running is no terminal (got $RC)"
 ck "$(has "$OUT" 'no terminal seen brun0001'; echo $?)" "(a) ... the id is listed as no terminal seen"
+
+# ---- (n) a run of NUL bytes earlier in a transcript hides no later row ------------------------------
+H=$(new_home n)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home n"; exit 1; }
+{ printf '\0\0\0\0\n'; tool_use toolu_b8 Bash; bash_launch toolu_b8 bnul0002; attachment_notice bnul0002 completed; } > "$(agents_dir "$H")/agent-anul.jsonl"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 0 ? 0 : 1 )) "(n) a launch after a NUL-filled line is still read (got $RC)"
+ck "$(has "$OUT" 'launch: 3 announcements, 0 not counted'; echo $?)" "(n) ... and counted by both readers"
 
 # ---- (c) empty window --------------------------------------------------------------------------------
 H="$TMP/c"; mkdir -p "$H/.ccs/shared/context-groups/default/projects" "$H/.local/share/dhx-guards/current/dhx"
@@ -239,6 +296,17 @@ sed -i 's/^live_background_work() {$/live_background_work_renamed() {/' "$H/.loc
 run "$H" "${SINCE[@]}"
 ck $(( RC == 2 ? 0 : 1 )) "(g) a function that cannot be cut out exits 2 (got $RC)"
 ck "$(has "$OUT" 'consumer replay: ERROR: live_background_work could not be cut'; echo $?)" "(g) slot names the extraction error"
+H=$(new_home g3)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home g3"; exit 1; }
+sed -i 's/^parent_witnesses() {/parent_witnesses_renamed() {/' "$H/.local/share/dhx-guards/current/dhx/dhx-agent-leak-check.sh"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 2 ? 0 : 1 )) "(g)(iii) parent_witnesses missing from the hook exits 2 (got $RC)"
+ck "$(has "$OUT" 'consumer replay: ERROR: parent_witnesses could not be cut'; echo $?)" "(g)(iii) slot names it"
+ck "$(has "$OUT" 'stuck: ERROR'; echo $?)" "(g)(iii) stuck is an error, never a clean"
+printf '{"v":1}\n' > "$H/.cache/dhx/cache-telemetry/state-$SID.json"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 2 ? 0 : 1 )) "(g)(iii) ... still exit 2 beside an independent finding (got $RC)"
+
 H=$(new_home g2)
 [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home g2"; exit 1; }
 printf 'const OTHER = /x/\n' > "$TMP/no-waiting.ts"
@@ -263,8 +331,41 @@ printf '2026-01-01T00:00:00Z\n' > "$ST"
 printf '{"v":1}\n' > "$H/.cache/dhx/cache-telemetry/state-$SID.json"
 sed -i 's/^live_background_work() {$/live_background_work_renamed() {/' "$H/.local/share/dhx-guards/current/dhx/dhx-agent-leak-check.sh"
 run "$H"
-ck $(( RC == 1 ? 0 : 1 )) "(h) a finding beside a reader error still exits 1 (got $RC)"
+ck $(( RC == 2 ? 0 : 1 )) "(h) a finding beside a reader error exits 2: the window was not all read (got $RC)"
+ck "$(has "$OUT" '· NATIVE ABSENT'; echo $?)" "(h) ... and the slot still names the finding after the error"
 ck "$(grep -qx '2026-01-01T00:00:00Z' "$ST"; echo $?)" "(h) ... and the stamp does not move, so the unread window is read next time"
+
+# ---- (w) the window: a parent that moved re-joins its agents; a traversal error stops the stamp ----
+H=$(new_home w)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home w"; exit 1; }
+ST="$H/.local/state/dhx-consumer-replay/last-run"
+{ tool_use toolu_a5 Agent; async_launch toolu_a5 awin0000000000001; } > "$(agents_dir "$H")/agent-awin.jsonl"
+# every transcript an hour old, inside run 1's 7-day default and older than the stamp run 1 writes
+find "$H/.ccs" -type f -exec touch -d '1 hour ago' {} +
+run "$H"
+ck "$(has "$OUT" 'no terminal seen awin0000000000001'; echo $?)" "(w) run 1: the launch has no terminal yet"
+ck "$(grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "$ST"; echo $?)" "(w) run 1 wrote its stamp"
+# only the parent changes after the stamp; run 2 reads from run 1's own stamp
+queued_row "$(notice awin0000000000001 completed 'Agent "x" finished')" >> "$(parent_of "$H")"
+run "$H"
+ck "$(has "$OUT" 'transcripts: 2 agent (2 of them only because their parent session moved)'; echo $?)" "(w) run 2 reads the unchanged agent transcript because its parent moved"
+ck "$(has "$OUT" 'MISREAD awin0000000000001'; echo $?)" "(w) run 2 joins the parent's late terminal to it"
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  echo "SKIP (w) unreadable directory: running as root, a mode-000 directory stays readable"
+else
+  H=$(new_home w2)
+  [[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home w2"; exit 1; }
+  ST="$H/.local/state/dhx-consumer-replay/last-run"
+  mkdir -p "$(dirname "$ST")"; printf '2026-01-01T00:00:00Z\n' > "$ST"
+  LOCKED="$H/.ccs/shared/context-groups/default/projects/-locked"
+  mkdir -p "$LOCKED" && chmod 000 "$LOCKED"
+  run "$H"
+  chmod 755 "$LOCKED"
+  ck $(( RC == 2 ? 0 : 1 )) "(w) an unreadable directory under the root exits 2 (got $RC)"
+  ck "$(has "$OUT" 'consumer replay: ERROR: find under'; echo $?)" "(w) ... the slot names the failed traversal"
+  ck "$(grep -qx '2026-01-01T00:00:00Z' "$ST"; echo $?)" "(w) ... and the stamp does not move"
+fi
 
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

@@ -14,7 +14,9 @@
 #
 # WINDOW. Every subagents/agent-*.jsonl under ~/.ccs/shared/context-groups/default/projects modified
 # since the last run's stamp, whatever build wrote it, so a notification that lands after the next
-# install is still read. No stamp: the last 7 days. --since <iso> overrides the window and never
+# install is still read; plus every agent transcript whose parent session transcript
+# (<project>/<session>.jsonl) moved since the stamp, since a finish notice can land only there.
+# A `find` that fails (an unreadable directory) is exit 2 and the stamp stays. No stamp: the last 7 days. --since <iso> overrides the window and never
 # writes the stamp (tests and one-off reads). The stamp is this script's only write:
 # ~/.local/state/dhx-consumer-replay/last-run, the run's start time, written only when no reader
 # failed (an errored run would otherwise skip its unread window next time).
@@ -23,7 +25,19 @@
 #   stuck    the hook's own live_background_work, cut from the DEPLOYED copy
 #            (~/.local/share/dhx-guards/current/dhx/dhx-agent-leak-check.sh, the body between
 #            `live_background_work() {` and its closing `}`) at run time, run over each window
-#            transcript with a background launch. Each id it still calls live at the end is classed
+#            transcript with a background launch. A transcript ending with live ids then takes the
+#            hook's parent recheck, with launch_info and parent_witnesses cut the same way: the
+#            mirrored lines are the hook's `if [[ -n "$RECHECK_MARKER" ]]` branch after `LATE=""`
+#            (launch_info over the agent transcript and its live ids, parent_witnesses over the
+#            session transcript, and `for id in $LIVE`: every live id needs a witness), as of the
+#            deployed copy validated at hooks 5792e5f10. When every live id has a witness the agent
+#            is not a finding: `released by the parent recheck` when its dispatching Agent call had
+#            isolation "worktree" (the only agents the hook tracks: dhx-agent-leak-snapshot.sh
+#            records them, and the hook finds the record by meta.json toolUseId), else
+#            `parent-witnessed` with the reason (not a worktree dispatch, or the call not found). Not mirrored: RECHECK_GRACE (60 s,
+#            only a wait) and agent_resumed (nothing follows a transcript read after the fact). The
+#            replay treats every agent as a tracked worktree dispatch. Each id still unreleased is
+#            `parent-witnessed` (the recheck waits on another id of the agent), or classed
 #            MISREAD when a terminal event for it (a final <task-notification>, a TaskStop or
 #            TaskOutput reply naming it) follows its last launch in the transcript or its parent
 #            session's transcript in a row that is not a quote (interim wording read outside <result>;
@@ -71,11 +85,12 @@
 # EXIT
 #   0  every measure ran on samples and nothing was found
 #   1  a finding (MISREAD, LAUNCH MISMATCH, WAITING MISS, NATIVE ABSENT)
-#   2  the instrument could not run: an extraction failed, a reader failed, jq/node missing, no
+#   2  the instrument could not run: an extraction failed, a reader or a `find` failed, jq/node missing, no
 #      transcript root
 #   3  usage
 #   4  nothing found, but a measure was NOT MEASURED (no sample in the window)
-# Precedence: 1 over 2 over 4 over 0; every line prints whatever the exit.
+# Precedence: 2 over 1 over 4 over 0 (a run that could not read all of its window is not a verdict,
+# though its slot still names what it found); every line prints whatever the exit.
 
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -122,11 +137,12 @@ trap 'rm -rf "$TMP"' EXIT
 
 finish() {  # print the slot, write the stamp, exit
   local slot rc
-  if   [[ ${#FINDINGS[@]} -gt 0 ]]; then slot=$(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g'); rc=1
-  elif [[ ${#ERRORS[@]} -gt 0 ]];   then slot="ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"; rc=2
+  if   [[ ${#ERRORS[@]} -gt 0 ]];   then slot="ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"; rc=2
+  elif [[ ${#FINDINGS[@]} -gt 0 ]]; then slot=$(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g'); rc=1
   elif [[ ${#UNMEASURED[@]} -gt 0 ]]; then slot="NOT MEASURED: $(IFS=,; echo "${UNMEASURED[*]}" | sed 's/,/, /g')"; rc=4
   else slot="ok"; rc=0; fi
-  [[ ${#FINDINGS[@]} -gt 0 && ${#ERRORS[@]} -gt 0 ]] && slot="$slot · ERROR: $(IFS='|'; echo "${ERRORS[*]}" | sed 's/|/; /g')"
+  # a run that also found something still names it, after the error
+  [[ ${#FINDINGS[@]} -gt 0 && ${#ERRORS[@]} -gt 0 ]] && slot="$slot · $(IFS='|'; echo "${FINDINGS[*]}" | sed 's/|/ · /g')"
   echo "consumer replay: $slot"
   if [[ $EXPLICIT -eq 0 && ${#ERRORS[@]} -eq 0 ]]; then
     mkdir -p "$(dirname "$STAMP")" && printf '%s\n' "$NOW_ISO" > "$STAMP.tmp.$$" && mv -f "$STAMP.tmp.$$" "$STAMP" \
@@ -138,32 +154,58 @@ finish() {  # print the slot, write the stamp, exit
 echo "window: since $SINCE ($WHY) · now $NOW_ISO"
 if [[ ${#ERRORS[@]} -gt 0 ]]; then finish; fi
 
-# ---- the hook's function, cut from the deployed copy ------------------------------------------------
-FN="$TMP/fn.sh"
-if [[ -r "$HOOK" ]]; then
-  awk '/^live_background_work\(\) \{$/ {p=1} p {print} p && /^\}$/ {exit}' "$HOOK" > "$FN"
-else
-  : > "$FN"
-fi
-if ! { [[ -s "$FN" ]] && [[ "$(tail -n 1 "$FN")" == "}" ]] && grep -q 'jq ' "$FN" && bash -n "$FN" 2>/dev/null; }; then
-  err "live_background_work could not be cut from $HOOK"
-  FN=""
-else
+# ---- the hook's functions, cut from the deployed copy -----------------------------------------------
+# cut_fn <name>: the body from `<name>() {` (a trailing comment allowed) to the first line that is
+# exactly `}`, written to $TMP/<name>.sh and sourced; non-zero (and nothing sourced) when it cannot.
+cut_fn() {
+  local name="$1" out="$TMP/$1.sh"
+  if [[ -r "$HOOK" ]]; then
+    awk -v n="$name" 'index($0, n "() {") == 1 {p=1} p {print} p && /^\}$/ {exit}' "$HOOK" > "$out"
+  else
+    : > "$out"
+  fi
+  [[ -s "$out" ]] && [[ "$(head -n 1 "$out")" =~ ^${name}\(\)\ \{(\ .*)?$ ]] && [[ "$(tail -n 1 "$out")" == "}" ]] \
+    && grep -q 'jq ' "$out" && bash -n "$out" 2>/dev/null || return 1
   # shellcheck source=/dev/null
-  source "$FN"
-fi
+  source "$out"
+}
+FN=1 RECHECK=1
+cut_fn live_background_work || { err "live_background_work could not be cut from $HOOK"; FN=""; }
+# The parent recheck (2026-12-12): the hook claims a deferred worktree record from the parent when
+# every live id has a parent witness; both functions it calls there are cut, never re-implemented.
+for f_name in launch_info parent_witnesses; do
+  cut_fn "$f_name" || { err "$f_name could not be cut from $HOOK"; RECHECK=""; }
+done
 
 # ---- the window -------------------------------------------------------------------------------------
-find -H "$ROOT" -type f -path '*/subagents/agent-*.jsonl' -newermt "$SINCE" -print0 2>/dev/null > "$TMP/agents" || true
-find -H "$ROOT" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -newermt "$SINCE" -print0 2>/dev/null > "$TMP/sessions" || true
+# A traversal error is an unread part of the window: exit 2, and the stamp stays (finish).
+find_window() {  # <out> <find args...>
+  local out="$1"; shift
+  find -H "$ROOT" "$@" -print0 > "$out" 2> "$TMP/find.err" \
+    || err "find under $ROOT failed: $(head -n 1 "$TMP/find.err")"
+}
+find_window "$TMP/agents.mtime" -type f -path '*/subagents/agent-*.jsonl' -newermt "$SINCE"
+find_window "$TMP/sessions" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -newermt "$SINCE"
+# An agent transcript also joins the window when its parent session's transcript moved: a finish
+# notice can land only there, after the agent's own last row (review 2026-12-12, Codex :149).
+: > "$TMP/agents.parent"
+while IFS= read -r -d '' sess; do
+  [[ -d "${sess%.jsonl}/subagents" ]] || continue
+  find -H "${sess%.jsonl}/subagents" -maxdepth 1 -type f -name 'agent-*.jsonl' -print0 >> "$TMP/agents.parent" 2> "$TMP/find.err" \
+    || err "find under ${sess%.jsonl}/subagents failed: $(head -n 1 "$TMP/find.err")"
+done < "$TMP/sessions"
+cat "$TMP/agents.mtime" "$TMP/agents.parent" | sort -zu > "$TMP/agents"
 N_AGENTS=$(tr -cd '\0' < "$TMP/agents" | wc -c)
 N_SESS=$(tr -cd '\0' < "$TMP/sessions" | wc -c)
-echo "transcripts: $N_AGENTS agent, $N_SESS top-level modified in the window"
+N_BYPARENT=$(( N_AGENTS - $(tr -cd '\0' < "$TMP/agents.mtime" | wc -c) ))
+echo "transcripts: $N_AGENTS agent ($N_BYPARENT of them only because their parent session moved), $N_SESS top-level modified in the window"
 
+# grep -a throughout: a transcript can carry a run of NUL bytes (a zero-filled block left by an
+# unclean VM stop), after which plain grep prints "binary file matches" and no further line.
 LAUNCH_PATS=(-e async_launched -e backgroundTaskId -e resumedAgentId
              -e 'Command running in background with ID:' -e 'Command was moved to the background (ID:')
 : > "$TMP/cands"
-[[ $N_AGENTS -gt 0 ]] && xargs -0 -r env LC_ALL=C grep -l -F "${LAUNCH_PATS[@]}" -- < "$TMP/agents" > "$TMP/cands" 2>/dev/null
+[[ $N_AGENTS -gt 0 ]] && xargs -0 -r env LC_ALL=C grep -a -l -F "${LAUNCH_PATS[@]}" -- < "$TMP/agents" > "$TMP/cands" 2>/dev/null
 
 # The second reader: announcements in tool results, one line per id, fields joined by the unit
 # separator (0x1f): A <line> <id|?> <form>.
@@ -240,7 +282,25 @@ reduce (inputs | . as $l | (fromjson? // null) | select(type == "object") | {r: 
 JQ
 
 # ---- measures 1 and 2: stuck share and launch cross-check -------------------------------------------
-N_LAUNCH_T=0 N_STUCK_T=0 N_MISREAD=0 N_NOTERM=0 N_ANN=0 N_MISMATCH=0 N_UNREAD=0 N_UNANN=0
+# worktree | other | unknown: the isolation of the Agent call that dispatched agent transcript $1,
+# found by the meta.json toolUseId in the session transcript or a sibling agent's transcript.
+dispatch_isolation() {
+  local meta tuid src got
+  meta="${1%.jsonl}.meta.json"
+  tuid=$(jq -r '.toolUseId // empty | strings' "$meta" 2>/dev/null) || tuid=""
+  [[ -n "$tuid" ]] || { echo unknown; return; }
+  for src in "$(dirname "$(dirname "$1")").jsonl" "$(dirname "$1")"/agent-*.jsonl; do
+    [[ -f "$src" ]] || continue
+    got=$(LC_ALL=C grep -a -F -- "\"$tuid\"" "$src" 2>/dev/null | jq -rR --arg t "$tuid" '
+      fromjson? // empty | select(type == "object" and .type == "assistant") | .message.content
+      | select(type == "array") | .[] | select(type == "object" and .type == "tool_use" and .id == $t)
+      | if (.input | type) == "object" and .input.isolation == "worktree" then "worktree" else "other" end' 2>/dev/null)
+    [[ -n "$got" ]] && { echo "${got%%$'\n'*}"; return; }
+  done
+  echo unknown
+}
+
+N_LAUNCH_T=0 N_STUCK_T=0 N_RELEASED_T=0 N_HANDLED=0 N_WITNESSED=0 N_MISREAD=0 N_NOTERM=0 N_ANN=0 N_MISMATCH=0 N_UNREAD=0 N_UNANN=0
 : > "$TMP/stuck.out"; : > "$TMP/mismatch.out"
 if [[ -n "$FN" ]]; then
   while IFS= read -r f; do
@@ -254,7 +314,7 @@ if [[ -n "$FN" ]]; then
       [[ -z "$ids" ]] && continue
       ts=$(jq -r '.timestamp // ""' "$TMP/row" 2>/dev/null) || ts=""
       while IFS= read -r id; do [[ -n "$id" ]] && printf 'F\t%s\t%s\t%s\n' "$n" "$id" "$ts"; done <<<"$ids"
-    done < <(LC_ALL=C grep -n -F "${LAUNCH_PATS[@]}" -- "$f" 2>/dev/null) > "$TMP/f.rows"
+    done < <(LC_ALL=C grep -a -n -F "${LAUNCH_PATS[@]}" -- "$f" 2>/dev/null) > "$TMP/f.rows"
     # the second reader
     jq -nrR "$ANNOUNCE_JQ" "$f" > "$TMP/a.rows" 2>/dev/null || { err "announcement reader failed on $rel"; continue; }
     nf=$(grep -c '^F' "$TMP/f.rows"); na=$(grep -c '^A' "$TMP/a.rows")
@@ -281,12 +341,47 @@ if [[ -n "$FN" ]]; then
     live=$(live_background_work "$f") || { err "live_background_work failed on $rel"; continue; }
     [[ -n "$live" ]] || continue
     N_STUCK_T=$((N_STUCK_T + 1))
-    # each stuck id: after its last launch, a terminal event the function did not read?
+    parent="$(dirname "$(dirname "$f")").jsonl"
+    # The hook's parent recheck (deployed copy, the `if [[ -n "$RECHECK_MARKER" ]]` branch after
+    # `LATE=""`: LAUNCHES=$(launch_info "$STOP_TRANSCRIPT" "$LIVE"); WIT=$(parent_witnesses
+    # "$PARENT_TRANSCRIPT" "$LAUNCHES"); `for id in $LIVE` needs a witness for EVERY live id). The
+    # hook's PARENT_TRANSCRIPT is SubagentStop's transcript_path, the session transcript beside the
+    # agent's folder. Not mirrored: the 60 s RECHECK_GRACE (a younger witness is only waited for)
+    # and agent_resumed (a transcript read after the fact has no later stop to compare with).
+    [[ -n "$RECHECK" ]] || continue   # the stuck measure is an ERROR already (a cut failed)
+    wit=""
+    if [[ -f "$parent" ]]; then
+      launches=$(launch_info "$f" "$live") || { err "launch_info failed on $rel"; continue; }
+      # under pipefail the function returns grep's 1 when no row names an id: only >1 is a failure
+      wit=$(parent_witnesses "$parent" "${launches:-[]}"); prc=$?
+      (( prc > 1 )) && { err "parent_witnesses failed on ${parent#"$ROOT"/} (rc $prc)"; continue; }
+    fi
+    all_wit=1
+    while IFS= read -r id; do
+      awk -F'\t' -v i="$id" '$1 == i && $2 ~ /^[0-9]+$/ {found=1} END {exit !found}' <<<"$wit" || all_wit=""
+    done <<<"$live"
+    if [[ -n "$all_wit" ]]; then
+      # Which agents the hook rechecks: only a tracked worktree dispatch, whose record
+      # dhx-agent-leak-snapshot.sh writes when the dispatching Agent call has
+      # tool_input.isolation == "worktree"; the hook finds it by the agent's meta.json toolUseId.
+      iso=$(dispatch_isolation "$f")
+      N_RELEASED_T=$((N_RELEASED_T + 1))
+      while IFS= read -r id; do
+        N_HANDLED=$((N_HANDLED + 1))
+        case "$iso" in
+          worktree) printf '  released by the parent recheck %s in %s\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+          other)    printf '  parent-witnessed %s in %s (not a worktree dispatch: the hook never checks it; the recheck would accept the witness)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+          *)        printf '  parent-witnessed %s in %s (dispatching call not found: whether the hook rechecks it is unknown; the witness would be accepted)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+        esac
+      done <<<"$live"
+      continue
+    fi
+    # each id the recheck would not release: after its last launch, a terminal event the hook
+    # did not read?
     want=$(while IFS= read -r id; do
              last=$(awk -F'\t' -v id="$id" '$3 == id && $4 > m {m = $4} END {print m}' "$TMP/f.rows")
              jq -nc --arg k "$id" --arg v "$last" '{($k): $v}'
            done <<<"$live" | jq -sc 'add // {}')
-    parent="$(dirname "$(dirname "$f")").jsonl"
     : > "$TMP/ev"
     for src in "$f" "$parent"; do
       [[ -f "$src" ]] || continue
@@ -297,6 +392,11 @@ if [[ -n "$FN" ]]; then
     active=""
     (( NOW_S - $(stat -c %Y "$f") < 600 )) && active=" (transcript written in the last 10 min: may still be running)"
     while IFS= read -r id; do
+      if awk -F'\t' -v i="$id" '$1 == i && $2 ~ /^[0-9]+$/ {found=1} END {exit !found}' <<<"$wit"; then
+        N_WITNESSED=$((N_WITNESSED + 1))
+        printf '  parent-witnessed %s in %s (the recheck still waits on this agent'"'"'s other live ids)\n' "$id" "$rel" >> "$TMP/stuck.out"
+        continue
+      fi
       # a delivered row (user, attachment) before CC's queue log, which records the same text
       form=$(jq -rs --arg id "$id" 'map(select(.id == $id and (.quote | not))) | sort_by(.type == "queue-operation", .ts) | .[]
               | "\(.type)\(if .origin then "[origin \(.origin)]" else "" end)\(if .envelope then "[\(.envelope)]" else "" end) \(.path)\(if .tool then " (tool \(.tool))" else "" end) in the \(.where) transcript at \(.ts)"' "$TMP/ev" 2>/dev/null | head -1)
@@ -312,26 +412,25 @@ if [[ -n "$FN" ]]; then
   done < "$TMP/cands"
 fi
 
-if [[ -z "$FN" ]]; then
-  echo "stuck: ERROR — the function could not be cut out"
-  echo "launch: ERROR — the function could not be cut out"
+if [[ -z "$FN" || -z "$RECHECK" ]]; then
+  echo "stuck: ERROR — a hook function could not be cut out"
+elif [[ $N_LAUNCH_T -eq 0 ]]; then
+  echo "stuck: NOT MEASURED — no window transcript has a background launch"
+  UNMEASURED+=("stuck")
 else
-  if [[ $N_LAUNCH_T -eq 0 ]]; then
-    echo "stuck: NOT MEASURED — no window transcript has a background launch"
-    UNMEASURED+=("stuck")
-  else
-    echo "stuck: $N_STUCK_T of $N_LAUNCH_T launch-bearing transcripts end with an id the shipped function calls live · MISREAD $N_MISREAD · no terminal seen $N_NOTERM"
-    cat "$TMP/stuck.out"
-    [[ $N_MISREAD -gt 0 ]] && FINDINGS+=("MISREAD $N_MISREAD")
-  fi
-  if [[ $N_ANN -eq 0 ]]; then
-    echo "launch: NOT MEASURED — no tool result in the window announces a background id"
-    UNMEASURED+=("launch")
-  else
-    echo "launch: $N_ANN announcements, $N_MISMATCH not counted by the function · $N_UNREAD async launches without a readable agentId (the function counts one there) · $N_UNANN counted launches with no announcement (resumes, other wordings)"
-    cat "$TMP/mismatch.out"
-    [[ $N_MISMATCH -gt 0 ]] && FINDINGS+=("LAUNCH MISMATCH $N_MISMATCH")
-  fi
+  echo "stuck: $N_STUCK_T of $N_LAUNCH_T launch-bearing transcripts end with an id live_background_work calls live · every live id parent-witnessed $N_RELEASED_T ($N_HANDLED ids) · MISREAD $N_MISREAD · no terminal seen $N_NOTERM · parent-witnessed, held by another id $N_WITNESSED"
+  cat "$TMP/stuck.out"
+  [[ $N_MISREAD -gt 0 ]] && FINDINGS+=("MISREAD $N_MISREAD")
+fi
+if [[ -z "$FN" ]]; then
+  echo "launch: ERROR — the function could not be cut out"
+elif [[ $N_ANN -eq 0 ]]; then
+  echo "launch: NOT MEASURED — no tool result in the window announces a background id"
+  UNMEASURED+=("launch")
+else
+  echo "launch: $N_ANN announcements, $N_MISMATCH not counted by the function · $N_UNREAD async launches without a readable agentId (the function counts one there) · $N_UNANN counted launches with no announcement (resumes, other wordings)"
+  cat "$TMP/mismatch.out"
+  [[ $N_MISMATCH -gt 0 ]] && FINDINGS+=("LAUNCH MISMATCH $N_MISMATCH")
 fi
 
 # ---- measure 3a: the cache-hold WAITING pattern ----------------------------------------------------
@@ -347,7 +446,7 @@ inputs as $l | input_line_number as $n | ($l | fromjson? // null) | select(type 
 | [($n | tostring), .] | @json
 JQ
 : > "$TMP/wait.blocks"
-cat "$TMP/agents" "$TMP/sessions" | xargs -0 -r env LC_ALL=C grep -l -F 'own background work' -- 2>/dev/null > "$TMP/wait.files"
+cat "$TMP/agents" "$TMP/sessions" | xargs -0 -r env LC_ALL=C grep -a -l -F 'own background work' -- 2>/dev/null > "$TMP/wait.files"
 while IFS= read -r f; do
   jq -nrR "$WAITBLOCKS_JQ" "$f" 2>/dev/null | jq -c --arg f "${f#"$ROOT"/}" '[$f + ":" + .[0], .[1]]' >> "$TMP/wait.blocks" \
     || err "waiting-notice reader failed on ${f#"$ROOT"/}"
@@ -385,7 +484,7 @@ while IFS= read -r -d '' f; do
   if [[ -f "$st" ]]; then
     n_state=$((n_state + 1))
     jq -e 'type == "object" and has("native")' "$st" >/dev/null 2>&1 && n_native=$((n_native + 1))
-  elif LC_ALL=C grep -m1 -qF '"entrypoint":"cli"' -- "$f" 2>/dev/null; then
+  elif LC_ALL=C grep -a -m1 -qF '"entrypoint":"cli"' -- "$f" 2>/dev/null; then
     n_cli_nostate=$((n_cli_nostate + 1))   # an interactive session runs the statusline: it should have one
   else
     n_nostate=$((n_nostate + 1))           # headless (sdk-cli) sessions run no statusline
