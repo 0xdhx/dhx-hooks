@@ -27,6 +27,10 @@
 #   run 3 over ev, a caller canary exported: in each of R, T and M the probe's environment is the
 #         caller's, canary included, plus the audit's documented sandbox settings — none of the
 #         audit's own exported variables or functions (read from each pass's log, not the verdict)
+#   run 4 over tx + mf: a traced run that exits 1 (passes R and M) keeps `ok` and is named on the
+#         last line as traced only in part; a malformed SUITE_TIMEOUT → UNVERIFIED; the undeclared
+#         case's T.budget reads "240 default"
+#   run 5 over a with --deadline 61: no pass can start → UNVERIFIED by name, summary printed
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
 # Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26), the
@@ -54,6 +58,7 @@ trap 'rm -rf "$W"' EXIT
 R="$W/repo"
 mkdir -p "$R/scripts" "$R/tests/probes" "$R/docs" || { echo "FAIL fixture setup: could not lay out $R"; exit 1; }
 cp "$AUDIT" "$R/scripts/" || { echo "FAIL fixture setup: could not copy $AUDIT"; exit 1; }
+{ mkdir -p "$R/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$R/scripts/lib/"; } || { echo "FAIL fixture setup: could not copy scripts/lib/probe-budget.sh"; exit 1; }
 printf 'x\n' > "$R/docs/backlog.md"; printf 'x\n' > "$R/docs/troubleshooting.md"
 
 # planted <name> <body> — a probe with the shared prelude (a gated mktemp root T).
@@ -97,6 +102,12 @@ exit 0'
 # ev: prints the names it was started with, one line for variables and one for functions (run 3).
 bare ev 'echo "ENV-VARS $(compgen -e | sort -u | tr "\n" " ")"
 echo "ENV-FUNCS $(declare -Fx | sed "s/^declare -fx //" | sort -u | tr "\n" " ")"
+echo "PASS: 1"'
+# tx: fails only when traced (pass T's bootstrap sets -x), passes R and M (run 4).
+bare tx 'case $- in *x*) echo "FAIL only when traced"; exit 1 ;; esac
+echo "PASS: 1"'
+# mf: a malformed budget declaration (run 4).
+bare mf '# SUITE_TIMEOUT: banana
 echo "PASS: 1"'
 
 ( cd "$R" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
@@ -173,6 +184,33 @@ for P in R T M; do
   [[ -z "${xf// /}" ]] && ok "[ev] pass $P: no audit function reached the probe" \
     || bad "[ev] pass $P: no audit function reached the probe" "extra: $xf"
 done
+
+# Run 4 (2026-12-12): pass T's exit and a malformed budget. Pass T injects no fault, so a traced
+# run that exits non-zero without a SKIP traced only the run before it stopped; the last line names
+# it whatever its verdict (before, its rc was read only for a timeout and nothing said so). A
+# malformed SUITE_TIMEOUT is an error here as in run-probes.sh, never a silent default.
+OUT4="$W/out4"
+( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 2 --out "$OUT4" probe-tx.sh probe-mf.sh ) > "$W/audit4.log" 2>&1
+rc4=$?
+OUT="$OUT4"
+[[ "$rc4" -eq 3 ]] && ok "[run 4] the audit exits 3 (UNVERIFIED)" || bad "[run 4] the audit exit code" "want 3, got $rc4" "$(tail -n1 "$W/audit4.log")"
+expect tx ok "no temp-dir dependency" "a traced-only failure keeps its verdict (R and M passed)"
+last4=$(tail -n1 "$W/audit4.log")
+[[ "$last4" == *"(1 traced only in part, pass T exited non-zero: probe-tx.sh)"* ]] \
+  && ok "[run 4] the last line names probe-tx.sh as traced only in part" \
+  || bad "[run 4] the last line names probe-tx.sh as traced only in part" "got: $last4"
+expect mf UNVERIFIED "malformed SUITE_TIMEOUT tag (banana)"     "a malformed budget declaration is an error, never a default"
+[[ "$(cat "$OUT4/probe-tx.sh/T.budget" 2>/dev/null)" == "240 default" ]] && ok "[tx] an undeclared case gets the 240 s floor, recorded in T.budget"   || bad "[tx] an undeclared case gets the 240 s floor, recorded in T.budget" "got: $(cat "$OUT4/probe-tx.sh/T.budget" 2>&1)"
+
+# Run 5 (2026-12-12): --deadline bounds the run. With 61 s and the 60 s verdict margin, no pass can
+# start: the case is UNVERIFIED by name, and the summary still prints (an outer kill printed none).
+OUT5="$W/out5"
+( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 1 --deadline 61 --out "$OUT5" probe-a.sh ) > "$W/audit5.log" 2>&1
+rc5=$?
+OUT="$OUT5"
+[[ "$rc5" -eq 3 ]] && ok "[run 5] the audit exits 3 (UNVERIFIED)" || bad "[run 5] the audit exit code" "want 3, got $rc5" "$(tail -n1 "$W/audit5.log")"
+expect a UNVERIFIED "audit deadline reached before pass R" "a case the deadline never let start is UNVERIFIED by name"
+[[ -s "$OUT5/summary.txt" ]] && ok "[run 5] the summary printed" || bad "[run 5] the summary printed" "no $OUT5/summary.txt"
 
 echo ""
 echo "$PASS passed, $FAIL failed"

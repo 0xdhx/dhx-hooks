@@ -95,6 +95,7 @@ E="$W/repo"
 mkdir -p "$E/scripts" "$E/tests/probes" "$E/docs" "$W/etmp" "$W/rtmp" \
   || { echo "FAIL fixture setup: could not lay out $E"; exit 1; }
 cp "$AUDIT" "$E/scripts/" || { echo "FAIL fixture setup: could not copy $AUDIT"; exit 1; }
+{ mkdir -p "$E/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$E/scripts/lib/"; } || { echo "FAIL fixture setup: could not copy scripts/lib/probe-budget.sh"; exit 1; }
 printf 'x\n' > "$E/docs/backlog.md"; printf 'x\n' > "$E/docs/troubleshooting.md"
 git -C "$E" init -q || { echo "FAIL fixture setup: git init $E"; exit 1; }
 

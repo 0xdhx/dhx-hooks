@@ -73,10 +73,24 @@
 #     dial files as before; each case is classified in its worker, and only a RED or UNVERIFIED
 #     case's snapshots are copied there. A snapshot or comparison that did not complete makes the
 #     case UNVERIFIED, never an unchanged clone.
+#   Budgets (2026-12-12): each pass gives a case twice its declared `SUITE_TIMEOUT: <s>` header
+#     (scripts/lib/probe-budget.sh, the parser scripts/run-probes.sh uses), never less than the
+#     240 s default; a malformed declaration makes the case UNVERIFIED. --timeout S keeps its old
+#     meaning, one budget for every pass of every case. --deadline S bounds the whole run: each pass
+#     is shortened to the time left (less 60 s to write the verdicts), a case the deadline cuts or
+#     never starts is UNVERIFIED by name, and the summary always prints — so a caller's outer
+#     timeout is only a backstop. Each pass's budget and its source go to <case>/<pass>.budget.
+#   Pass T's exit (2026-12-12): pass T injects no fault, so a case whose traced run exits non-zero
+#     without a SKIP line traced only the run before it stopped. The last line names every such case
+#     whatever its verdict ("traced only in part"); it does not change the verdict, because on the
+#     first measured run 20 of 208 did so, the sampled ones for this sandbox's own limits (no user
+#     systemd, a hidden runtime dir, no network). Pass M's exit is not judged — a failed mkdir is
+#     meant to change it.
 #
 # Verdict: exit 0 GREEN (every probe verified, no defect) · 1 RED (a defect, named) ·
 #          3 UNVERIFIED (no defect found, but bwrap or the socket trap was unusable, a clone
-#          failed on its retry too, or a probe timed out — never reported as green) · 2 usage.
+#          failed on its retry too, a probe timed out, a budget declaration was malformed, or
+#          the deadline came first — never reported as green) · 2 usage.
 # Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~9 min at -j 8 (170 probes).
 # Backs docs/decisions.md "Probe mktemp residual gated" row, its 2026-10-13 amendment (pass R's
 # declared-skip class), the 2026-10-15 foreign-repo row and the two 2026-10-15 rows that cut
@@ -96,12 +110,12 @@
 # tracked *.md files. --exclude, --exclude-file, --timeout and --assert-re also work without
 # --repo; a bare run (none of them) audits exactly what it always did.
 #
-# Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [--timeout S] [--assert-re RE]
-#          [--exclude NAME ...] [--exclude-file F] [--scratch-dir DIR] [--scratch-max BYTES]
+# Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [--timeout S] [--deadline S]
+#          [--assert-re RE] [--exclude NAME ...] [--exclude-file F] [--scratch-dir DIR] [--scratch-max BYTES]
 #          [probe-basename ...]
 #        bash scripts/audit-probe-fixtures.sh --repo DIR [--cases-file F] [--src-glob PATHSPEC ...]
 #          [--runner EXT=CMD ...] [--exclude NAME ...] [--exclude-file F] [-j N] [--out DIR]
-#          [--timeout S] [--assert-re RE] [--scratch-dir DIR] [--scratch-max BYTES]
+#          [--timeout S] [--deadline S] [--assert-re RE] [--scratch-dir DIR] [--scratch-max BYTES]
 #          [repo-relative-case ...]
 #        bash scripts/audit-probe-fixtures.sh --trace-verdict TRACE [SRC-NAME ...]
 #          (applies the pass-T rule to one trace file; SRC-NAMEs default to the tracked probes'
@@ -117,7 +131,7 @@ mapfile -d '' -t ENTRY_ENV < <(env -0)
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" ARGV=("$@")
-PAR=8 OUT="" ONLY=() TRACE_ONLY="" PER_PROBE_TIMEOUT=240 ASSERT_ARG=""
+PAR=8 OUT="" ONLY=() TRACE_ONLY="" PER_PROBE_TIMEOUT=240 TIMEOUT_SET=0 DEADLINE="" ASSERT_ARG=""
 SCRATCH_ARG="" SCRATCH_MAX=""
 FOREIGN=0 REPO_ARG="" CASES_FILES=() EXCLUDES=() EXCLUDE_FILES=() SRC_GLOBS=() RUNNER_SPECS=()
 usage_err() { echo "audit-probe-fixtures: $*" >&2; exit 2; }
@@ -127,7 +141,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -j) val "$1" $#; PAR="$2"; shift 2 ;;
     --out) val "$1" $#; OUT="$2"; shift 2 ;;
-    --timeout) val "$1" $#; PER_PROBE_TIMEOUT="$2"; shift 2 ;;
+    --timeout) val "$1" $#; PER_PROBE_TIMEOUT="$2"; TIMEOUT_SET=1; shift 2 ;;
+    --deadline) val "$1" $#; DEADLINE="$2"; shift 2 ;;
     --assert-re) val "$1" $#; ASSERT_ARG="$2"; shift 2 ;;
     --repo) val "$1" $#; FOREIGN=1; REPO_ARG="$2"; shift 2 ;;
     --cases-file) val "$1" $#; CASES_FILES+=("$2"); shift 2 ;;
@@ -137,7 +152,7 @@ while [ $# -gt 0 ]; do
     --runner) val "$1" $#; RUNNER_SPECS+=("$2"); shift 2 ;;
     --scratch-dir) val "$1" $#; SCRATCH_ARG="$2"; shift 2 ;;
     --scratch-max) val "$1" $#; SCRATCH_MAX="$2"; shift 2 ;;
-    -h|--help) sed -n '2,97p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo pipefail$/p' "$0" | sed '$d'; exit 0 ;;
     --trace-verdict) TRACE_ONLY="${2:-}"; shift 2; ONLY+=("$@"); set -- ;;
     -*) usage_err "unknown flag $1" ;;
     *) ONLY+=("$1"); shift ;;
@@ -145,6 +160,11 @@ while [ $# -gt 0 ]; do
 done
 [[ "$PAR" =~ ^[1-9][0-9]*$ ]] || usage_err "-j needs a positive integer"
 [[ "$PER_PROBE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage_err "--timeout needs a positive integer (seconds)"
+[ -z "$DEADLINE" ] || [[ "$DEADLINE" =~ ^[1-9][0-9]*$ ]] || usage_err "--deadline needs a positive integer (seconds)"
+# One instant for the whole run: the engine re-run inside the RAM layer takes the outer one's.
+DEADLINE_AT="" DEADLINE_MARGIN=60
+if [[ "${APF_DEADLINE_AT:-}" =~ ^[1-9][0-9]*$ ]]; then DEADLINE_AT=$APF_DEADLINE_AT
+elif [ -n "$DEADLINE" ]; then DEADLINE_AT=$(( $(date +%s) + DEADLINE )); fi
 [ -z "$SCRATCH_MAX" ] || [[ "$SCRATCH_MAX" =~ ^[1-9][0-9]*$ ]] || usage_err "--scratch-max needs a positive integer (bytes)"
 if [ -n "$SCRATCH_ARG" ]; then
   [ -d "$SCRATCH_ARG" ] && [ -w "$SCRATCH_ARG" ] || usage_err "--scratch-dir $SCRATCH_ARG is not a writable directory"
@@ -166,7 +186,7 @@ BUS_DIR="/run/user/$UID"
 # Python module from its clone would show its interpreter's __pycache__ as a clone change. That cache
 # is written by any import, fixture or not; a fixture's own write to an ignored path still shows.
 BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc
-    --setenv PYTHONDONTWRITEBYTECODE 1 --unsetenv APF_SCRATCH --unsetenv APF_SCRATCH_CAP
+    --setenv PYTHONDONTWRITEBYTECODE 1 --unsetenv APF_SCRATCH --unsetenv APF_SCRATCH_CAP --unsetenv APF_DEADLINE_AT
     --tmpfs /run/user --setenv XDG_RUNTIME_DIR "$BUS_DIR"
     --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$BUS_DIR/bus")
 
@@ -257,6 +277,10 @@ if [ -n "$TRACE_ONLY" ]; then
   [ "${#ONLY[@]}" -gt 0 ] && SRC_NAMES="${ONLY[*]}"
   trace_verdict "$TRACE_ONLY"; exit 0
 fi
+# probe_budget <file> [default]: a case's declared SUITE_TIMEOUT, the parser run-probes.sh uses.
+# shellcheck source=lib/probe-budget.sh
+source "$(dirname "$ENGINE")/lib/probe-budget.sh" \
+  || { echo "UNVERIFIED: cannot load $(dirname "$ENGINE")/lib/probe-budget.sh — no probe was audited" >&2; exit 3; }
 
 # --- RAM scratch (2026-10-19) ------------------------------------------------------------------
 # The outer layer comes before ANY argument file is read: a --cases-file or --exclude-file may be a
@@ -304,7 +328,8 @@ else
   scr_mnt=$(mktemp -d "${TMPDIR:-/tmp}/audit-probe-fixtures-ram.XXXXXX") \
     || { echo "UNVERIFIED: cannot create a mount point for the RAM scratch" >&2; exit 3; }
   OUTER=(bwrap --bind / / --dev-bind /dev /dev --proc /proc --unshare-pid --die-with-parent
-         --size "$scr_cap" --tmpfs "$scr_mnt" --setenv APF_SCRATCH "$scr_mnt" --setenv APF_SCRATCH_CAP "$scr_cap $scr_src")
+         --size "$scr_cap" --tmpfs "$scr_mnt" --setenv APF_SCRATCH "$scr_mnt" --setenv APF_SCRATCH_CAP "$scr_cap $scr_src"
+         --setenv APF_DEADLINE_AT "$DEADLINE_AT")
   # Checked first, so bwrap's own failure (exit 1) can never read as a RED run.
   if scr_err=$("${OUTER[@]}" true 2>&1); then
     "${OUTER[@]}" bash "$ENGINE" "${ARGV[@]}"; scr_rc=$?
@@ -446,7 +471,7 @@ WORK=$(mktemp -d "$SCRATCH/work.XXXXXX") || { echo "UNVERIFIED: cannot create a 
 # The entry environment, NUL-separated, for every case launch. The outer layer's scratch handoff is
 # this run's, never a case's (BW unsets it too).
 for kv in "${ENTRY_ENV[@]}"; do
-  case $kv in APF_SCRATCH=*|APF_SCRATCH_CAP=*) ;; *) printf '%s\0' "$kv" ;; esac
+  case $kv in APF_SCRATCH=*|APF_SCRATCH_CAP=*|APF_DEADLINE_AT=*) ;; *) printf '%s\0' "$kv" ;; esac
 done > "$WORK/entry-env" && [ -s "$WORK/entry-env" ] \
   || { echo "UNVERIFIED: cannot write the entry environment to $WORK/entry-env" >&2; exit 3; }
 
@@ -644,6 +669,29 @@ asserts_in() {
 
 # audit_passes <case record> <snapshot dir> — the three passes; logs, rc, dials and traces' verdicts
 # go to the case's out dir, snapshots to <snapshot dir> in the scratch.
+# pass_budget <case out dir> <pass> <declared seconds, 0 = none> — prints the pass's timeout and
+# records "<seconds> <source>" in <pass>.budget. Source: --timeout (one budget for all), declared
+# (twice the case's SUITE_TIMEOUT), default (240 s, the floor), or deadline (shortened to the time
+# left before the run's deadline, less DEADLINE_MARGIN). Returns 1 when under 10 s are left.
+pass_budget() {
+  local o="$1" x="$2" decl="$3" b src left
+  if [ "$TIMEOUT_SET" = 1 ]; then b=$PER_PROBE_TIMEOUT src=--timeout
+  else
+    b=$(( decl * 2 )) src=declared
+    [ "$b" -ge "$PER_PROBE_TIMEOUT" ] || { b=$PER_PROBE_TIMEOUT src=default; }
+  fi
+  if [ -n "$DEADLINE_AT" ]; then
+    left=$(( DEADLINE_AT - DEADLINE_MARGIN - $(date +%s) ))
+    if [ "$left" -lt 10 ]; then echo "0 deadline" > "$o/$x.budget"; return 1; fi
+    [ "$b" -le "$left" ] || { b=$left src=deadline; }
+  fi
+  echo "$b $src" > "$o/$x.budget"; printf '%s' "$b"
+}
+# budget_note <case out dir> — "R 480s T 480s M 480s", the budgets the passes actually had.
+budget_note() {
+  local x
+  for x in R T M; do [ -f "$1/$x.budget" ] && printf '%s %ss ' "$x" "$(cut -d' ' -f1 "$1/$x.budget")"; done
+}
 audit_passes() {
   # Separate statements: in `local p="$1" o="$OUT/$p"` every word is expanded BEFORE local
   # assigns anything, so $p would still be empty when o is built.
@@ -663,9 +711,15 @@ audit_passes() {
   w=$(mktemp -d "$WORK/r.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/R.verdict"; return; }
   if ! clone_or_retry "$w" "$o" R; then echo "UNVERIFIED clone, failed on its retry too$(scratch_full)" > "$o/R.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
+  # The case's declared budget, read from its clone; a malformed one is an error, as in run-probes.sh.
+  local decl tb
+  if ! decl=$(probe_budget "$c/$path" 0); then
+    echo "malformed SUITE_TIMEOUT tag (${decl#MALFORMED:}); expected an integer 1-900 seconds" > "$o/R.verdict"; rm -rf "$w"; return
+  fi
+  tb=$(pass_budget "$o" R "$decl") || { echo "audit deadline reached before pass R" > "$o/R.verdict"; rm -rf "$w"; return; }
   trap_start "$w" R || { echo "UNVERIFIED socket trap" > "$o/R.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/R.before" 2>&1
-  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$tb" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
       "${mkb[@]}" --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
   rc=$?; echo "$rc" > "$o/R.rc"
   trap_stop "$w" "$o/R.dials"
@@ -681,6 +735,7 @@ audit_passes() {
   # passes T and M are bash bootstraps: any other runner gets pass R alone, recorded as such
   if [ "$cmd" != bash ]; then echo "$cmd" > "$o/R-only"; return; fi
   # --- pass T ---
+  tb=$(pass_budget "$o" T "$decl") || { echo "audit deadline reached before pass T" > "$o/T.verdict"; return; }
   w=$(mktemp -d "$WORK/t.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/T.verdict"; return; }
   if ! clone_or_retry "$w" "$o" T; then echo "UNVERIFIED clone, failed on its retry too$(scratch_full)" > "$o/T.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
@@ -689,7 +744,7 @@ audit_passes() {
   cp "$WORK/trace-env.sh" "$w/trace-env.sh"
   trap_start "$w" T || { echo "UNVERIFIED socket trap" > "$o/T.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/T.before" 2>&1
-  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$tb" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/trace-env.sh" --setenv PROBE_TRACE_FILE "$w/trace" \
       --chdir "$c" bash "$path" ) > "$o/T.log" 2>&1
   echo "$?" > "$o/T.rc"
@@ -699,13 +754,14 @@ audit_passes() {
   rm -rf "$w"
   snap_ok "$o" T "$s/T.before" "$s/T.after" || return
   # --- pass M ---
+  tb=$(pass_budget "$o" M "$decl") || { echo "audit deadline reached before pass M" > "$o/M.verdict"; return; }
   w=$(mktemp -d "$WORK/m.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/M.verdict"; return; }
   if ! clone_or_retry "$w" "$o" M; then echo "UNVERIFIED clone, failed on its retry too$(scratch_full)" > "$o/M.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
   trap_start "$w" M || { echo "UNVERIFIED socket trap" > "$o/M.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$s/M.before" 2>&1
-  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
+  ( cd "$c" && env -i "${ENTRY[@]}" timeout "$tb" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/mkdir-env.sh" --setenv PROBE_MKDIR_LOG "$w/mlog" \
       --chdir "$c" bash "$path" ) > "$o/M.log" 2>&1
   echo "$?" > "$o/M.rc"
@@ -757,7 +813,7 @@ trapskip() {
 # (2026-10-19) so a passing case's snapshots are freed before the next case starts; the parent only
 # collects the lines. The rules and their order are the verdict table's, unchanged.
 case_line() {
-  local p="$1" o="$2" s="$3" line="" rrc trc mrc count sites lim dial skipl mline
+  local p="$1" o="$2" s="$3" line="" rrc trc mrc count sites lim dial skipl mline dl
   if [ -f "$o/R.verdict" ] || [ -f "$o/T.verdict" ] || [ -f "$o/M.verdict" ]; then
     line="UNVERIFIED $p: $(cat "$o/R.verdict" "$o/T.verdict" "$o/M.verdict" 2>/dev/null | tr '\n' ' ')"
   elif [ -f "$o/R-only" ]; then
@@ -765,7 +821,9 @@ case_line() {
     # calls or failed its mkdirs, so a pass is `partial`, never `ok`.
     rrc=$(cat "$o/R.rc"); lim="pass R only ($(cat "$o/R-only") case: passes T and M are bash-only, not run)"
     if [ -f "$o/R.diff" ]; then line="RED $p: wrote into the clone it ran from under a failed mktemp (see $o/R.diff)"
-    elif [ "$rrc" = 124 ]; then line="UNVERIFIED $p: timed out in pass R (rc=124)"
+    elif [ "$rrc" = 124 ] && [ "$(cut -d' ' -f2 "$o/R.budget" 2>/dev/null)" = deadline ]; then
+      line="UNVERIFIED $p: audit deadline reached in pass R — not measured"
+    elif [ "$rrc" = 124 ]; then line="UNVERIFIED $p: timed out in pass R (rc=124; budget $(budget_note "$o"))"
     elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="partial $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}; $lim"
@@ -784,7 +842,12 @@ case_line() {
     elif [ -n "$sites" ]; then
       line="RED $p: fixture allocation a gate cannot stop (inside \$( ), a pipeline or a subshell), or mkdir outside a probe-owned root: $(tr '\n' ';' <<<"$sites")"
     elif [ "$rrc" = 124 ] || [ "$trc" = 124 ] || [ "$mrc" = 124 ] || grep -q '^NO_TRACE' "$o/T.sites"; then
-      line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc, M rc=$mrc)"
+      dl=""
+      [ "$rrc" = 124 ] && [ "$(cut -d' ' -f2 "$o/R.budget" 2>/dev/null)" = deadline ] && dl+=" R"
+      [ "$trc" = 124 ] && [ "$(cut -d' ' -f2 "$o/T.budget" 2>/dev/null)" = deadline ] && dl+=" T"
+      [ "$mrc" = 124 ] && [ "$(cut -d' ' -f2 "$o/M.budget" 2>/dev/null)" = deadline ] && dl+=" M"
+      if [ -n "$dl" ]; then line="UNVERIFIED $p: audit deadline reached in pass${dl} — not measured"
+      else line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc, M rc=$mrc; budget $(budget_note "$o"))"; fi
     elif mline=$(m_verdict "$o" "$s") && [ -n "$mline" ]; then
       line="RED $p: pass M (mkdir fails): $mline"
     # A swallowed setup is RED before any spawner skip: the failed mktemp and the exit 0 are both
@@ -859,7 +922,8 @@ fi
 [ -z "$SCRATCH_ARG" ] || SCRATCH_NOTE="${SCRATCH_NOTE:+$SCRATCH_NOTE; }scratch on $SCRATCH, chosen with --scratch-dir"
 
 export -f audit_one audit_passes case_line snap snap_ok scratch_full dirty_clone clone_or_retry trace_verdict trap_start trap_stop
-export -f m_verdict delta_keys asserts_in trap_note trapskip
+export -f m_verdict delta_keys asserts_in trap_note trapskip probe_budget pass_budget budget_note
+export TIMEOUT_SET DEADLINE_AT DEADLINE_MARGIN
 export SCRATCH ASSERT_RE ZERO_TALLY_RE ANY_NONZERO_TALLY_RE NONZERO_COUNT_RE
 # ALLOW is an associative array, which `export` cannot carry: each worker re-declares it.
 export ALLOW_DEF="$(declare -p ALLOW)"
@@ -902,6 +966,14 @@ for p in "${PROBES[@]}"; do
   [ -f "$OUT/$p/clone-retried" ] && retried+="${retried:+; }$p pass $(paste -sd, "$OUT/$p/clone-retried")"
 done
 [ -z "$retried" ] || skipnote+=" (clone retried: $retried)"
+# A traced run that stopped early is named whatever the verdict (header, "Pass T's exit").
+tpart=()
+for p in "${PROBES[@]}"; do
+  [ -f "$OUT/$p/T.rc" ] || continue
+  t=$(cat "$OUT/$p/T.rc")
+  if [ "$t" != 0 ] && [ "$t" != 124 ] && ! grep -q -E '^[[:space:]]*SKIP' "$OUT/$p/T.log" 2>/dev/null; then tpart+=("$p"); fi
+done
+[ "${#tpart[@]}" -eq 0 ] || skipnote+=" (${#tpart[@]} traced only in part, pass T exited non-zero: ${tpart[*]})"
 [ -z "$SCRATCH_NOTE" ] || { skipnote+=" ($SCRATCH_NOTE)"; echo "$SCRATCH_NOTE" > "$OUT/scratch.txt"; }
 if [ "$red" -eq 1 ]; then
   echo "audit-probe-fixtures: RED — $nred of $total probes defective, $nun unverified$skipnote (details: $OUT)"; exit 1

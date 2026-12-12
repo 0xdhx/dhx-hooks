@@ -262,6 +262,7 @@ shopt -s nullglob; left=("$W"/audit-probe-fixtures.*); shopt -u nullglob
 L="$W/legacy"
 mkdir -p "$L/scripts" "$L/tests/probes" "$L/docs" || { echo "FAIL fixture setup: could not lay out $L"; exit 1; }
 cp "$AUDIT" "$L/scripts/" || { echo "FAIL fixture setup: could not copy $AUDIT"; exit 1; }
+{ mkdir -p "$L/scripts/lib" && cp "$REPO/scripts/lib/probe-budget.sh" "$L/scripts/lib/"; } || { echo "FAIL fixture setup: could not copy scripts/lib/probe-budget.sh"; exit 1; }
 printf 'x\n' > "$L/docs/backlog.md"; printf 'x\n' > "$L/docs/troubleshooting.md"
 printf '#!/usr/bin/env bash\necho "PASS: 1"\n' > "$L/tests/probes/probe-a.sh"
 printf '#!/usr/bin/env bash\necho ran > excluded-ran.txt\nexit 1\n' > "$L/tests/probes/probe-x.sh"
