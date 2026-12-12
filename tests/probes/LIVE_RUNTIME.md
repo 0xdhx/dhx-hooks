@@ -120,6 +120,10 @@ found the worse failure those reds hid: **a copy of the tree at any other path f
 primary's hooks rather than its own — a break planted in a clone's hook read 17/0, the same
 break mounted over the real path read 4/13. So `git archive`, a neutral-path clone and the
 deployed archive are not places to run this tier at all, however their red counts look.
+A linked worktree is the same kind of copy. Measured there on 2026-12-12: of the 39 tier probes that
+mention this repository's path, 16 name a file under it as their subject, and all 16 stayed green on a
+worktree commit that broke every one of those files; inside the jail all 16 went red.
+**From a linked worktree run `bash scripts/worktree-tier.sh`** (`docs/scripts-reference.md`).
 
 **The supported place is `scripts/sealed-run.sh`** (2026-10-31): the candidate mounted over
 `/home/dhx/repos/hooks` in a private mount namespace, HEAD at the base and the index at the

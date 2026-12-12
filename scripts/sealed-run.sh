@@ -39,6 +39,8 @@
 #   --commit C           candidate = C's tree, base = C's first parent
 #   --tree T --base B    candidate = tree T (e.g. `git write-tree` of a commit's index), base = B
 #   default command:     bash scripts/run-probes.sh, hermetic tier filters
+#   --primary defaults to the checkout the caller is in. In a LINKED WORKTREE that is the worktree itself, and the
+#   candidate would be mounted there, where no absolute-path probe looks: use scripts/worktree-tier.sh.
 # Exit: the command's status; 3 when --trace found an escape (the command's status is printed);
 #       2 on a usage or setup refusal (nothing run).
 

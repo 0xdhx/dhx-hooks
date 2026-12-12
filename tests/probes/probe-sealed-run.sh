@@ -7,7 +7,7 @@
 #                      ~/.claude, ~/.ccs or ~/.local/share/dhx-guards)
 # LIVE_RUNTIME: no
 # HERMETIC_TIER: yes
-# RUNTIME: ~3s idle (fourteen runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
+# RUNTIME: ~3s idle (fifteen runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
 #
 # INVARIANT: scripts/sealed-run.sh runs a command against EXACTLY a candidate's bytes, at the
 # primary's real path (2026-10-31, commit-tier arc step 1):
@@ -31,14 +31,18 @@
 #       primary's store;
 #   (h) git hooks point at the candidate's own scripts/hooks/ at the jail path, and no
 #       reference-transaction hook is installed;
-#   (i) a missing candidate is a usage refusal (exit 2), and nothing runs.
+#   (i) a missing candidate is a usage refusal (exit 2), and nothing runs;
+#   (j) scripts/worktree-tier.sh in a linked worktree under the primary (2026-12-12): a command naming the
+#       primary's path reads the worktree's committed bytes, and the worktree is left clean; an untracked file
+#       there is refused by name (exit 2), and so is a current directory in another checkout, nothing run.
 #
 # Backs: docs/decisions.md 2026-10-31 "sealed-run.sh: a same-path jail runs a command against a
 #        candidate's exact bytes"; launcher docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md
 #        step 1; reports/2026-10-22-commit-tier-design-round/README.md findings 1, 4, 7, 8.
+#        (j): docs/decisions.md 2026-12-12 "The hermetic tier can test a linked worktree".
 #
 # DHX_PROBE_SEALED_RUN=<path> runs the cells against a candidate runner (AGENTS.md: probe the scratch
-# copy before the mv). Red before the change: the runner does not exist, so every cell fails.
+# copy before the mv); DHX_PROBE_WORKTREE_TIER=<path> does the same for (j). Red before the change: the runner does not exist, so every cell fails.
 #
 # Run: bash tests/probes/probe-sealed-run.sh
 #
@@ -49,6 +53,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RUNNER="${DHX_PROBE_SEALED_RUN:-$REPO_DIR/scripts/sealed-run.sh}"
+WTIER="${DHX_PROBE_WORKTREE_TIER:-$REPO_DIR/scripts/worktree-tier.sh}"
 PASS=0
 FAIL=0
 assert() {
@@ -179,6 +184,25 @@ assert "(h) no reference-transaction hook" "$(tt "$(sed -n 3p <<<"$OUT")" = none
 # (i) usage refusal
 OUT=$(run -- bash -c 'touch "$0"' "$ROOT/ran" 2>&1); RC=$?
 assert "(i) no candidate: exit 2 and the command never ran" "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran")"
+
+# (j) the worktree command: the primary's path holds the worktree's commit, and nothing else is accepted
+WL="$P/.claude/worktrees/lane"
+g worktree add -q -b lane "$WL" "$BASE" || { echo "FAIL fixture setup: worktree add"; exit 1; }
+cp "$RUNNER" "$WL/scripts/sealed-run.sh"; cp "$WTIER" "$WL/scripts/worktree-tier.sh"
+echo 'echo lane; exit 5' > "$WL/dhx/h.sh"
+git -C "$WL" add -A && git -C "$WL" -c user.name=probe -c user.email=probe@invalid -c commit.gpgsign=false commit -q -m lane \
+  || { echo "FAIL fixture setup: lane commit"; exit 1; }
+OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- bash "$P/dhx/h.sh" 2>/dev/null); RC=$?
+assert "(j) the primary's path reads the worktree's commit (rc 5, 'lane'); the primary's file does not change" \
+  "$(tt "$RC" -eq 5 -a "$OUT" = lane -a "$(cat "$P/dhx/h.sh")" = 'echo clean; exit 0')"
+assert "(j) the worktree is left clean" "$(tt -z "$(git -C "$WL" status --porcelain --untracked-files=all)")"
+OUT=$(cd "$P" && bash "$WL/scripts/worktree-tier.sh" -- touch "$ROOT/ran" 2>&1); RC=$?
+assert "(j) a current directory in another checkout is refused for that reason, nothing run" \
+  "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cF "current directory is in $P;" <<<"$OUT")" = 1)"
+echo x > "$WL/dhx/untracked.sh"
+OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
+assert "(j) an untracked file is refused by name, nothing run" \
+  "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -c 'dhx/untracked.sh' <<<"$OUT")" = 1)"
 
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
