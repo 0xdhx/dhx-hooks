@@ -4266,6 +4266,32 @@ _run_in "$_D/enr" "export GIT_CONFIG_{COUNT+=1,KEY_0+=core.hooksPath,VALUE_0+=/d
 _rh_block "GE17: FIX the brace form with += (bash appends to the unset variables: the same override)" "$_ENR"
 _run_in "$_D/enr" "export GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.hooksPath GIT_CONFIG_VALUE_0+=/dev/null; git commit -m x"
 _rh_block "GE18: FIX the spelled-out export with +=" "$_ENR"
+_cpu_once() {  # dir, hook input — CPU seconds (user+sys) of one hook run there
+  local t
+  t=$( { TIMEFORMAT='%U %S'; time ( cd "$1" && bash "$HOOK" <<<"$2" >/dev/null 2>&1 ); } 2>&1 )
+  awk '{printf "%.3f", $1 + $2}' <<<"$t"
+}
+_pair_cost() {  # dir, command, reference command, bar — sets PC_OVER (1: the median command / reference CPU ratio is at
+  # or past the bar) and PC_NOTE. One run of each per pair, the order alternating, so a host change reaches both halves
+  # and a drift cancels. Pairs stop once one side of the bar leads by three, or at nine: the count is then odd, so the
+  # leading side is the median's. Quiet, that is three pairs; only a contested host pays for more.
+  local in_c in_r c r one n=0 over=0 under=0 ratios=()
+  in_c=$(jq -cn --arg c "$1" --arg x "$2" '{cwd:$c,tool_input:{command:$x}}')
+  in_r=$(jq -cn --arg c "$1" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
+  while (( n < 9 && over - under < 3 && under - over < 3 )); do
+    if (( n % 2 )); then
+      r=$(_cpu_once "$1" "$in_r"); c=$(_cpu_once "$1" "$in_c")  # mkdir-gate: returns CPU seconds, not a path
+    else
+      c=$(_cpu_once "$1" "$in_c"); r=$(_cpu_once "$1" "$in_r")  # mkdir-gate: returns CPU seconds, not a path
+    fi
+    # A reference that cost nothing did not run: over.
+    one=$(awk -v c="$c" -v r="$r" -v b="$4" 'BEGIN{q = r > 0 ? c / r : 99; printf "%s %.2f", (q < b ? "under" : "over"), q}')
+    if [[ $one == under* ]]; then under=$((under + 1)); else over=$((over + 1)); fi
+    ratios+=("${one#* }"); n=$((n + 1))
+  done
+  PC_OVER=$(( over > under ))
+  PC_NOTE="median of $n paired CPU ratios $(printf '%s\n' "${ratios[@]}" | sort -n | sed -n "$(( (n + 1) / 2 ))p"), bar $4: ${ratios[*]}; last pair $c / $r s"
+}
 _run_in "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status"
 _assert_allow "GE21: PIN 200 brace words of 100 gc. each after a GIT_CONFIG_* export (about 61 KiB, under the size gate), no expire: judged and allowed"
 _ge21_cpu() {  # cmd — CPU seconds (user+sys) of one hook run in the solo fixture
@@ -4302,24 +4328,19 @@ _run_in "$_D/shared" "echo x; ${_ge22_links}git reset --hard"
 _assert_block "GE23: PIN the no-mention control: 8,000 ln then git reset --hard in a shared primary is refused"
 # GE24-GE27 (2026-11-12, the size gate, operator ruling option B): the parsed-word pass runs only on a stream of at
 # most 2,048 fields joining to at most 64 KiB. GE24 compares CPU of a padded string with and without a brace-built
-# GIT_CONFIG_* mention (a ratio of medians, so host load cancels): over the gate neither runs the pass.
-_ge24_v=$(head -c 16384 /dev/zero | tr '\0' x)
+# GIT_CONFIG_* mention: over the gate neither runs the pass. The pass's four scans are the whole signal, so the
+# padding is a letter two of them (core.fsmonitor, core.hooksPath) start on: with the gate removed the ratio reads
+# 1.38-1.42 on `c` (1.26-1.32 on `x`), against 0.98-1.03 with the gate (medians of 9-60 pairs, load1 4 to 62). The
+# bar of 1.2 sits between. Pairs, not blocks (2026-12-13, docs/decisions.md row of that date): until then three runs
+# of one command, then three of the other, which went red in 7 of 488 worker attempts with the gate in place.
+_ge24_v=$(head -c 16384 /dev/zero | tr '\0' c)
 _ge24_pad=$(for k in $(seq 1 256); do printf ' $V'; done)
-_ge24_med() {  # cmd — median of three CPU seconds (user+sys) of one hook run in the shared fixture
-  local input t a=()
-  input=$(jq -cn --arg c "$_D/shared" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
-  for k in 1 2 3; do
-    t=$( { TIMEFORMAT='%U %S'; time ( cd "$_D/shared" && echo "$input" | bash "$HOOK" >/dev/null 2>&1 ); } 2>&1 )
-    a+=("$(awk '{printf "%.3f", $1 + $2}' <<<"$t")")
-  done
-  printf '%s\n' "${a[@]}" | sort -n | sed -n 2p
-}
-_ge24_m=$(_ge24_med "V=${_ge24_v}; echo GIT_CONFIG_{COUNT=1,X}${_ge24_pad}; git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
-_ge24_p=$(_ge24_med "V=${_ge24_v}; echo GIT_CONFIG_X${_ge24_pad}; git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
-if awk -v m="$_ge24_m" -v p="$_ge24_p" 'BEGIN{exit !(m <= 1.12 * p + 0.05)}'; then
-  echo "OK   GE24: PIN a 4 MiB parsed stream is past the size gate: with a brace-built GIT_CONFIG_* mention it cost ${_ge24_m} s of CPU against ${_ge24_p} s without (<= 1.12x + 0.05)"; PASSED=$((PASSED + 1))
+_pair_cost "$_D/shared" "V=${_ge24_v}; echo GIT_CONFIG_{COUNT=1,X}${_ge24_pad}; git reset --hard" \
+  "V=${_ge24_v}; echo GIT_CONFIG_X${_ge24_pad}; git reset --hard" 1.2
+if [[ $PC_OVER == 0 ]]; then
+  echo "OK   GE24: PIN a 4 MiB parsed stream is past the size gate: with a brace-built GIT_CONFIG_* mention it costs the CPU it costs without (${PC_NOTE})"; PASSED=$((PASSED + 1))
 else
-  echo "FAIL GE24: PIN a 4 MiB parsed stream ran the parsed-word pass: with a brace-built GIT_CONFIG_* mention it cost ${_ge24_m} s of CPU against ${_ge24_p} s without (> 1.12x + 0.05)"; FAILED=$((FAILED + 1))
+  echo "FAIL GE24: PIN a 4 MiB parsed stream ran the parsed-word pass: with a brace-built GIT_CONFIG_* mention it costs more CPU than without (${PC_NOTE})"; FAILED=$((FAILED + 1))
 fi
 _run_in "$_D/shared" "V=${_ge24_v}; echo GIT_CONFIG_{COUNT=1,X}${_ge24_pad}; git reset --hard"
 _assert_block "GE25: PIN the padded string past the gate is refused (git reset --hard in a shared primary), as on the pre-change guard"
