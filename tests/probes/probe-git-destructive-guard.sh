@@ -4295,7 +4295,7 @@ _pair_cost() {  # dir, command, reference command, bar — sets PC_OVER (1: the 
 _run_in "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status"
 _assert_allow "GE21: PIN 200 brace words of 100 gc. each after a GIT_CONFIG_* export (about 61 KiB, under the size gate), no expire: judged and allowed"
 # GE21b, in pairs since 2026-12-13 (one sample of each until then; red once, 0.765 s against 0.202 s, on a commit of
-# documents). The glob reads 1.0; the regex it replaced, scanning on from every `gc.`, 34: the bar of 4 is between.
+# documents). The glob reads 0.9-1.1; the regex it replaced, scanning on from every `gc.`, 21-35: the bar is 4.
 _pair_cost "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status" \
   "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'xc.%.0s' $(seq 1 100)); git status" 4
 if [[ $PC_OVER == 0 ]]; then
