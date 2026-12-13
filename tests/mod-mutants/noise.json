@@ -29,14 +29,14 @@
     {
       "name": "a count line with a failed call hides",
       "file": "hooks/register.tsx",
-      "old": "p.isActive || p.isCallsOnly !== true || ",
-      "new": "p.isActive || "
+      "old": "if (p.isCallsOnly === true) return <Box display=\"none\" />",
+      "new": "if (p.isCallsOnly !== undefined) return <Box display=\"none\" />"
     },
     {
       "name": "a live count line hides",
       "file": "hooks/register.tsx",
-      "old": "p.isExpanded || p.isActive || p.isCallsOnly",
-      "new": "p.isExpanded || p.isCallsOnly"
+      "old": "if (p.isExpanded || p.isActive || !isOn('counts')) return next(e)\n    const { Box, Text } = $.ui.resolve(e)",
+      "new": "if (p.isExpanded || !isOn('counts')) return next(e)\n    const { Box, Text } = $.ui.resolve(e)"
     },
     {
       "name": "a failed bookkeeping row hides",
@@ -191,7 +191,7 @@
     {
       "name": "the model's own text folds as a note",
       "file": "hooks/register.tsx",
-      "old": "    if (e.props.isSummary !== true) return narrowed($, e, await next(e))\n",
+      "old": "    if (e.props.isSummary !== true) return narrowed($, e, await next(e), e.props.text)\n",
       "new": ""
     },
     {
@@ -329,7 +329,7 @@
     {
       "name": "a prompt read back does not end a block",
       "file": "hooks/blocks.ts",
-      "old": "    if (m.role === 'user' && !isResults) blocks.wall()\n",
+      "old": "    if (m.role === 'user' && (!isResults || holdsNotice(m.content))) blocks.wall()\n",
       "new": ""
     },
     {
@@ -367,6 +367,66 @@
       "file": "hooks/register.tsx",
       "old": "const held = killed ? ` (${HELD})` : ''",
       "new": "const held = ''"
+    },
+    {
+      "name": "a reply that holds a table is narrowed",
+      "file": "hooks/register.tsx",
+      "old": "  if (text !== undefined && hasTable(text)) return tree\n",
+      "new": ""
+    },
+    {
+      "name": "a count line names calls that did not fail",
+      "file": "hooks/register.tsx",
+      "old": "p.calls.filter((c) => c.isErrored || c.isInterrupted)",
+      "new": "p.calls.filter(() => true)"
+    },
+    {
+      "name": "a count line with a failure names none of them",
+      "file": "hooks/register.tsx",
+      "old": "{failed.slice(0, FAILED_SHOWN).map((c, i) => (",
+      "new": "{failed.slice(0, 0).map((c, i) => ("
+    },
+    {
+      "name": "a count line names every failure, however many",
+      "file": "hooks/register.tsx",
+      "old": "const FAILED_SHOWN = 3",
+      "new": "const FAILED_SHOWN = 30"
+    },
+    {
+      "name": "the full view names failed calls under its count line",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.isActive || !isOn('counts')) return next(e)\n    const { Box, Text } = $.ui.resolve(e)",
+      "new": "if (p.isActive || !isOn('counts')) return next(e)\n    const { Box, Text } = $.ui.resolve(e)"
+    },
+    {
+      "name": "a tight row drops its file",
+      "file": "hooks/lines.ts",
+      "old": "const dimShare = Math.min(dimWant, Math.max(Math.floor(room * 0.6), left), Math.max(Math.floor(room * 0.4), left, 12))",
+      "new": "const dimShare = 0"
+    },
+    {
+      "name": "a note is cut to one row",
+      "file": "hooks/lines.ts",
+      "old": "  return [chars.slice(0, at).join('').trimEnd(), cutTo(`${indent}${chars.slice(at).join('').trimStart()}`, room)]",
+      "new": "  return [cutTo(text, room)]"
+    },
+    {
+      "name": "a note's second row starts at the margin",
+      "file": "hooks/register.tsx",
+      "old": "roomOf(e), ' '.repeat(lead.length))",
+      "new": "roomOf(e), '')"
+    },
+    {
+      "name": "a notice read back does not end a block",
+      "file": "hooks/blocks.ts",
+      "old": "(!isResults || holdsNotice(m.content))",
+      "new": "!isResults"
+    },
+    {
+      "name": "any reminder in a result ends a block",
+      "file": "hooks/blocks.ts",
+      "old": "const NOTICE = /<system-reminder>[^<]*<task-notification>\\s*<task-id>/",
+      "new": "const NOTICE = /<system-reminder>/"
     }
   ]
 }
