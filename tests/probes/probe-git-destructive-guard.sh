@@ -4294,18 +4294,14 @@ _pair_cost() {  # dir, command, reference command, bar — sets PC_OVER (1: the 
 }
 _run_in "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status"
 _assert_allow "GE21: PIN 200 brace words of 100 gc. each after a GIT_CONFIG_* export (about 61 KiB, under the size gate), no expire: judged and allowed"
-_ge21_cpu() {  # cmd — CPU seconds (user+sys) of one hook run in the solo fixture
-  local input t
-  input=$(jq -cn --arg c "$_D/solo" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
-  t=$( { TIMEFORMAT='%U %S'; time ( cd "$_D/solo" && echo "$input" | bash "$HOOK" >/dev/null 2>&1 ); } 2>&1 )
-  awk '{printf "%.3f", $1 + $2}' <<<"$t"
-}
-_ge21_g=$(_ge21_cpu "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status")  # mkdir-gate: returns CPU seconds, not a path
-_ge21_x=$(_ge21_cpu "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'xc.%.0s' $(seq 1 100)); git status")  # mkdir-gate: returns CPU seconds, not a path
-if awk -v g="$_ge21_g" -v x="$_ge21_x" 'BEGIN{exit !(g <= 1.5 * x + 0.2)}'; then
-  echo "OK   GE21b: PIN the gc expiry test over the joined words is linear: 20,000 gc. cost ${_ge21_g} s of CPU against ${_ge21_x} s for 20,000 xc. (<= 1.5x + 0.2)"; PASSED=$((PASSED + 1))
+# GE21b, in pairs since 2026-12-13 (one sample of each until then; red once, 0.765 s against 0.202 s, on a commit of
+# documents). The glob reads 1.0; the regex it replaced, scanning on from every `gc.`, 34: the bar of 4 is between.
+_pair_cost "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status" \
+  "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'xc.%.0s' $(seq 1 100)); git status" 4
+if [[ $PC_OVER == 0 ]]; then
+  echo "OK   GE21b: PIN the gc expiry test over the joined words is linear: 20,000 gc. cost the CPU 20,000 xc. cost (${PC_NOTE})"; PASSED=$((PASSED + 1))
 else
-  echo "FAIL GE21b: PIN the gc expiry test over the joined words re-scans from every gc.: 20,000 gc. cost ${_ge21_g} s of CPU against ${_ge21_x} s for 20,000 xc. (> 1.5x + 0.2)"; FAILED=$((FAILED + 1))
+  echo "FAIL GE21b: PIN the gc expiry test over the joined words re-scans from every gc.: 20,000 gc. cost more CPU than 20,000 xc. (${PC_NOTE})"; FAILED=$((FAILED + 1))
 fi
 # GE22 / GE23 (2026-11-12, the third last pass's F3): a `hookspath` only brace expansion forms turned on the link table
 # for every later `ln`, so beside busy processes the extra lookups were cut as a host stall and allowed where the
