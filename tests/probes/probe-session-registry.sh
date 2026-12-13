@@ -389,12 +389,16 @@ chk "failopen: failing setsid row kept"   '[ "$(cut -f3 "$REG")" = uuid-FSS ]'
 # `out=$(...)` waits for EOF on the hook's stdout pipe, so an inherited pipe in the stuck
 # sync would hold this for the stub's full 30 s. Bound: 3 s (the hook takes ~10-30 ms), scaled by load.
 _B3000=$(probe_scaled 3000)
-# The probe's own xtrace file, when this shell is traced with BASH_XTRACEFD (the fixture audit's
-# traced pass, 2026-12-12): every child inherits that fd, the hook and its stuck sync included, so it
-# is the probe's instrumentation, not the hook's. Only its exact target is dropped from the fd set; an
-# untraced run reads XTRACE_TGT empty and checks every fd as before.
-XTRACE_TGT=""
-[ -n "${BASH_XTRACEFD:-}" ] && XTRACE_TGT=$(readlink "/proc/$$/fd/$BASH_XTRACEFD" 2>/dev/null)
+# Descriptors above 2 that this probe's own shell holds are its runner's, and every child inherits
+# them, the hook and its stuck sync included: the fixture audit's xtrace fd (2026-12-12), the daily
+# selftest's lock on fd 9 (2026-12-13). Their exact targets are dropped from the fd set; /dev/null
+# never is, nor is 255 (bash's own script fd, close-on-exec) read. Taken here, before the loop opens
+# its $( ) pipes, so a pipe the hook leaks still fails. A run that inherits none checks every fd.
+declare -A INHERITED=()
+for f in /proc/$$/fd/*; do
+  case "${f##*/}" in 0|1|2|255) continue ;; esac
+  t=$(readlink "$f" 2>/dev/null) && [ -n "$t" ] && [ "$t" != /dev/null ] && INHERITED[$t]=1
+done
 for h in E P; do
   : > "$REG"; : > "$SLOG"
   t0=$(ms)
@@ -404,7 +408,7 @@ for h in E P; do
   settle 1
   hp=$(cut -f1 "$SLOG" | head -1)
   st=$(cat "/proc/$hp/stat" 2>/dev/null); rest=${st##*) }; read -r _ _ _ hsid _ <<< "$rest"
-  fds=$(for f in /proc/"$hp"/fd/*; do t=$(readlink "$f") || continue; [ -n "$XTRACE_TGT" ] && [ "$t" = "$XTRACE_TGT" ] && continue; printf '%s\n' "$t"; done 2>/dev/null | sort -u | tr '\n' ' ')
+  fds=$(for f in /proc/"$hp"/fd/*; do t=$(readlink "$f") || continue; [ -n "${INHERITED[$t]:-}" ] && continue; printf '%s\n' "$t"; done 2>/dev/null | sort -u | tr '\n' ' ')
   chk "hang[$h]: exit 0, silent"           '[ "$rc" = 0 ] && [ -z "$out" ]'
   chk "hang[$h]: returned < ${_B3000} ms (${dt} ms)" '[ "$dt" -lt "$_B3000" ]'
   chk "hang[$h]: row written"              '[ "$(cut -f3 "$REG")" = "uuid-HANG-$h" ]'

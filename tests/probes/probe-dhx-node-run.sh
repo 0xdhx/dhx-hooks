@@ -16,6 +16,11 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/probe-node-run.XXXXXX") || { echo "FAIL fixture s
 trap 'rm -rf "$T"' EXIT
 
 REAL=$(readlink -f "$(command -v node)")
+# A shim first on PATH (the daily selftest timer's PATH resolves /usr/local/bin/node, a script that
+# execs nvm's default) is not the binary; ask the node it starts for its own path (2026-12-13).
+if [ -n "$REAL" ] && [ "$(head -c 4 "$REAL" | od -An -c | tr -d ' ')" != '177ELF' ]; then
+  N=$("$REAL" -p process.execPath 2>/dev/null) && [ -n "$N" ] && REAL=$(readlink -f "$N")
+fi
 if [ -z "$REAL" ] || [ "$(head -c 4 "$REAL" | od -An -c | tr -d ' ')" != '177ELF' ]; then
   echo "FAIL fixture setup: no native node binary on PATH ($REAL)"; exit 1
 fi

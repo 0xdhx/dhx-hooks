@@ -116,6 +116,16 @@ case "$SAFE_REMOTE" in
   *github.com*|*git@*) echo "FAIL refusing to run: fixture remote looks remote"; exit 1 ;;
 esac
 
+# The publisher needs git-filter-repo. Here it is a ~/.local/bin script, which the daily selftest
+# timer's PATH leaves out, so the publish arms failed there with no cause named (2026-12-13). Append
+# that dir, last so nothing already on PATH is shadowed. Still missing is still a FAIL, never a SKIP:
+# the weekly rehearsal installs it, and these arms are why that run exists.
+if ! git filter-repo --version >/dev/null 2>&1; then
+  [[ -x "$HOME/.local/bin/git-filter-repo" ]] && export PATH="$PATH:$HOME/.local/bin"
+  git filter-repo --version >/dev/null 2>&1 \
+    || echo "NOTE git-filter-repo is not on PATH, in git's exec path or in ~/.local/bin; the publish arms below will fail"
+fi
+
 PASSED=0
 FAILED=0
 
