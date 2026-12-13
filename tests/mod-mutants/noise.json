@@ -595,6 +595,60 @@
       "file": "hooks/register.tsx",
       "old": "said = r.isCopied ? `copied: ${path}` : `copy failed (${r.reason})`",
       "new": "said = `copied: ${path}`"
+    },
+    {
+      "name": "the copy line draws with its switch off",
+      "file": "hooks/register.tsx",
+      "old": "if (!p.isClosed || p.source === '' || !isOn('copy')) return next(e)",
+      "new": "if (!p.isClosed || p.source === '') return next(e)"
+    },
+    {
+      "name": "the copy line draws under a block still open",
+      "file": "hooks/register.tsx",
+      "old": "if (!p.isClosed || p.source === '' || !isOn('copy')) return next(e)",
+      "new": "if (p.source === '' || !isOn('copy')) return next(e)"
+    },
+    {
+      "name": "the copy line draws under an empty block",
+      "file": "hooks/register.tsx",
+      "old": "if (!p.isClosed || p.source === '' || !isOn('copy')) return next(e)",
+      "new": "if (!p.isClosed || !isOn('copy')) return next(e)"
+    },
+    {
+      "name": "the copy press copies the first line only",
+      "file": "hooks/register.tsx",
+      "old": "const r = await $.ui.copy({ text: source, surface: e.surface })",
+      "new": "const r = await $.ui.copy({ text: source.split('\\n')[0] ?? '', surface: e.surface })"
+    },
+    {
+      "name": "a refused block copy says copied",
+      "file": "hooks/register.tsx",
+      "old": "said = r.isCopied ? `copied ${lines} line${lines === 1 ? '' : 's'}` : `copy failed (${r.reason})`",
+      "new": "said = `copied ${lines} line${lines === 1 ? '' : 's'}`"
+    },
+    {
+      "name": "the copy line starts on",
+      "file": "hooks/switches.ts",
+      "old": "does: 'shown', hotkey: 'c', startsOff: true },",
+      "new": "does: 'shown', hotkey: 'c' },"
+    },
+    {
+      "name": "a bare block gets no copy line",
+      "file": "hooks/register.tsx",
+      "old": "  on('ui.render', { component: 'CodeBlock', props: { language: '' } }, async ($, e, next) => copyLine($, e, next))\n",
+      "new": ""
+    },
+    {
+      "name": "a text block gets no copy line",
+      "file": "hooks/register.tsx",
+      "old": "  on('ui.render', { component: 'CodeBlock', props: { language: 'text' } }, async ($, e, next) => copyLine($, e, next))\n",
+      "new": ""
+    },
+    {
+      "name": "a bash block gets no copy line",
+      "file": "hooks/register.tsx",
+      "old": "  on('ui.render', { component: 'CodeBlock', props: { language: 'bash' } }, async ($, e, next) => copyLine($, e, next))\n",
+      "new": ""
     }
   ]
 }
