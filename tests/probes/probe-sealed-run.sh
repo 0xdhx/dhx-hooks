@@ -7,7 +7,7 @@
 #                      ~/.claude, ~/.ccs or ~/.local/share/dhx-guards)
 # LIVE_RUNTIME: no
 # HERMETIC_TIER: yes
-# RUNTIME: ~3s idle (sixteen runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
+# RUNTIME: ~3s idle (twenty-two runs at ~0.1s each, one of them sleeping 1s; four --trace runs of one cat)
 #
 # INVARIANT: scripts/sealed-run.sh runs a command against EXACTLY a candidate's bytes, at the
 # primary's real path (2026-10-31, commit-tier arc step 1):
@@ -35,15 +35,21 @@
 #   (j) scripts/worktree-tier.sh in a linked worktree under the primary (2026-12-12): a command naming the
 #       primary's path reads the worktree's committed bytes, the staged set is every commit of its branch, and
 #       the worktree is left clean; an untracked file there, or an edit git status cannot see, is refused by
-#       name (exit 2), and so is a current directory in another checkout, nothing run.
+#       name (exit 2), and so is a current directory in another checkout, nothing run;
+#   (k) scripts/lane-gate.py, the per-brief check of a /dhx:quick lane (2026-12-12), never reads green having
+#       tested nothing: a hook broken in the lane reds through the probe that names it, and reads green once
+#       repaired with the lane left clean; a path no probe names runs the whole tier and takes its status; a
+#       probe run that counted no probe is red; a slow probe is left to the tier only when another probe covers
+#       the path. A change under a folder the jail never holds runs nothing and says so.
 #
 # Backs: docs/decisions.md 2026-10-31 "sealed-run.sh: a same-path jail runs a command against a
 #        candidate's exact bytes"; launcher docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md
 #        step 1; reports/2026-10-22-commit-tier-design-round/README.md findings 1, 4, 7, 8.
 #        (j): docs/decisions.md 2026-12-12 "The hermetic tier can test a linked worktree".
+#        (k): docs/decisions.md 2026-12-12 "A light per-brief check for /dhx:quick lanes".
 #
 # DHX_PROBE_SEALED_RUN=<path> runs the cells against a candidate runner (AGENTS.md: probe the scratch
-# copy before the mv); DHX_PROBE_WORKTREE_TIER=<path> does the same for (j).
+# copy before the mv); DHX_PROBE_WORKTREE_TIER=<path> does the same for (j), DHX_PROBE_LANE_GATE=<path> for (k).
 # Red before the change: the runner does not exist, so every cell fails.
 #
 # Run: bash tests/probes/probe-sealed-run.sh
@@ -56,6 +62,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RUNNER="${DHX_PROBE_SEALED_RUN:-$REPO_DIR/scripts/sealed-run.sh}"
 WTIER="${DHX_PROBE_WORKTREE_TIER:-$REPO_DIR/scripts/worktree-tier.sh}"
+LGATE="${DHX_PROBE_LANE_GATE:-$REPO_DIR/scripts/lane-gate.py}"
 PASS=0
 FAIL=0
 assert() {
@@ -214,6 +221,47 @@ echo x > "$WL/dhx/untracked.sh"
 OUT=$(cd "$WL" && bash scripts/worktree-tier.sh -- touch "$ROOT/ran" 2>&1); RC=$?
 assert "(j) with an untracked file beside it, one refusal names both, nothing run" \
   "$(tt "$RC" -eq 2 -a ! -e "$ROOT/ran" -a "$(grep -cxE 'S dhx/h.sh|[?][?] dhx/untracked.sh' <<<"$OUT")" = 2)"
+
+# (k) the lane check. The runner and the tier are stand-ins: what is under test is which probes are picked, that the
+# lane's bytes are the ones judged, and that nothing picked never reads green. The primary gets the tools first, so a
+# lane's own change is the only change.
+cp "$RUNNER" "$P/scripts/sealed-run.sh"; cp "$WTIER" "$P/scripts/worktree-tier.sh"; cp "$LGATE" "$P/scripts/lane-gate.py"
+cat > "$P/scripts/run-probes.sh" <<'STUB'
+while [ $# -gt 0 ]; do [ "$1" = --only ] && n="$2"; shift; done
+[ "$n" = probe-mute.sh ] && exit 0
+if bash "tests/probes/$n"; then echo "Probes: 1 passed, 0 failed"; else echo "Probes: 0 passed, 1 failed"; exit 1; fi
+STUB
+echo 'echo WHOLE-TIER; exit 7' > "$P/scripts/tier-run.sh"
+TAG='# SAFE_FOR_LIVE: yes'
+printf '%s\nbash "%s/dhx/h.sh"\n' "$TAG" "$P" > "$P/tests/probes/probe-any.sh"
+printf '%s\n: h.sh lone.sh\n' "$TAG" > "$P/tests/probes/probe-bash-scope-guard.sh"
+printf '%s\n# a comment names orphan.sh\n: mute.txt\n' "$TAG" > "$P/tests/probes/probe-mute.sh"
+g add -- dhx scripts tests && g commit -q -m tools || { echo "FAIL fixture setup: tools commit"; exit 1; }
+KL="$P/.claude/worktrees/klane"
+g worktree add -q -b klane "$KL" main || { echo "FAIL fixture setup: worktree add (k)"; exit 1; }
+kc() { git -C "$KL" add -A && git -C "$KL" -c user.name=probe -c user.email=probe@invalid -c commit.gpgsign=false commit -q -m k; }
+kgate() { (cd "$KL" && SUITE_QUEUE=off python3 -I scripts/lane-gate.py 2>/dev/null); }
+echo x > "$KL/.planning/new.md"; kc || { echo "FAIL fixture setup: (k) planning commit"; exit 1; }
+OUT=$(kgate); RC=$?
+assert "(k) a change only under .planning/ runs nothing, says so by path, and exits 0" \
+  "$(tt "$RC" -eq 0 -a "$(grep -cE 'nothing to run for .planning/new.md| 0 probe.s. to run' <<<"$OUT")" = 2)"
+echo 'echo broken; exit 3' > "$KL/dhx/h.sh"; kc || { echo "FAIL fixture setup: (k) break commit"; exit 1; }
+OUT=$(kgate); RC=$?
+assert "(k) a hook broken in the lane alone is red, by the probe that names it" \
+  "$(tt "$RC" -eq 1 -a "$(grep -cE '1 failed: probe-any.sh;' <<<"$OUT")" = 1 -a "$(cat "$P/dhx/h.sh")" = 'echo clean; exit 0')"
+assert "(k) the slow probe also named for that path is left to the tier, by name" \
+  "$(tg -qF 'left to the full tier: probe-bash-scope-guard.sh' <<<"$OUT")"
+echo 'echo mended; exit 0' > "$KL/dhx/h.sh"; echo x > "$KL/dhx/lone.sh"; kc || { echo "FAIL fixture setup: (k) mend commit"; exit 1; }
+OUT=$(kgate); RC=$?
+assert "(k) mended, it is green; the slow probe runs when it alone covers a path; the lane is left clean" \
+  "$(tt "$RC" -eq 0 -a "$(grep -cF '2 passed, 0 failed; 0 left' <<<"$OUT")" = 1 -a -z "$(git -C "$KL" status --porcelain --untracked-files=all)")"
+echo x > "$KL/dhx/mute.txt"; kc || { echo "FAIL fixture setup: (k) mute commit"; exit 1; }
+OUT=$(kgate); RC=$?
+assert "(k) a probe run that counted no probe is red" "$(tt "$RC" -eq 1 -a "$(grep -cF '1 failed: probe-mute.sh;' <<<"$OUT")" = 1)"
+echo x > "$KL/dhx/orphan.sh"; kc || { echo "FAIL fixture setup: (k) orphan commit"; exit 1; }
+OUT=$(kgate); RC=$?
+assert "(k) a path only a comment names runs the whole tier and takes its status" \
+  "$(tt "$RC" -eq 7 -a "$(grep -cE 'UNMAPPED dhx/orphan.sh|^WHOLE-TIER' <<<"$OUT")" = 2)"
 
 echo "$PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

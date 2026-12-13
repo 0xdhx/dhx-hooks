@@ -11,6 +11,8 @@
 #        scripts/check-mods.sh --tsc-only <mod-name>...   gate 2 alone, on a scratch copy of each mod
 #        (2026-12-10: scripts/verify-cache-hold-surface.sh compiles cache-hold against each new build's
 #        declarations at update time; exit 0 compiles, 1 a type error, 2 the stage could not run)
+#        scripts/check-mods.sh --no-mutants <mod-name>...  gates 1 to 3, about 10 s a mod; the mutants of one
+#        mod can take 10 minutes (2026-12-12: scripts/lane-gate.py runs this for a mod a lane changed)
 #
 # ROOT. DHX_MODS_ROOT names another folder of plugins under the repo to gate the same way (default
 # `mods`); scripts/check-mod-examples.sh sets it to `mod-examples`, the never-deployed playground
@@ -25,6 +27,7 @@
 # Exit 0 only when every gate passes for every mod. Read-only on mods/.
 set -uo pipefail
 TSC_ONLY=0; [[ "${1:-}" == --tsc-only ]] && { TSC_ONLY=1; shift; }
+MUTANTS=1; [[ "${1:-}" == --no-mutants ]] && { MUTANTS=0; shift; }
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERS="$HOME/.local/share/claude/versions"
 CC_VER="${CC_VER:-$(ls "$VERS" | sort -V | tail -1)}"
@@ -66,7 +69,7 @@ for m in "${mods[@]}"; do
   [[ $TSC_ONLY -eq 1 ]] && continue
   if out=$("$BIN" plugin test "$dir" 2>&1); then echo "  test: $(echo "$out" | tail -1)"; else echo "  test: FAIL"; echo "$out" | sed 's/^/    /' | tail -40; fail=1; fi
   spec="$REPO/tests/mod-mutants/$m.json"; [[ "$ROOT" == mods ]] || spec="$REPO/$ROOT/mutants/$m.json"
-  if [[ -f "$spec" ]]; then
+  if [[ -f "$spec" && $MUTANTS -eq 1 ]]; then
     if out=$(python3 -I "$REPO/scripts/lib/mod-mutants.py" "$dir" "$spec" "$BIN" 2>&1); then echo "$out" | tail -1 | sed 's/^ *mutants:/  mutants:/'
     else echo "  mutants: FAIL"; echo "$out"; fail=1; fi
   fi
