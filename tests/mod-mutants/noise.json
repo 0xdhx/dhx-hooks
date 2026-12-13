@@ -427,6 +427,174 @@
       "file": "hooks/blocks.ts",
       "old": "const NOTICE = /<system-reminder>[^<]*<task-notification>\\s*<task-id>/",
       "new": "const NOTICE = /<system-reminder>/"
+    },
+    {
+      "name": "a subagent's Bash call is timed",
+      "file": "hooks/register.tsx",
+      "old": "const from = e.agentId === undefined ? await clock($) : undefined",
+      "new": "const from = await clock($)"
+    },
+    {
+      "name": "the durations switch leaves a row's duration",
+      "file": "hooks/register.tsx",
+      "old": "{ text: isOn('durations') ? took(ran.get(p.tool_use_id), SLOW_MS) : '', isDim: true, isWhole: true },",
+      "new": "{ text: took(ran.get(p.tool_use_id), SLOW_MS), isDim: true, isWhole: true },"
+    },
+    {
+      "name": "a tight row cuts a duration short",
+      "file": "hooks/register.tsx",
+      "old": "SLOW_MS) : '', isDim: true, isWhole: true },",
+      "new": "SLOW_MS) : '', isDim: true },"
+    },
+    {
+      "name": "a clean row says how long from the first second",
+      "file": "hooks/lines.ts",
+      "old": "export const SLOW_MS = 5000",
+      "new": "export const SLOW_MS = 1000"
+    },
+    {
+      "name": "a failed line says how long whatever it ran",
+      "file": "hooks/lines.ts",
+      "old": "export const FAILED_SLOW_MS = 1000",
+      "new": "export const FAILED_SLOW_MS = 0"
+    },
+    {
+      "name": "a failed line's duration is cut with its title",
+      "file": "hooks/register.tsx",
+      "old": "return `${cutTo(failedTitle(c, cwd, home), room - [...tail].length)}${tail}`",
+      "new": "return cutTo(`${failedTitle(c, cwd, home)}${tail}`, room)"
+    },
+    {
+      "name": "the durations switch leaves a failed line's duration",
+      "file": "hooks/register.tsx",
+      "old": "const tail = isOn('durations') && c.tool_use_id !== undefined ?",
+      "new": "const tail = c.tool_use_id !== undefined ?"
+    },
+    {
+      "name": "the first closing row of a day is the one dated",
+      "file": "hooks/dates.ts",
+      "old": "      if (this.last.get(day) !== r.id) {",
+      "new": "      if (!this.last.has(day)) {"
+    },
+    {
+      "name": "a row of another type dates a line",
+      "file": "hooks/dates.ts",
+      "old": "if (r.type === 'system' && r.subtype === 'turn_duration' && typeof r.uuid === 'string' && Number.isFinite(time))",
+      "new": "if (r.subtype === 'turn_duration' && typeof r.uuid === 'string' && Number.isFinite(time))"
+    },
+    {
+      "name": "a row with no valid time dates a line",
+      "file": "hooks/dates.ts",
+      "old": "typeof r.uuid === 'string' && Number.isFinite(time)) out.push",
+      "new": "typeof r.uuid === 'string') out.push"
+    },
+    {
+      "name": "another conversation's file is read into this one's rows",
+      "file": "hooks/dates.ts",
+      "old": "      if (dates.path !== undefined && dates.path !== path) return false\n",
+      "new": ""
+    },
+    {
+      "name": "a line a read cut is passed over",
+      "file": "hooks/dates.ts",
+      "old": "    return { lines, bytes: utf8Bytes(lines) }",
+      "new": "    return { lines, bytes: utf8Bytes(text) }"
+    },
+    {
+      "name": "a date draws over a waiting notice",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.waitingFor !== undefined || !isOn('dates')) return next(e)",
+      "new": "if (p.isExpanded || !isOn('dates')) return next(e)"
+    },
+    {
+      "name": "a date draws in the full view",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.waitingFor !== undefined || !isOn('dates')) return next(e)",
+      "new": "if (p.waitingFor !== undefined || !isOn('dates')) return next(e)"
+    },
+    {
+      "name": "a date draws with the level off",
+      "file": "hooks/register.tsx",
+      "old": "if (p.isExpanded || p.waitingFor !== undefined || !isOn('dates')) return next(e)",
+      "new": "if (p.isExpanded || p.waitingFor !== undefined) return next(e)"
+    },
+    {
+      "name": "the dates start on",
+      "file": "hooks/switches.ts",
+      "old": "does: 'shown', hotkey: 't', startsOff: true },",
+      "new": "does: 'shown', hotkey: 't' },"
+    },
+    {
+      "name": "the links start on",
+      "file": "hooks/switches.ts",
+      "old": "does: 'shown', hotkey: 'l', startsOff: true },",
+      "new": "does: 'shown', hotkey: 'l' },"
+    },
+    {
+      "name": "the transcript is read with the dates off",
+      "file": "hooks/register.tsx",
+      "old": "  if (!isOn('dates')) return\n  const mine = dates",
+      "new": "  const mine = dates"
+    },
+    {
+      "name": "a date never has its year",
+      "file": "hooks/lines.ts",
+      "old": "const year = d.getFullYear() === new Date(now).getFullYear() ? '' : ` ${d.getFullYear()}`",
+      "new": "const year = ''"
+    },
+    {
+      "name": "a new session forgets the starts-off switches",
+      "file": "hooks/register.tsx",
+      "old": "    added = readOn(await $.store.get('on')) ?? added\n",
+      "new": ""
+    },
+    {
+      "name": "switching the dates on reads nothing",
+      "file": "hooks/register.tsx",
+      "old": "    if (key === 'dates') await dated($)\n",
+      "new": ""
+    },
+    {
+      "name": "a link's address is not encoded",
+      "file": "hooks/lines.ts",
+      "old": ".map(encodeURIComponent).join('/')",
+      "new": ".join('/')"
+    },
+    {
+      "name": "a Bash call that changed two files links the first",
+      "file": "hooks/lines.ts",
+      "old": "  return all.length === 1 ? full(all[0]) : undefined",
+      "new": "  return full(all[0])"
+    },
+    {
+      "name": "files the engine counted and did not list are ignored",
+      "file": "hooks/lines.ts",
+      "old": "  if (typeof diff.moreFiles === 'number' && diff.moreFiles > 0) return undefined\n",
+      "new": ""
+    },
+    {
+      "name": "a path that is not full is linked",
+      "file": "hooks/lines.ts",
+      "old": "(typeof p === 'string' && p.startsWith('/') ? p : undefined)",
+      "new": "(typeof p === 'string' ? p : undefined)"
+    },
+    {
+      "name": "a link draws with the switch off",
+      "file": "hooks/register.tsx",
+      "old": "const path = isOn('links') ? onePath(e.props.tool, e.props.output) : undefined",
+      "new": "const path = onePath(e.props.tool, e.props.output)"
+    },
+    {
+      "name": "the copy press copies the short name",
+      "file": "hooks/register.tsx",
+      "old": "const r = await $.ui.copy({ text: path, surface: e.surface })",
+      "new": "const r = await $.ui.copy({ text: path.split('/').pop() ?? path, surface: e.surface })"
+    },
+    {
+      "name": "a refused copy says copied",
+      "file": "hooks/register.tsx",
+      "old": "said = r.isCopied ? `copied: ${path}` : `copy failed (${r.reason})`",
+      "new": "said = `copied: ${path}`"
     }
   ]
 }
