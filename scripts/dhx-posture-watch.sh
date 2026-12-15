@@ -33,6 +33,11 @@
 #   local-backup-weekly    scripts/local-backup-check.py weekly          severity normal, actor either
 #   backup-<name>          scripts/local-backup-check.py fresh <name>   severity normal, actor either
 #   backup-<name>-weekly   scripts/local-backup-check.py weekly <name>  severity normal, actor either
+#     (2026-12-15: an enrollment of kind snapshots-dir is fresh-only — `list` prints `fresh-only` after its
+#      name, so only backup-<name> is judged — and judged from the newest file in <repo>/snapshots: the
+#      receiving side of a host with no hub of its own (X870E into DhxZ790's append-only rest-server,
+#      enrollment `x870e-repo`). `severity=high` after a name fires that enrollment's checks high, as
+#      x870e-repo does: no new snapshot for 36 h is the only alarm that host's backups have.)
 #     (2026-12-07: one pair per extra enrollment file <name>.json in the posture config dir, listed once
 #      per pass by `local-backup-check.py list` — on DhxZ790 the R2 nightly + weekly prune (`r2`) and the
 #      OneDrive mirror (`r2-mirror`). The `backup-` prefix is reserved for them. A badly named file or an
@@ -83,7 +88,7 @@
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
 #   dhx-posture-watch.sh check      the verdicts only, one line each (nine fixed + two per extra backup
-#                                   enrollment); no hub writes (the census still prunes)
+#                                   enrollment, one for a fresh-only one); no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
 #   dhx-posture-watch.sh cb-verdict the cc-circuit-breakers check alone, under the verdict contract (what
@@ -190,18 +195,26 @@ CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census cc-circ
 # listing undecided (heartbeat degraded) rather than silently skipping a job. A deleted enrollment's
 # open alert is left open on purpose (an empty or wrong dir must not read as recovery); retiring the
 # enrollment is what closes it.
+# Each listed line is the name, then optional words (2026-12-15): `fresh-only` (no weekly check for it)
+# and `severity=high` (its checks fire high).
 LIST_RC=0
+declare -A HIGH=()
 load_enrollments() {
-  local out n
+  local out n flags
   out=$(timeout -k 10 "${DHX_POSTURE_CHECK_TIMEOUT:-300}" python3 -B "$ROOT/scripts/local-backup-check.py" list </dev/null)
   LIST_RC=$?
   [ "$LIST_RC" -eq 0 ] || say "backup-enrollments: listing undecided (rc $LIST_RC)"
-  while IFS= read -r n; do
-    [ -n "$n" ] && CHECKS+=("backup-$n" "backup-$n-weekly")
+  while IFS=' ' read -r n flags; do
+    [ -n "$n" ] || continue
+    CHECKS+=("backup-$n")
+    case " $flags " in *" fresh-only "*) ;; *) CHECKS+=("backup-$n-weekly") ;; esac
+    case " $flags " in *" severity=high "*) HIGH["backup-$n"]=1; HIGH["backup-$n-weekly"]=1 ;; esac
   done <<<"$out"
 }
 enrolled_name() { local n=${1#backup-}; printf '%s' "${n%-weekly}"; }
-severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
+severity_of() {
+  case "$1" in gsd-secret-guard) echo high ;; *) [ -n "${HIGH[$1]:-}" ] && echo high || echo normal ;; esac
+}
 actor_of()    { case "$1" in gsd-secret-guard|cc-circuit-breakers|cc-bash-ask-volume|cc-prompt-replay) echo human ;; *) echo either ;; esac; }
 source_of() {
   case "$1" in

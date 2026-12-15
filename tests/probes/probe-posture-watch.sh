@@ -54,6 +54,12 @@
 #             observations (DHX_PROMPT_REPLAY_NO_RUN=1: nothing is launched): a drifted cell fires one
 #             normal / human alert naming the build and cell; the observation gone reads unmeasured (the
 #             alert stays open, heartbeat ok); the clean observation restored closes it
+#   [30]-[34] (2026-12-15) a snapshots-dir enrollment (x870e-repo's kind), judged from <repo>/snapshots on a
+#             fixed clock: a snapshot 2 h old is healthy and lists NO weekly check; newest 37 h old fires ONE
+#             high / either alert naming the repo, the 36 h bound and the newest instant, its key holding six
+#             hours later; an empty dir fires "has never received a snapshot" (closing the stale one); a
+#             missing snapshots dir, a missing repo dir and a future mtime are could-not-decide (the alert
+#             stays, heartbeat degraded); a fresh snapshot closes it; retired, silent and closed
 #
 # THE EMITTER is a stub found FIRST ON PATH ($T/bin/dhx-hub-emit), never a shell function: it writes
 # minimal alert/heartbeat records to the --outbox-dir it is handed, with the CLI's documented
@@ -71,7 +77,7 @@
 #                       dir, a systemctl stub and a fixed clock, never the live user manager or backup
 #                       state. No live hub, no network, no writes outside $T.)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (about 50 driver runs, each nine to thirteen checks on tiny fixtures; the circuit-breaker
+# HERMETIC_TIER: yes  (about 60 driver runs, each nine to fourteen checks on tiny fixtures; the circuit-breaker
 #                      check extracts each synthetic build once, then reads its cached snapshot)
 # SUITE_TIMEOUT: 180
 
@@ -542,6 +548,48 @@ chk "[29] the observation gone (not yet replayed): unmeasured, alert stays open,
   "$rc|$(open_of cc-prompt-replay)|$(nrec '.kind == "alert"')|$(last_hb)"
 rpl_obs ran; drive run >/dev/null
 chk "[29] ...the clean observation back: the alert closes, heartbeat ok" "|ok" "$(open_of cc-prompt-replay)|$(last_hb)"
+
+# ── [30]-[34] (2026-12-15) a snapshots-dir enrollment: judged on the RECEIVING side from <repo>/snapshots ──
+# A host with no hub of its own (X870E) backs up into an append-only repository here; this host alarms
+# when that repository gets no new snapshot for 36 h, never included. Fresh-only: no weekly pair.
+XR="$T/rest/x870e"; XS="$XR/snapshots"; mkdir -p "$XS" || { echo "FAIL fixture setup: snapshots dir"; exit 1; }
+jq -n --arg r "$XR" '{version: 1, status: "active", kind: "snapshots-dir", repo: $r, severity: "high",
+  hint: "Check the sending host"}' > "$PCFG/x870e-repo.json" || { echo "FAIL fixture setup: snapshots-dir enrollment"; exit 1; }
+PNOW="2026-12-15T12:00:00-06:00"; PE=$(date -d "$PNOW" +%s)
+snap() { touch -d "@$(( PE - $2 * 3600 ))" "$XS/$1"; }   # <file> <hours before PNOW>
+snap aaaa 50; snap bbbb 2
+chk "[30] a snapshot 2 h old (an older one beside it): backup-x870e-repo healthy, and it is the ONLY backup- line (no weekly pair)" \
+  "backup-x870e-repo: ok (rc 0)" "$(xlines)"
+rm -f "$XS/bbbb"; snap cccc 37; mkdir -p "$XS/newer-dir"
+N0=$(nrec '.kind == "alert" and .transition == "fired"'); rc=$(drive run); SREC=$(lbrec backup-x870e-repo); SKEY=$(open_of 'backup-x870e-repo\.')
+chk "[31] newest snapshot 37 h old (a newer DIRECTORY ignored): one alert, high / either, titled with the repo, the 36 h bound and the newest instant" \
+  "0|$((N0 + 1))|1|high|either|backup x870e-repo: no new snapshot for over 36 h in $XR (newest $(date -d "@$(( PE - 37 * 3600 ))" -Iseconds))" \
+  "$rc|$(nrec '.kind == "alert" and .transition == "fired"')|$(wc -w <<<"$SKEY" | tr -d ' ')|$(jq -r .severity <<<"$SREC")|$(jq -r .actor <<<"$SREC")|$(jq -r .title <<<"$SREC")"
+PNOW="2026-12-15T18:00:00-06:00"; N0=$(nrec '.kind == "alert"'); drive run >/dev/null
+chk "[31] ...six hours later, still stale: the same (non-empty) key, nothing new appended (no running age in the text)" \
+  "yes|$N0|$SKEY" "$([ -n "$SKEY" ] && echo yes || echo no)|$(nrec '.kind == "alert"')|$(open_of 'backup-x870e-repo\.')"
+PNOW="2026-12-15T12:00:00-06:00"
+rm -f "$XS"/????; rc=$(drive run); SREC=$(lbrec backup-x870e-repo); EKEY=$(open_of 'backup-x870e-repo\.')
+chk "[32] an empty snapshots dir: the stale alert closes and a never-received alert fires, high" \
+  "0|yes|1|high|backup x870e-repo: $XR has never received a snapshot" \
+  "$rc|$([[ -n "$EKEY" && "$EKEY" != "$SKEY" ]] && echo yes || echo no)|$(nrec ".transition == \"closed\" and .dedupe_key == \"posture:$SKEY#1\"")|$(jq -r .severity <<<"$SREC")|$(jq -r .title <<<"$SREC")"
+rmdir "$XS/newer-dir"; rmdir "$XS"; N0=$(nrec '.kind == "alert"')
+chk "[33] the snapshots dir missing: could not decide (rc 3), never healthy" "backup-x870e-repo: undecided (rc 3)" "$(xlines)"
+rc=$(drive run)
+chk "[33] ...run: the open (non-empty) alert stays, nothing fired or closed, heartbeat degraded" "0|yes|$N0|$EKEY|degraded" \
+  "$rc|$([ -n "$EKEY" ] && echo yes || echo no)|$(nrec '.kind == "alert"')|$(open_of 'backup-x870e-repo\.')|$(last_hb)"
+mv "$XR" "$XR.away"
+chk "[33] ...the repository dir itself missing (the drive detached): could not decide (rc 3)" "backup-x870e-repo: undecided (rc 3)" "$(xlines)"
+mv "$XR.away" "$XR"; mkdir -p "$XS"; touch -d "@$(( PE + 3600 ))" "$XS/ffff"
+chk "[33] ...a snapshot stamped an hour in the future: could not decide (rc 3)" "backup-x870e-repo: undecided (rc 3)" "$(xlines)"
+rm -f "$XS/ffff"; snap dddd 1; drive run >/dev/null
+chk "[34] a fresh snapshot arrives: the never-received alert closes, heartbeat ok" "|ok" "$(open_of 'backup-x870e-repo\.')|$(last_hb)"
+rm -f "$XS/dddd"; drive run >/dev/null; EKEY=$(open_of 'backup-x870e-repo\.')
+jq '.status = "retired"' "$PCFG/x870e-repo.json" > "$T/enr.tmp" && mv "$T/enr.tmp" "$PCFG/x870e-repo.json"; drive run >/dev/null
+chk "[34] retired while empty and alerting: the check reads silent, the alert closes, still no weekly line" \
+  "yes||ok|backup-x870e-repo: ok (rc 0)" \
+  "$([ -n "$EKEY" ] && echo yes || echo no)|$(open_of 'backup-x870e-repo')|$(last_hb)|$(xlines)"
+rm -f "$PCFG/x870e-repo.json"; PNOW=""
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

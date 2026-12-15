@@ -16,8 +16,10 @@ Run by scripts/dhx-posture-watch.sh under its verdict contract:
                      the reason goes to stderr and the open alert stays as it was.
 
 Usage:  local-backup-check.py fresh | weekly [<enrollment>]    (default: local-backup)
-        local-backup-check.py list    the extra enrollments' names, one per line; exit 3 (after printing
-                                      the valid ones) when a file is badly named or the dir unreadable
+        local-backup-check.py list    the extra enrollments, one per line: the name, then `fresh-only`
+                                      (a snapshots-dir enrollment: no weekly check) and `severity=high`
+                                      when they apply; exit 3 (after printing the valid ones) when a file
+                                      is badly named or the dir unreadable
 
 ENROLLMENTS (operator rulings 2026-11-29, reports/2026-11-29-presteer-posture-local-backup-evidence/:
 versioned status file, explicit enrollment, 36 h, a separate weekly check; 2026-12-07, reports/
@@ -46,6 +48,19 @@ reserved `backup-` prefix, deletion never closes an alert, retire does):
               a weekly attempt has ended within 8 days of the previous one (of install, for the first):
               one missed Sunday plus a day. A missing status file is left to `fresh`, so one cause raises
               one alert. A weekly-only job (no daily program) cannot be enrolled yet.
+  kind        (2026-12-15) "kind": "status-file" (the default, everything above) or "snapshots-dir":
+              {"version": 1, "status", "kind": "snapshots-dir", "repo"} plus, optional, "hint" (the alert's
+              second line) and "retire_command". Judged on the RECEIVING side, for a host that backs up into
+              a repository here and has no hub of its own (X870E into DhxZ790's append-only rest-server):
+              healthy iff the newest regular file in <repo>/snapshots has an mtime under 36 h old. An empty
+              snapshots dir alerts ("has never received a snapshot"); a repo or snapshots dir that is
+              missing or unreadable (the E: drive detached), or a newest mtime in the future beyond 5 min,
+              is could-not-decide. Fresh only: `list` marks it `fresh-only`, so the runner judges just
+              `backup-<name>`, and `weekly` on it is silent. The title names the repo, the 36 h bound and
+              the newest snapshot's instant, never a running age, so a standing state keeps one key.
+              It reads one directory listing, never the repository's contents.
+  severity    (2026-12-15) optional, any kind: "normal" (default) or "high"; `list` prints `severity=high`
+              and the runner fires the enrollment's checks at that severity.
   status file <state_dir>/status-v1.json; shape in local-backup.sh's header (writers: local-backup.sh, and
               the personal repo's backup/status-v1.sh for backup.sh, prune.sh, mirror.sh). Any field out
               of shape, an unknown version, or a timestamp in the future (beyond 5 min of skew) is
@@ -67,6 +82,8 @@ FRESH_LIMIT = timedelta(hours=36)
 WEEKLY_LIMIT = timedelta(days=8)
 SKEW = timedelta(minutes=5)
 STEPS = ("reach", "forget", "check")
+KINDS = ("status-file", "snapshots-dir")
+SEVERITIES = ("normal", "high")
 OUTCOMES = ("ok", "partial", "unreachable", "failed")
 LEGACY = "local-backup"          # the first enrollment: fixed check names, its 2026-11-29 alert text
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -113,6 +130,21 @@ def valid_name(n):
     return bool(NAME_RE.match(n)) and not n.endswith("-weekly")
 
 
+def list_flags(name):
+    """The words `list` prints after a name: `fresh-only` for a snapshots-dir enrollment, `severity=high`.
+    Read leniently: an unreadable or malformed file gets no flags, so the runner judges the full pair and
+    each check reports it could not decide (the open alerts stay as they were)."""
+    try:
+        with open(os.path.join(config_dir(), name + ".json"), encoding="utf-8") as f:
+            e = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(e, dict):
+        return []
+    return (["fresh-only"] if e.get("kind") == "snapshots-dir" else []) + \
+           (["severity=high"] if e.get("severity") == "high" else [])
+
+
 def listing():
     """The extra enrollments: every <name>.json in the config dir but local-backup.json, which the
     runner always judges under its two fixed check names. → (valid names, invalid names), sorted."""
@@ -145,6 +177,20 @@ def enrollment(name):
         return None
     if e.get("status") != "active":
         raise Undecided(f"enrollment {path}: status {e.get('status')!r}")
+    kind = e.get("kind", "status-file")
+    if kind not in KINDS or (kind != "status-file" and name == LEGACY):
+        raise Undecided(f"enrollment {path}: kind {kind!r}")
+    if e.get("severity", "normal") not in SEVERITIES:
+        raise Undecided(f"enrollment {path}: severity {e.get('severity')!r}")
+    e["_kind"], e["_name"], e["_path"] = kind, name, path
+    if kind == "snapshots-dir":
+        if not isinstance(e.get("repo"), str) or not e["repo"]:
+            raise Undecided(f"enrollment {path}: field 'repo' missing")
+        for k in ("hint", "retire_command"):
+            if k in e and (not isinstance(e[k], str) or not e[k]):
+                raise Undecided(f"enrollment {path}: field {k!r} is not a non-empty string")
+        e["repo"] = os.path.expanduser(e["repo"])
+        return e
     for k in ("program", "state_dir", "timer", "weekly_timer"):
         if not isinstance(e.get(k), str) or not e[k]:
             raise Undecided(f"enrollment {path}: field {k!r} missing")
@@ -154,7 +200,6 @@ def enrollment(name):
     for k in ("program", "weekly_program", "state_dir"):
         if k in e:
             e[k] = os.path.expanduser(e[k])
-    e["_name"], e["_path"] = name, path
     return e
 
 
@@ -238,6 +283,8 @@ def status(e):
 
 
 def fresh(e):
+    if e["_kind"] == "snapshots-dir":
+        return snapshots_fresh(e)
     w, prog = words(e), e["program"]
     if not (os.path.isfile(prog) and os.access(prog, os.X_OK)):
         return [f"{w['label']} is enrolled but its program is missing: {prog}",
@@ -258,7 +305,39 @@ def fresh(e):
     return None
 
 
+def snapshots_fresh(e):
+    """A snapshots-dir enrollment: the newest regular file in <repo>/snapshots must be under 36 h old.
+    restic writes one file per snapshot there and never rewrites one, so the newest mtime is when the
+    last snapshot arrived on this host."""
+    label, repo = f"backup {e['_name']}", e["repo"]
+    snaps = os.path.join(repo, "snapshots")
+    if not os.path.isdir(repo):
+        raise Undecided(f"repository {repo} is not there (is its drive attached?)")
+    newest = None
+    try:
+        with os.scandir(snaps) as it:
+            for ent in it:
+                if ent.is_file(follow_symlinks=False):
+                    m = ent.stat(follow_symlinks=False).st_mtime
+                    newest = m if newest is None or m > newest else newest
+    except OSError as x:
+        raise Undecided(f"snapshots dir {snaps} unreadable: {x}")
+    hint = e.get("hint") or (f"Check the host that backs up into {repo} (its backup job and timer), "
+                             f"and that this host still receives (its repository server)")
+    if newest is None:
+        return [f"{label}: {repo} has never received a snapshot", hint]
+    t = datetime.fromtimestamp(newest, timezone.utc)
+    stamp = t.astimezone().isoformat(timespec="seconds")
+    if t > now() + SKEW:
+        raise Undecided(f"newest snapshot in {snaps} is stamped in the future: {stamp}")
+    if now() - t > FRESH_LIMIT:
+        return [f"{label}: no new snapshot for over 36 h in {repo} (newest {stamp})", hint]
+    return None
+
+
 def weekly(e):
+    if e["_kind"] == "snapshots-dir":
+        return None   # fresh only: `list` marks it, so the runner never asks; asked by hand, silent
     w = words(e)
     wprog = e.get("weekly_program")
     if wprog and not (os.path.isfile(wprog) and os.access(wprog, os.X_OK)):
@@ -303,7 +382,7 @@ def main(argv):
             print(f"local-backup-check: {u}", file=sys.stderr)
             return 3
         if names:
-            print("\n".join(names))
+            print("\n".join(" ".join([n] + list_flags(n)) for n in names))
         if bad:
             print(f"local-backup-check: enrollment names not judged (want [a-z0-9-], not ending -weekly): "
                   f"{', '.join(bad)}", file=sys.stderr)
