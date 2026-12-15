@@ -242,7 +242,7 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
           | ([ $items[] | select((.id | type) == "string") | {key: .id, value: .} ] | from_entries) as $byid
           | ([ $actrows[] | .id | select(type == "string") ]) as $actids
           | def quiet: (.watch_id | str) as $w
-              | $w != null and ($byid[$w] // null) as $it | $it != null and ($it.status != "active" or ($it | snoozed));
+              | ($byid[$w // ""] // null) as $it | $w != null and $it != null and ($it.status != "active" or ($it | snoozed));
             ([ $b.rows[] | select(obj and .kind == "pr" and .authored == true and (.urgency_rank | type) == "number"
                                   and .urgency_rank >= 0 and .urgency_rank <= 2 and (.url | str) != null)
                | select(quiet | not) | board_row ]) as $rv

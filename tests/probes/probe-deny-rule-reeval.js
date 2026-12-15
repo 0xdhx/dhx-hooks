@@ -60,6 +60,13 @@ const path = require('path');
 // AC-2 (2026-10-31): the child backstops below fail a cell when they expire, so they scale by the runner's load
 // factor (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
 const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+
+// The guard stats a link's or a glob's real target, so the rows that go through one need a disk this host
+// HAS: /dev/sda on DhxZ790, /dev/nvme0n1 on Dhx-X870E. Rows that only spell a device name keep /dev/sda.
+const DISK = fs.readdirSync('/dev').filter((n) => /^(sd[a-z]|vd[a-z]|nvme\d+n\d+)$/.test(n))
+  .sort((a, b) => (b === 'sda') - (a === 'sda') || (a < b ? -1 : 1))[0];
+if (!DISK) { console.error('FAIL setup: no disk under /dev for the link and glob fixtures'); process.exit(1); }
+const DISK_GLOB = `${DISK[0]}?${DISK.slice(2)}`;   // sda -> s?a, nvme0n1 -> n?me0n1
 const _T10000 = scaled(10000);  // run()'s default child backstop
 const _T5000 = scaled(5000);    // the splice cells' per-row backstop (stands in for the hook's 5 s CC kill)
 const _T4000 = scaled(4000);    // bounded()'s termination bound (an ETIMEDOUT reads as 'timeout' and fails)
@@ -372,7 +379,7 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('runtime-only target $OUT', 'dd if=x of=$OUT', 'block');
   dd('runtime-only target $( )', 'dd if=x of=$(echo /dev/sda)', 'block');
   const disk = path.join(tmp, 'disk-link');
-  fs.symlinkSync('/dev/sda', disk);
+  fs.symlinkSync(`/dev/${DISK}`, disk);
   dd('a symlink to a disk, absolute', `dd if=x of=${disk}`, 'block');
   dd('a symlink to a disk, relative to the payload cwd', 'dd if=x of=disk-link', 'block', { cwd: tmp });
   dd('/dev/null', 'dd if=/dev/zero of=/dev/null bs=1 count=0', 'allow');
@@ -759,7 +766,7 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   // Close review round 3 (2026-10-07): a link's name and source expand exactly as a write target does.
   dev('~/ in a link name and in the write', 'ln -s /dev/ptmx ~/dhx-probe-crl; echo x > ~/dhx-probe-crl', 'block', { env: { HOME: fx } });
   dev('$HOME in the link, ~ in the write', 'ln -s /dev/ptmx $HOME/dhx-probe-crl2; echo x > ~/dhx-probe-crl2', 'block', { env: { HOME: fx } });
-  dev('a glob as the link source', 'ln -s /dev/s?a /tmp/dhx-probe-gl; tee /tmp/dhx-probe-gl', 'block');
+  dev('a glob as the link source', `ln -s /dev/${DISK_GLOB} /tmp/dhx-probe-gl; tee /tmp/dhx-probe-gl`, 'block');
   dev('mknod under ~', 'mknod ~/dhx-probe-mk b 8 0; tee ~/dhx-probe-mk', 'block', { env: { HOME: fx } });
   dev('a stat error other than absence (ENAMETOOLONG) refuses', 'tee /dev/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'block');
   dev('cd ~user resolves through /etc/passwd', 'cd ~root/../dev; tee sda', 'block');
@@ -784,13 +791,13 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('roles after brace expansion: a mv source', 'mv {/dev/sda,/tmp/dhx-probe-q}; tee /tmp/dhx-probe-q', 'block');
   dev('roles after brace expansion: an ln source', 'ln -s {/dev/sda,x}; echo hi > x', 'block', at);
   dev('a brace sequence', 'tee /dev/sd{a..b}', 'block');
-  dev('an extglob the tokenizer splits', 'shopt -s extglob\ntee /dev/+(sda)', 'block');
-  dev('an extglob in a redirect', 'shopt -s extglob\necho x > /dev/@(sda)', 'block');
-  dev('an extglob inside bash -O extglob -c', "bash -O extglob -c 'tee /dev/+(sda)'", 'block');
+  dev('an extglob the tokenizer splits', `shopt -s extglob\ntee /dev/+(${DISK})`, 'block');
+  dev('an extglob in a redirect', `shopt -s extglob\necho x > /dev/@(${DISK})`, 'block');
+  dev('an extglob inside bash -O extglob -c', `bash -O extglob -c 'tee /dev/+(${DISK})'`, 'block');
   dev('an extglob word with extglob off is a syntax error in CC\'s shell', 'echo x > /dev/@(sda)', 'allow');
-  dev('a glob matched case-folded (nocaseglob)', 'tee /dev/SD[A]', 'block');
-  dev('a glob after .. through a real link', 'tee rv-j/../s?a', 'block', at);
-  dev('a glob after .. in a redirect', 'echo hi > rv-j/../s?a', 'block', at);
+  dev('a glob matched case-folded (nocaseglob)', `tee /dev/${DISK.slice(0, -1).toUpperCase()}[${DISK.slice(-1).toUpperCase()}]`, 'block');
+  dev('a glob after .. through a real link', `tee rv-j/../${DISK_GLOB}`, 'block', at);
+  dev('a glob after .. in a redirect', `echo hi > rv-j/../${DISK_GLOB}`, 'block', at);
   dev('wsl ~ is a cd, not a command', "wsl '~' -e tee /dev/sda", 'block');
   dev('wsl ~ with a stdin root shell', "wsl.exe '~' -u root <<< 'tee /dev/sda'", 'block');
   dev('a disk tool runtime word inside an option', 'mkfs.ext4 -L"$N" /tmp/img', 'block');
@@ -809,7 +816,7 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   // they exist.
   dev('a glob matching a link the string makes', 'ln -s /dev/sda rv-target; printf x | tee rv-targ*', 'block', at);
   dev('…inside wsl', "wsl.exe -u root -e sh -c 'ln -s /dev/sda rv-target2; printf x | tee rv-targ*2'", 'block', at);
-  dev('a glob under a directory link the string makes', 'ln -s /dev rv-d; tee rv-d/s?a', 'block', at);
+  dev('a glob under a directory link the string makes', `ln -s /dev rv-d; tee rv-d/${DISK_GLOB}`, 'block', at);
   dev('a glob as a link source, matching a string-made link', 'ln -s /dev/sda rv-a1; ln -s rv-a? rv-b; tee rv-b', 'block', at);
   dev('a glob redirect matching a string-made link', 'ln -s /dev/sda rv-zz9; echo x > rv-zz?', 'block', at);
   dev('a glob matching a string-made link to a file', 'ln -s /tmp/a rv-target3; tee rv-targ*3', 'allow', at);
@@ -1731,7 +1738,7 @@ console.log('--- brace sequences past exact float range (2026-11-30) ---');
   const I64 = 2n ** 63n - 1n;
   const P = 2n ** 53n + 1n;
   const dir = fs.mkdtempSync(path.join(tmp, 'bs-'));
-  fs.symlinkSync('/dev/sda', path.join(dir, 'f4096'));
+  fs.symlinkSync(`/dev/${DISK}`, path.join(dir, 'f4096'));
   const TOO_MANY_RE = /more than\s+4096\s+paths/;
   bounded('BS1 FIX the int64 maximum pair in an echo expands (bash prints both)', `bash -c 'echo ${seq(I64 - 1n, I64)}'`, 'allow', null, noBashRules);
   bounded('BS2 FIX ends past int64 leave the group as written (bash prints it literally)', `bash -c 'echo ${seq(I64 * 10n + 8n, I64 * 10n + 9n)}'`, 'allow', null, noBashRules);
