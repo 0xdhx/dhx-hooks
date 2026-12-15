@@ -120,4 +120,13 @@ declare -ft trap
 # marker across a write. analyze.js `runtimeContext` reads the launching record's field, not the extractor's carriers by
 # key, to judge a `-c` body or an eval operand runtime (per-shell carrier row, 2026-10-20).
 PS4=$'+\x01${BASHPID}\x0e$$\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x07${__oracle_trap-}\x06${BASH_COMMAND%%[[:space:]]*}\x02 \x0f${BASH_COMMAND@Q}\x10 '
+# bash 5.3 names a function whose text is no file's after the shell, where 5.2 wrote `environment` (a -c body)
+# or `main` (standard input). analyze.js reads the 5.2 names, so the shell's own name is mapped back as each
+# record is written. A script's functions carry the script's path, not the shell's name (BASH_ENV runs while
+# $0 is still the shell's), so they stay a file; `$-` has no `s` yet here, so it cannot tell stdin apart.
+if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 503 )) && [[ -n $0 ]]; then
+  __oracle_name=$0 __oracle_textsrc=main
+  if [[ -n ${BASH_EXECUTION_STRING+x} ]]; then __oracle_textsrc=environment; fi
+  PS4=${PS4/'${BASH_SOURCE[0]-}'/'${BASH_SOURCE[0]/#"$__oracle_name"/$__oracle_textsrc}'}
+fi
 set -x
