@@ -952,6 +952,9 @@ fi
 # [20r] an ancestor .git FILE pointing at a missing dir (a moved worktree or
 #       submodule), no ceiling: git reports "not a git repository: …" → fail
 #       open, stderr names that .git (close-review round 3, 2026-12-11).
+#       git 2.56 names the .git file in its own line ("gitfile does not point to
+#       a valid repository: <path>"); 2.55 names only the missing target, so there
+#       the path can come from the hook's walk alone. The cell asks for the path.
 # [20s] a ceiling spelled through a symlink then "..": git resolves it
 #       physically (link → outer/sub, so link/.. is outer); the .git in outer
 #       is above the ceiling → block.
@@ -967,7 +970,7 @@ if [[ ! -f "$W5/outer/.git" || -e "$W5/nowhere" || ! -L "$W6/link" || ! -d "$W6/
   fixture_fail "[20r]-[20s]" "gitfile / ceiling-link fixture did not take"
 else
   RUN_NO_CEILING=1 run_hook_in "$W5/outer/inner" "/dhx:test 12"
-  check_run "[20r] ancestor .git file to a missing dir, no ceiling → fail open, stderr names it" empty "git found no repository but $W5/outer/.git exists"
+  check_run "[20r] ancestor .git file to a missing dir, no ceiling → fail open, stderr names it" empty "$W5/outer/.git"
   run_hook_in "$W6/outer/sub/inner" "/dhx:test 12" GIT_CEILING_DIRECTORIES="$W6/link/.."
   check_run "[20s] ceiling link/.. resolves physically to outer, .git in outer → block" block empty
 fi
