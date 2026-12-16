@@ -24,10 +24,21 @@
 //       what refused them);
 //    D. adding the drop-in changes neither the mod policy state nor the merged managed enabledPlugins /
 //       extraKnownMarketplaces that scripts/lib/mod-policy.js reports (brief item 3).
+//    E. (2026-12-15) the committed floor alone refuses every agy / gemini launch spelling in a fixed
+//       table (bare, wrappers, bash -c / sh -c / eval bodies, the two exact agy path spellings),
+//       naming the rule and the drop-in, and leaves the sanctioned driver, gemini-review and plain
+//       mentions of the names running; with no floor the bare launch is allowed (negative control).
+//       The table is fixed text, so a rule deleted from BOTH committed lists still reds here.
+//       Residuals, by design: $HOME/.local/bin/agy, `./agy` after a cd, a name assembled from
+//       variables, and a script file the agent writes and runs.
 //    What this does NOT prove: that Claude Code itself enforces `permissions.deny` from a
 //    managed-settings.d drop-in. That needs root and is the operator's post-install check
 //    (docs/decisions.md 2026-11-17 managed deny floor row).
-// 2. Backs: docs/decisions.md 2026-11-17 managed deny floor row; HP-070 (managed read order).
+// 2. Backs: docs/decisions.md 2026-11-17 managed deny floor row and 2026-12-15 agy/gemini deny row;
+//    HP-070 (managed read order).
+/*
+presteer-evidence: reports/2026-12-15-presteer-agy-deny-evidence/presteer-release-1.json
+*/
 // 3. Run: node tests/probes/probe-managed-deny-floor.js
 'use strict';
 
@@ -124,6 +135,40 @@ try {
     const b = run(cmd, noFloor);
     check(`${label}: allowed with no floor (negative control)`, b.got === 'allow', `got ${b.got}: ${b.stderr.slice(0, 200)}`);
   }
+
+  // ---- E. the agy/gemini launch table, against the COMMITTED floor (2026-12-15) ----
+  // A fixed command list, never derived from the rules: a deleted or narrowed rule reds its rows
+  // here even when the user list loses it too (B passes on two equal lists). Commands are fed to
+  // the guard as text and never run.
+  const LAUNCH = [
+    ['agy -p hi', 'agy:*'], ['agy', 'agy:*'], ['agy models', 'agy:*'],
+    ['env agy -p hi', 'agy:*'], ['timeout 60 agy -p hi', 'agy:*'], ['nohup agy -p hi &', 'agy:*'],
+    ['command agy -p hi', 'agy:*'], ['echo hi | xargs agy -p', 'agy:*'],
+    ["bash -c 'agy -p hi'", 'agy:*'], ["sh -c 'agy models'", 'agy:*'], ["eval 'agy -p hi'", 'agy:*'],
+    ['/home/dhx/.local/bin/agy -p hi', '/home/dhx/.local/bin/agy:*'], ['/home/dhx/.local/bin/agy', '/home/dhx/.local/bin/agy:*'],
+    ["bash -c '/home/dhx/.local/bin/agy -p x'", '/home/dhx/.local/bin/agy:*'],
+    ['~/.local/bin/agy -p hi', '~/.local/bin/agy:*'], ['~/.local/bin/agy', '~/.local/bin/agy:*'],
+    ["sh -c '~/.local/bin/agy -p x'", '~/.local/bin/agy:*'],
+    ['gemini -p hi', 'gemini:*'], ['gemini', 'gemini:*'], ["bash -c 'gemini -p hi'", 'gemini:*'],
+  ];
+  for (const [cmd, rule] of LAUNCH) {
+    const a = run(cmd, withFloor);
+    check(`E refused by the floor: ${cmd} (Bash(${rule}))`,
+      a.got === 'block' && a.stderr.includes(`\`Bash(${rule})\``) && a.stderr.includes(DROPIN_NAME),
+      `got ${a.got}: ${a.stderr.slice(0, 200)}`);
+  }
+  const STILL_RUNS = [
+    '~/.claude/dhx-tools/agy-tmux-review --input x --out y', 'gemini-review --help', 'rg agy docs/',
+    "git commit -m 'agy notes'", 'ls ~/.gemini/antigravity-cli/log/', 'ls -la ~/.local/bin/agy',
+    'sha256sum /home/dhx/.local/bin/agy',
+  ];
+  for (const cmd of STILL_RUNS) {
+    const a = run(cmd, withFloor);
+    check(`E still runs under the floor: ${cmd}`, a.got === 'allow' && a.stderr === '', `got ${a.got}: ${a.stderr.slice(0, 200)}`);
+  }
+  const ctl = run('agy -p hi', noFloor);
+  check('E0 agy -p hi allowed with no floor (negative control: the floor is what refused it)', ctl.got === 'allow',
+    `got ${ctl.got}: ${ctl.stderr.slice(0, 200)}`);
 
   // ---- D. mod-policy reads the same with and without the drop-in ----
   const ON = { pluginConfigs: { 'cc-plugin-sec-default@builtin': { options: { allowManagedModsOnly: true } } } };
