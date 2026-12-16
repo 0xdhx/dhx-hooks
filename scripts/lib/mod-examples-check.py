@@ -5,8 +5,9 @@ usage: python3 -I scripts/lib/mod-examples-check.py <repo> <claude binary> <cc v
                   [--record] [--no-cross-repo]
 
 Checks mod-examples/manifest.json against the tree and the cross-repo guide and survey, then runs
-`claude plugin test` on each example (output to a file, never a pipe: anthropics/claude-code#103055)
-and requires its passing titles to equal the manifest's `tests` exactly, with none failing.
+`claude plugin test` on each example (output to a file, never a pipe: builds before CC 2.1.349 cut
+a long report short on a pipe, anthropics/claude-code#103055; fixed in 2.1.349, the file stays for
+older builds) and requires its passing titles to equal the manifest's `tests` exactly, with none failing.
 --record writes mod-examples/results/<cc version>.json: per test, the surface and subject parsed
 from its title (`[<surface>] <site or event>: <what is asserted>`), the assertion, and the result.
 --no-cross-repo skips the guide and survey link checks (and says so); without it a missing
