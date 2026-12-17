@@ -6,7 +6,8 @@
 # Invariant exercised: a tagged executor dispatch of a marked plan is refused with exit 2 and a reason
 # on stderr, telling the run to hold back that plan and its dependents and keep running independent
 # work; a tag that conflicts or cannot be resolved, and a plan the phase does not have, are refused with
-# the fail-closed text (Fault:, schedule nothing further); a dispatch with NO tag is always allowed,
+# the fail-closed text (Fault:, schedule nothing further), as is a refusal the evaluator marks scope
+# 'phase' (a hold that cannot be read binds every plan); a dispatch with NO tag is always allowed,
 # because quick.md, quick-batch and audit-fix.md spawn gsd-executor untagged; a tag on a non-executor is
 # allowed; every allow is silent, a met admission hold included. A routed specialist counts as an
 # executor through the plan's own agent_hint.
@@ -31,6 +32,11 @@
 #   6. read a tag to the end of the text, not the next tag -> [9b] reds
 #   7. route an unresolved refusal through the per-plan text -> [7b] reds
 #   8. print checkPlan's `met` on allow               -> [19b] reds
+#   9. route a scope-phase refusal through the per-plan text -> [20a] reds
+#
+# [20a]/[20b] feed the hook a stub evaluator (DHX_PLAN_ADMISSION_LIB, as [12a] does) so the hook's half
+# of the scope contract is pinned on its own; skills tests/probe-plan-admission.sh arm DKS pins that the
+# real evaluator marks an unreadable hold's refusal scope: 'phase' and a plan's own field error not.
 
 HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/dhx/dhx-plan-admission.js"
 IDMOD="$HOME/.claude/hooks/lib/dispatch-identity.js"
@@ -114,6 +120,19 @@ ERR=$(DHX_DISPATCH_IDENTITY_HOME="$TMPROOT/nohome" node "$HOOK" <<<"$P" 2>&1 >/d
 run "$(payload Agent gsd-executor "$(tag 37 37-06)" "$REPO")"; refused "[19a] an unmet admission hold" 'held: Release: admission, summary 37-01 observed false'
 printf -- '---\nstatus: complete\n---\n# done\n' > "$REPO/$PD/37-01-SUMMARY.md"
 run "$(payload Agent gsd-executor "$(tag 37 37-06)" "$REPO")"; silent "[19b] a met admission hold admits silently"
+
+# [20] a refusal of the whole phase stops the run; the same refusal scoped to its plan holds back only it.
+STUB="$TMPROOT/stub-admission.cjs"
+cat > "$STUB" <<'JS'
+module.exports = { checkPlan: () => ({ allow: false, met: [], record: {}, refusals: [{ kind: 'invalid', ...(process.env.STUB_SCOPE ? { scope: process.env.STUB_SCOPE } : {}), text: 'the hold on 37-07 cannot be read, so it cannot say what it binds — fault: fix the hold (validate names it)' }] }) };
+JS
+P="$(payload Agent gsd-executor "$(tag 37 37-01)" "$REPO")"
+ERR=$(STUB_SCOPE=phase DHX_PLAN_ADMISSION_LIB="$STUB" node "$HOOK" <<<"$P" 2>&1 >/dev/null); RC=$?
+check "[20a] a whole-phase refusal exit" "$RC" 2; has "[20a] stops the run" "$ERR" 'Fault: nothing can vouch for this plan'
+has "[20a] names the phase and the hold" "$ERR" 'every plan in phase 37 is refused, 37-01 included: the hold on 37-07 cannot be read'
+case "$ERR" in *'keep running independent work'*) bad "[20a] a whole-phase refusal is never told to keep going";; *) ok "[20a] a whole-phase refusal is never told to keep going";; esac
+ERR=$(DHX_PLAN_ADMISSION_LIB="$STUB" node "$HOOK" <<<"$P" 2>&1 >/dev/null); RC=$?
+check "[20b] a plan-scoped refusal exit" "$RC" 2; has "[20b] holds back the plan alone" "$ERR" 'Hold back 37-01 and the plans that depend on it, and keep running independent work.'
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

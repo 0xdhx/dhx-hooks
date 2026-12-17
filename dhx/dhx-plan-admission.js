@@ -25,6 +25,9 @@
 //                                       not load
 //   a plan the phase lacks            → refused as unresolved (the evaluator's `unresolved` refusal), the
 //                                       same fail-closed text: nothing can vouch for it
+//   a refusal of the whole phase      → refused with the same fail-closed text: a hold that cannot be read
+//                                       binds every plan (the evaluator marks it scope: 'phase'), so there
+//                                       is no independent work to keep running
 //   a refused plan                    → refused, naming why and what releases it; the run holds back
 //                                       that plan and the plans that depend on it and keeps running
 //                                       independent work
@@ -131,6 +134,10 @@ function main(input) {
   // unreadable phase, never through the hold-back text below.
   const lost = r.refusals.filter((x) => x.kind === 'unresolved');
   if (lost.length) return unresolved(lost.map((x) => x.text).join('; '));
+  // A refusal of the whole phase (a hold that cannot be read) stands against every other dispatch too, so
+  // the run has no independent work left: it stops like an unresolved plan, never through the text below.
+  const phaseWide = r.refusals.filter((x) => x.scope === 'phase');
+  if (phaseWide.length) return unresolved(`every plan in phase ${tags[0].split('|')[0]} is refused, ${r.plan} included: ${phaseWide.map((x) => x.text).join('; ')}`);
   refuse([`dhx-plan-admission: refused the executor dispatch of ${r.plan}.`,
     ...r.refusals.map((x) => `  ${x.kind}: ${x.text}`),
     `Hold back ${r.plan} and the plans that depend on it, and keep running independent work. Do not retry it through another route; report it at the run's end with what releases it.`]);
