@@ -109,6 +109,11 @@ else
   finish
 fi
 
+# The verdict is checked against the policy the REAL CC reads (/etc/claude-code), so the reader must read
+# it too. run-probes.sh exports DHX_MOD_POLICY_ROOT at a mods-in-force fixture for the statusline probes;
+# inherited here it made the reader say `on` while CC (on a host with no managed mods, Dhx-X870E) admitted
+# the mod, and every tier run went red there while a direct run passed (2026-12-17).
+unset DHX_MOD_POLICY_ROOT DHX_MOD_POLICY_PROC_START_MS
 policy_state() { node "$REPO/scripts/lib/mod-policy.js" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).state||""))}catch{}})'; }
 POL_BEFORE=$(policy_state)
 case "$POL_BEFORE" in
