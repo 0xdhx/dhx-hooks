@@ -38,7 +38,7 @@
 #
 # Run: bash tests/probes/probe-pre-skill-shell-command-wiring.sh
 #
-# SAFE_FOR_LIVE: yes   (launches the installed CC inside `unshare -rn` — no route out — under `env -i`
+# SAFE_FOR_LIVE: yes   (launches the installed CC inside `bwrap --unshare-net` — no route out — under `env -i`
 #                       with NO credentials, a mktemp HOME, CLAUDE_CONFIG_DIR and git repo; the hooks run
 #                       from this repo against that repo; every write lands under the mktemp root.
 #                       Refuses (red) rather than run un-isolated when the namespace is unavailable.)
@@ -101,8 +101,13 @@ if ! LC_ALL=C grep -a -q 'PreSkillShellCommand' "$BIN"; then
   echo "NOTE $(basename "$BIN") has no PreSkillShellCommand event: [L1]-[L3] not measured"
   echo "---"; echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit
 fi
-if ! unshare -rn true 2>/dev/null; then
-  bad "[L0] unshare -rn unavailable: refusing to launch Claude Code un-isolated"
+# No route out: bwrap with a fresh network namespace (loopback only), the filesystem bound exactly as
+# outside, the child taken down with bwrap (so `timeout -s KILL` on bwrap reaches it). bwrap, not
+# `unshare -rn`: Ubuntu's AppArmor refuses the latter and allows the former; the root mapping `-r` gave
+# was never used here (decisions.md 2026-12-17).
+NETNS=(bwrap --dev-bind / / --unshare-net --die-with-parent --)
+if ! command -v bwrap >/dev/null 2>&1 || ! "${NETNS[@]}" true 2>/dev/null; then
+  bad "[L0] bwrap --unshare-net missing or refused: refusing to launch Claude Code un-isolated"
   echo "---"; echo "$pass passed, $fail failed"; exit 1
 fi
 NODE_DIR=$(dirname "$(command -v node)")
@@ -116,7 +121,7 @@ map_cmds() {  # <hooks array json> → the same array with commands pointing int
 launch() {  # <cell dir> <prompt> [extra args…] — one keyless, isolated CC run in <cell dir>/repo
   local d=$1 prompt=$2; shift 2
   mkdir -p "$d/home" "$d/cfg"
-  ( cd "$d/repo" && timeout -s KILL 60 unshare -rn env -i HOME="$d/home" CLAUDE_CONFIG_DIR="$d/cfg" \
+  ( cd "$d/repo" && timeout -s KILL 60 "${NETNS[@]}" env -i HOME="$d/home" CLAUDE_CONFIG_DIR="$d/cfg" \
       PATH="$NODE_DIR:/usr/bin:/bin" TERM=dumb "$BIN" -p "$prompt" --debug-file "$d/debug.log" "$@" \
       >"$d/out.txt" 2>"$d/err.txt" </dev/null )
 }

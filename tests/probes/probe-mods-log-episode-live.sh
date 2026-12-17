@@ -1,7 +1,7 @@
 #!/bin/bash
 # probe-mods-log-episode-live.sh
 #
-# SAFE_FOR_LIVE: yes  (spawns the resolved CC binary inside `unshare -rn` — a user + network
+# SAFE_FOR_LIVE: yes  (spawns the resolved CC binary inside `bwrap --unshare-net` — a network
 #                      namespace with no route out — under `env -i` with NO credentials, a mktemp
 #                      CLAUDE_CONFIG_DIR and a mktemp trusted project; every write lands in that
 #                      mktemp root. Reads ~/.cache/dhx/mods-session-*.json and
@@ -98,10 +98,14 @@ BIN=$(resolve_cc_binary) || { bad "[1] no resolvable CC binary (~/.local/bin/cla
 VER=$(resolve_cc_version "$BIN" || echo unknown)  # mkdir-gate: prints a version string or nothing, never a path
 ok "[1] CC binary resolved: $BIN ($VER)"
 
-if unshare -rn true 2>/dev/null; then
-  ok "[1] network namespace available (unshare -rn)"
+# No route out: bwrap with a fresh network namespace (loopback only), the filesystem bound exactly as
+# outside, the child taken down with bwrap. bwrap, not `unshare -rn`: Ubuntu's AppArmor refuses the latter
+# and allows the former; the root mapping `-r` gave was never used here (decisions.md 2026-12-17).
+NETNS=(bwrap --dev-bind / / --unshare-net --die-with-parent --)
+if command -v bwrap >/dev/null 2>&1 && "${NETNS[@]}" true 2>/dev/null; then
+  ok "[1] network namespace available (bwrap --unshare-net)"
 else
-  bad "[1] unshare -rn refused — this probe will not launch CC without network isolation"
+  bad "[1] bwrap --unshare-net missing or refused — this probe will not launch CC without network isolation"
   finish
 fi
 
@@ -148,7 +152,7 @@ launch() {
   local argv=("$BIN" -p hi --max-turns 1 --debug-file "$CELL_LOG")
   printf '%s\0' "${argv[@]}" > "$CELL_ARGV_FILE"
   local kenv=(); [ "$km" = x ] && kenv=(ANTHROPIC_API_KEY=x)
-  ( cd "$PROJ" && exec setsid unshare -rn env -i HOME="$HOME" PATH=/usr/bin:/bin TERM=dumb DHX_MODS_OFF=1 \
+  ( cd "$PROJ" && exec setsid "${NETNS[@]}" env -i HOME="$HOME" PATH=/usr/bin:/bin TERM=dumb DHX_MODS_OFF=1 \
       CLAUDE_CONFIG_DIR="$CFG" ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
       "${kenv[@]}" "${argv[@]}" >"$ROOT/$name.out" 2>"$ROOT/$name.err" ) &
   CELL_PID=$!
