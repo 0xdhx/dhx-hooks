@@ -1648,6 +1648,17 @@ function readWatchHealth(sessionId) {
     let feed;
     try { feed = JSON.parse(fs.readFileSync(WATCH_HEALTH_FILE, 'utf8')); } catch { return unvouched(); }
     if (!feed || feed.schema_version !== 1) return unvouched();
+    // Records elsewhere (2026-12-17, cross-repo services-split item 5): the producer adds `records_elsewhere`
+    // only when this machine is not the records owner (or its owner mark is malformed). The verdict below then
+    // judges a frozen copy whose poll timer is off here by design, so it would read `watch:stale` for ever:
+    // one dim token names the owner instead (`watch:@?` when none is named), and no other watch token renders.
+    // Any non-null value counts, before the computed_at gate, so a malformed field still hides the frozen verdict.
+    if (feed.records_elsewhere !== undefined && feed.records_elsewhere !== null) {
+      const away = feed.records_elsewhere;
+      const owner = away && typeof away === 'object' && typeof away.owner === 'string' ? away.owner : '';
+      const short = owner.split('.')[0].replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+      return `\x1b[2mwatch:@${short || '?'}\x1b[0m`;
+    }
     const computedMs = Date.parse(feed.computed_at);
     if (!Number.isFinite(computedMs) || computedMs > Date.now()) return unvouched();
     const tokens = [];

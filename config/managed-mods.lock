@@ -5,7 +5,7 @@
   "marketplace_json": "sha256:09981654a028baf1fc0ade7727a8ec3894f4fd2a3305759478d19134e7484fb0",
   "plugins": {
     "compactptr@dhx-mods": "sha256:e8a416ef8b8865a6f053d6c20a530d5e16cb11b0893e6d30949374fe0c501a27",
-    "opsband@dhx-mods": "sha256:42dd614324f02428b8d237184d3f12014ab444bcf72f812679f20acee451d088",
+    "opsband@dhx-mods": "sha256:704710c84908e7e2b8dab6d4f9bdc264d4544db251effa0265bafaca80a4392d",
     "defer-rare-tools@dhx-mods": "sha256:66bc97917026dad9cd73eb662a7c8dffb0806d826909aaf5c0bb5f3c0298998e",
     "cold-return-gate@dhx-mods": "sha256:ef600757ca834ae46b9e2a3358b16966bcf4bffaec3a3cc94a1bb005ccf00489",
     "cache-hold@dhx-mods": "sha256:17cd9bc3992aea959d53e7432bf90b17a064812441d84812f552fb9b2ac1d31e",

@@ -371,7 +371,7 @@
     {
       "name": "events never kept for the group",
       "file": "hooks/register.tsx",
-      "old": "    await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), events }))\n",
+      "old": "    await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), events, eventsAway: away ?? undefined }))\n",
       "new": "\n"
     },
     {
@@ -1037,8 +1037,8 @@
     {
       "name": "the key line counts two rows below 100 columns, the old estimate (close review round 1)",
       "file": "hooks/register.tsx",
-      "old": "headRows + wrapRows(topW, cols)",
-      "new": "headRows + (pick || cols >= 100 ? 1 : 2)"
+      "old": "(o.away ? 1 : 0) + wrapRows(topW, cols)",
+      "new": "(o.away ? 1 : 0) + (pick || cols >= 100 ? 1 : 2)"
     },
     {
       "name": "a wrapping row never starts a new row",
@@ -1055,14 +1055,68 @@
     {
       "name": "a quiet band hides an unknown or stale board",
       "file": "hooks/register.tsx",
-      "old": " || !!hubErr || boardWarn)",
-      "new": " || !!hubErr)"
+      "old": " || !!hubErr || boardWarn || !!awayLine)",
+      "new": " || !!hubErr || !!awayLine)"
     },
     {
       "name": "a quiet band hides a stale board",
       "file": "hooks/register.tsx",
       "old": "const boardWarn = !!board && (!boardKnown(board) || boardStale(board))",
       "new": "const boardWarn = !!board && !boardKnown(board)"
+    },
+    {
+      "name": "records elsewhere: the banner's frozen rows are kept",
+      "file": "hooks/register.tsx",
+      "old": "    if (parsed.ok && away !== null) return",
+      "new": "    if (parsed.ok && away !== null && false) return"
+    },
+    {
+      "name": "records elsewhere: the due list's frozen items are kept",
+      "file": "hooks/register.tsx",
+      "old": "due: away === null ? parseDue(du.stdout) : []",
+      "new": "due: parseDue(du.stdout)"
+    },
+    {
+      "name": "records elsewhere: the frozen outbox's events toast",
+      "file": "hooks/register.tsx",
+      "old": "events = away !== null ? [] : r.exitCode",
+      "new": "events = r.exitCode"
+    },
+    {
+      "name": "records elsewhere: the revise count stays",
+      "file": "hooks/register.tsx",
+      "old": "    v.bannerAway !== undefined\n      ? {",
+      "new": "    false\n      ? {"
+    },
+    {
+      "name": "records elsewhere: the band draws no away line",
+      "file": "hooks/register.tsx",
+      "old": "{header}{header2}{o.away}</Box>",
+      "new": "{header}{header2}</Box>"
+    },
+    {
+      "name": "records elsewhere: an away line alone draws no band",
+      "file": "hooks/register.tsx",
+      "old": " || boardWarn || !!awayLine)",
+      "new": " || boardWarn)"
+    },
+    {
+      "name": "records elsewhere: the board draws no away line",
+      "file": "hooks/register.tsx",
+      "old": "        {header2}\n        {o.away}\n        {top}\n        {o.degraded}",
+      "new": "        {header2}\n        {top}\n        {o.degraded}"
+    },
+    {
+      "name": "records elsewhere: a refused watch snooze reads as a bare failure",
+      "file": "hooks/register.tsx",
+      "old": "      : rc === 68 ? `${pk.label}: not snoozed",
+      "new": "      : rc === 6800 ? `${pk.label}: not snoozed"
+    },
+    {
+      "name": "records elsewhere: the field's text is not cleaned",
+      "file": "hooks/parse.ts",
+      "old": "(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f]/g, ' ').trim()",
+      "new": "(s ?? '').trim()"
     }
   ]
 }

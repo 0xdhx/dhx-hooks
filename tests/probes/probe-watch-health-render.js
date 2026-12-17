@@ -252,6 +252,63 @@ for (const m of malformed) {
     `sl=${JSON.stringify(r.statusline)}`);
 }
 
+// ── (f) records_elsewhere (2026-12-17, cross-repo services-split item 5): the producer adds the field only
+// when this machine is not the records owner (or its mark is malformed). The cache's verdict then judges a
+// frozen copy whose poll timer is off here, so neither surface may show it as current: the banner prints the
+// field's text alone (--json: a valid dhx-watch-banner/1 document, no rows, no faults, the field carried), and
+// the status line shows one token naming the owner, never watch:stale / watch:Nfail / watch:?. ──
+{
+  const AWAY_TEXT = 'records live on dhx-x870e; this copy may lag and takes no writes (ssh x870e)';
+  const frozen = { schema_version: 1, computed_at: FRESH(), timer_stale: true, polls_degraded: true,
+    failing_items: [{ url: 'u', last_failure_reason: 'x', consecutive_failures: 9 }] };
+  const notOwner = { ...frozen, records_elsewhere: { reason: 'not-owner', owner: 'Dhx-X870E.tail.ts.net', alias: 'x870e',
+    host: 'DhxZ790', text: AWAY_TEXT } };
+  const r = runBoth(j(notOwner));
+  check('(f) not-owner: banner prints the field text and nothing else',
+    r.banner === AWAY_TEXT + '\n' && r.bannerStatus === 0, `status=${r.bannerStatus} banner=${JSON.stringify(r.banner)}`);
+  check('(f) not-owner: statusline shows watch:@Dhx-X870E and no frozen watch token',
+    r.statusline.includes('watch:@Dhx-X870E') && !r.statusline.includes(TOKEN_STALE)
+      && !r.statusline.includes('watch:1fail') && !r.statusline.includes('watch:?'),
+    `sl=${JSON.stringify(r.statusline)}`);
+  const doc = bannerJson(j(notOwner));
+  check('(f) not-owner --json: dhx-watch-banner/1 with rows [], no faults, the field carried',
+    doc && doc.schema === 'dhx-watch-banner/1' && Array.isArray(doc.rows) && doc.rows.length === 0
+      && doc.view.status === 'elsewhere' && doc.board.status === 'elsewhere'
+      && doc.health.timer_stale === null && doc.health.polls_degraded === false && doc.health.failing_items.length === 0
+      && doc.records_elsewhere.reason === 'not-owner' && doc.records_elsewhere.owner === 'Dhx-X870E.tail.ts.net'
+      && doc.records_elsewhere.text === AWAY_TEXT,
+    `doc=${JSON.stringify(doc)}`);
+
+  // malformed: the producer names no owner; the notice still shows and the frozen verdict stays hidden.
+  const bad = { ...frozen, records_elsewhere: { reason: 'malformed', owner: null, alias: null, host: 'DhxZ790',
+    text: 'records owner mark is malformed; this copy takes no writes' } };
+  const m = runBoth(j(bad));
+  check('(f) malformed: banner prints the field text and nothing else',
+    m.banner === 'records owner mark is malformed; this copy takes no writes\n', `banner=${JSON.stringify(m.banner)}`);
+  check('(f) malformed: statusline shows watch:@? and no frozen watch token',
+    m.statusline.includes('watch:@?') && !m.statusline.includes(TOKEN_STALE) && !m.statusline.includes('watch:1fail'),
+    `sl=${JSON.stringify(m.statusline)}`);
+
+  // A field that is not the contract's shape (here a bare string, no text): still elsewhere, a stock line, control
+  // characters in a producer's text blanked.
+  const odd = runBoth(j({ ...frozen, records_elsewhere: 'yes' }));
+  check('(f) non-object field: stock line, frozen verdict hidden on both surfaces',
+    odd.banner === 'records live on another machine; this copy may lag and takes no writes\n'
+      && odd.statusline.includes('watch:@?') && !odd.statusline.includes(TOKEN_STALE),
+    `banner=${JSON.stringify(odd.banner)} sl=${JSON.stringify(odd.statusline)}`);
+  const esc = runBoth(j({ ...frozen, records_elsewhere: { reason: 'not-owner', owner: 'box', text: 'a\u001b[31mb' } }));
+  check('(f) control characters in the text never reach the banner',
+    esc.banner === 'a [31mb\n', `banner=${JSON.stringify(esc.banner)}`);
+
+  // Control: the same frozen verdict without the field still renders as before, and --json carries no such key.
+  const plain = runBoth(j(frozen));
+  const plainDoc = bannerJson(j(frozen));
+  check('(f) control: no field → watch:stale + watch:1fail, banner checker line, --json without the key',
+    plain.statusline.includes(TOKEN_STALE) && plain.statusline.includes('watch:1fail') && plain.banner.includes(BANNER_TIMER_STALE)
+      && plainDoc && !('records_elsewhere' in plainDoc) && plainDoc.view.status !== 'elsewhere',
+    `sl=${JSON.stringify(plain.statusline)} banner=${JSON.stringify(plain.banner)}`);
+}
+
 console.log('---');
 console.log(`PASS: ${pass}  FAIL: ${fail}`);
 process.exit(fail);
