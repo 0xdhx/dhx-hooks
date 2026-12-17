@@ -1,5 +1,5 @@
 {
-  "_comment": "Read by dhx/dhx-key-read-guard.js. ssh_configs: files whose IdentityFile targets are protected by basename (in addition to the built-in id_<algo>[_sk][<suffix>] names). extra_key_basenames: private-key file names that appear in no ssh config. secret_dirs: directories of secret files (file-mounted Compose secrets) \u2014 every entry NAME in them is protected anywhere (case-sensitive), as is any path into the dir; contents are never read. secret_files: standalone secret files, protected by path and basename. A secret dir nobody lists is named at session start by dhx-key-coverage-audit.sh. Paths may start with ~/. Override the whole file with DHX_KEY_GUARD_CONFIG=<path> (probes do).",
+  "_comment": "Read by dhx/dhx-key-read-guard.js. ssh_configs: files whose IdentityFile targets are protected by basename (in addition to the built-in id_<algo>[_sk][<suffix>] names). extra_key_basenames: private-key file names that appear in no ssh config. secret_dirs: directories of secret files (file-mounted Compose secrets) — every entry NAME in them is protected anywhere (case-sensitive), as is any path into the dir; contents are never read. secret_files: standalone secret files, protected by path and basename. A secret dir nobody lists is named by dhx-key-coverage-audit.sh (hourly posture watch -> hub). secret_audit_exempt: [{path, reason}] locations that audit finds but that hold no credentials; audit-only (this guard never reads it), exact path, an entry without a non-blank reason exempts nothing. Paths may start with ~/. Override the whole file with DHX_KEY_GUARD_CONFIG=<path> (probes do).",
   "ssh_configs": [
     "~/.ssh/config",
     "/mnt/c/Users/WINUSER/.ssh/config"
@@ -15,5 +15,11 @@
   ],
   "secret_files": [
     "~/repos/relater/docker/.karakeep-api-key"
+  ],
+  "secret_audit_exempt": [
+    {
+      "path": "~/repos/personal/redacted",
+      "reason": "campaign-wiki character-secret notes (lore, not credentials); Claude sessions edit them, so a Read deny would break that work. Ruled 2026-12-17."
+    }
   ]
 }

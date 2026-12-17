@@ -16,6 +16,7 @@
 #
 # Since 2026-10-08 also the secret-coverage block (cases 15-21): unlisted / unruled secret
 # dirs and Compose secret files fire, listed + ruled ones are silent, contents never read.
+# Since 2026-12-17 cases 22-24: `secret_audit_exempt` skips exactly a reasoned path.
 #
 # Companion INVARIANT: the guard-predicate regex in the hook mirrors KEY_BASENAME_RE
 # in dhx/dhx-key-read-guard.js. Case 4 is what reds if they drift apart on the
@@ -254,6 +255,34 @@ out=$(srun "$r" "$(scfg '[]' '[]')" "$(settings '[]')")
 # 21. that file listed in secret_files and ruled → silent
 out=$(srun "$r" "$(scfg '[]' "[\"$r/svc/deploy/run/api_token\"]")" "$(settings "[\"Read(/$r/svc/deploy/run/api_token)\"]")")
 [[ -z "$out" ]] && ok "listed + ruled compose secret file → silent" || bad "listed + ruled file → silent" "got: $out"
+
+# --- 22-24. secret_audit_exempt (2026-12-17) ------------------------------------------
+# A `secrets` dir that holds no credentials (a campaign wiki's character secrets) is listed
+# with a reason; the audit skips exactly that path. The guard never reads this key.
+scfgx() {
+  local f="$WORK/sguardx-$RANDOM.json"
+  printf '{"ssh_configs":[],"extra_key_basenames":[],"secret_dirs":[],"secret_files":[],"secret_audit_exempt":%s}\n' "$1" > "$f"
+  printf '%s' "$f"
+}
+r=$(sroot s22)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: sroot did not create a directory for r"; exit 1; }
+mkdir -p "$r/wiki/secrets" "$r/app/secrets"
+printf 'lore\n' > "$r/wiki/secrets/npc.md"; printf 'x\n' > "$r/app/secrets/api_token"
+
+# 22. the exempt dir is skipped, an unexempted sibling still fires (not a blanket silence)
+out=$(srun "$r" "$(scfgx "[{\"path\":\"$r/wiki/secrets\",\"reason\":\"campaign lore\"}]")" "$(settings '[]')")
+[[ "$out" == *"secret-coverage: 1 secret location"* && "$out" == *"app/secrets (dir)"* && "$out" != *"wiki/secrets"* ]] \
+  && ok "exempt dir skipped; unexempted sibling still fires" || bad "exempt dir skipped" "got: $out"
+
+# 23. exact match only: exempting the PARENT does not exempt the secrets dir under it
+out=$(srun "$r" "$(scfgx "[{\"path\":\"$r/wiki\",\"reason\":\"parent\"}]")" "$(settings '[]')")
+[[ "$out" == *"secret-coverage: 2 secret locations"* && "$out" == *"wiki/secrets (dir)"* ]] \
+  && ok "exempt parent → secrets dir under it still fires" || bad "exempt is exact-path" "got: $out"
+
+# 24. an entry with no reason (or a bare string) exempts nothing: the review is the reason
+out=$(srun "$r" "$(scfgx "[{\"path\":\"$r/wiki/secrets\"},\"$r/wiki/secrets\",{\"path\":\"$r/wiki/secrets\",\"reason\":\"  \"}]")" "$(settings '[]')")
+[[ "$out" == *"secret-coverage: 2 secret locations"* && "$out" == *"wiki/secrets (dir)"* ]] \
+  && ok "exempt entry without a reason → still fires" || bad "reasonless exempt ignored" "got: $out"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

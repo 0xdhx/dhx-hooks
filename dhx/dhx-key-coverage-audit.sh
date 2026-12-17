@@ -40,6 +40,8 @@
 # resolves against the PROJECT dir, which may be a subdir). Same two layers as keys: a
 # `Read(<dir>/**)` / `Read(<file>)` deny rule, and a secret_dirs / secret_files entry. It
 # lists names and parses Compose YAML; it never opens a secret file.
+# A location the heuristic finds that holds no credentials is listed, with a reason, in config
+# `secret_audit_exempt` (2026-12-17) and skipped; the guard never reads that key.
 #
 # Silent on the happy path. Every error path is "could not decide" (exit 3), never a silent
 # exit 0: the driver closes an open alert on exit 0 with no output, so a check that cannot run
@@ -187,6 +189,16 @@ LISTED_DIRS=() LISTED_FILES=()
 for d in "${CFG_SECRET_DIRS[@]+"${CFG_SECRET_DIRS[@]}"}"; do LISTED_DIRS+=("$(readlink -m "$(expand_tilde "$d")")"); done
 for f in "${CFG_SECRET_FILES[@]+"${CFG_SECRET_FILES[@]}"}"; do LISTED_FILES+=("$(readlink -m "$(expand_tilde "$f")")"); done
 
+# secret_audit_exempt (2026-12-17): locations the heuristic finds that hold no credentials
+# (a wiki's `secrets/` of character notes). Audit-only: the guard never reads this key, so an
+# entry relaxes nothing it enforces. Exact path, no prefix; an entry needs a non-blank
+# `reason`, and one without exempts nothing, so a malformed entry fails toward alerting.
+mapfile -t CFG_EXEMPT < <(jq -r '.secret_audit_exempt[]? | objects
+  | select((.reason? // "") | tostring | test("\\S")) | .path? // empty | strings' "$GUARD_CONFIG" 2>/dev/null)
+EXEMPT=()
+for x in "${CFG_EXEMPT[@]+"${CFG_EXEMPT[@]}"}"; do EXEMPT+=("$(readlink -m "$(expand_tilde "$x")")"); done
+is_exempt() { local x; for x in "${EXEMPT[@]+"${EXEMPT[@]}"}"; do [[ "$1" == "$x" ]] && return 0; done; return 1; }
+
 # The guard's own test for a path: inside a listed dir, or a listed file.
 covered_by_secret_guard() {
   local p d f
@@ -207,6 +219,7 @@ compose_secret_files() {
 S_GAPS=() S_KIND=() S_RULE=() S_GUARD=()
 add_secret_gap() {
   local p=$1 kind=$2 r=no g=no x
+  is_exempt "$p" && return 0
   for x in "${S_GAPS[@]+"${S_GAPS[@]}"}"; do [[ "$x" == "$p" ]] && return 0; done
   if [[ "$kind" == dir ]]; then
     covered_by_rule "$p/x" && r=yes; covered_by_secret_guard "$p/x" && g=yes
