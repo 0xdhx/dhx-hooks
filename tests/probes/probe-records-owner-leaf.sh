@@ -198,6 +198,18 @@ commit_in "$R" 'no lib, no mark'
 check 0 "$RC" "[10] no lib, no mark: the commit passes"
 check 0 "$(wc -c < "$ERR")" "[10] ...silently"
 mv "$XLIB.away" "$XLIB"
+
+echo "--- an incomplete cross-repo lib (half-saved) passes like a missing one"
+cp "$XLIB" "$XLIB.full"
+head -c 3000 "$XLIB.full" > "$XLIB"
+commit_in "$R" 'cut lib, no mark'
+check 0 "$RC" "[10b] cut lib, no mark: the commit passes"
+check 0 "$(wc -c < "$ERR")" "[10b] ...silently"
+printf '%s' "$NOT_OWNER" > "$MARK"
+commit_in "$R" 'cut lib, mark'
+check 0 "$RC" "[10b] cut lib, a mark present: the commit passes"
+has "$ERR" "WARN: $XLIB is incomplete" "[10b] ...with one WARN line naming the lib"
+mv "$XLIB.full" "$XLIB"
 printf '%s' "$NOT_OWNER" > "$MARK"
 
 echo "--- mutation controls"

@@ -6,7 +6,8 @@
 # (~/.config/dhx/records-owner) names the one that may write them. After the cutover the owner pushes `main`
 # of cross-repo, skills and hooks on a timer and the other machine only fast-forwards. A commit made on the
 # non-owner's hooks `main` forks the two histories and stalls that sync, and hooks delivery follows `main`.
-# Operator ruling 2026-12-17: refuse it, as cross-repo does. Mirror of cross-repo
+# Operator ruling 2026-12-17 (typed, cross-repo session 8398468c; recorded in cross-repo
+# docs/prompts/2026-12-16-dhx-x870e-migration-prompt.md part 2): refuse it, as cross-repo does. Mirror of cross-repo
 # scripts/hooks/pre-commit.d/02-records-owner.sh; the mark's contract is the header of cross-repo
 # scripts/lib/records-owner.cjs.
 #
@@ -41,8 +42,8 @@
 #
 # THE LIB. The mark is read through cross-repo's shell twin at its primary path,
 # $HOME/repos/cross-repo/scripts/lib/records-owner.sh (cross-repo is checked out there on both machines).
-# It is sourced, never copied: a third copy of the contract would drift. A missing lib passes the commit:
-# silently when there is no mark file either (nothing to enforce), with one WARN line when there is.
+# It is sourced, never copied: a third copy of the contract would drift. A missing or incomplete lib passes
+# the commit: silently when there is no mark file either (nothing to enforce), with one WARN line when there is.
 #
 # Escape hatch for a deliberate hand repair: git commit --no-verify (skips every pre-commit check).
 #
@@ -53,15 +54,21 @@ set -uo pipefail
 [ -n "${HOME:-}" ] || exit 0
 HOOKS_ROOT="$HOME/repos/hooks"
 LIB="$HOME/repos/cross-repo/scripts/lib/records-owner.sh"
-if [ ! -f "$LIB" ]; then
-  MARK="${DHX_RECORDS_OWNER_FILE:-$HOME/.config/dhx/records-owner}"
-  if [ -e "$MARK" ] || [ -L "$MARK" ]; then
-    echo "pre-commit 00-records-owner: WARN: $LIB is missing; the records-owner check did not run" >&2
+lib_unusable() {   # $1: why. Passes the commit: silently with no mark, one WARN line with one.
+  local mark="${DHX_RECORDS_OWNER_FILE:-$HOME/.config/dhx/records-owner}"
+  if [ -e "$mark" ] || [ -L "$mark" ]; then
+    echo "pre-commit 00-records-owner: WARN: $LIB $1; the records-owner check did not run" >&2
   fi
   exit 0
-fi
+}
+[ -f "$LIB" ] || lib_unusable "is missing"
 # shellcheck source=/dev/null
-. "$LIB"
+. "$LIB" 2>/dev/null
+# A half-saved lib (an in-place edit on cross-repo's primary, a fast-forward caught mid-write) or a renamed
+# function would otherwise read as a refusal (127 from an undefined verdict) and block every commit, the
+# owner's and the no-mark machine's included. Treat it as missing.
+declare -F records_owner_verdict records_owner_message >/dev/null 2>&1 && [ -n "${RECORDS_OWNER_EXIT:-}" ] \
+  || lib_unusable "is incomplete (records_owner_verdict, records_owner_message or RECORDS_OWNER_EXIT undefined)"
 
 # The mark alone first: no mark, or this host owns the records, ends it here with no git call.
 records_owner_verdict && exit 0
