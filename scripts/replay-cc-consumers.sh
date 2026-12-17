@@ -53,7 +53,12 @@
 #            does not count is a LAUNCH MISMATCH: how a renamed launch field shows; so is an
 #            `async_launched` row whose text names no id when the function counts nothing there. Launches the
 #            function counts with no announcement (resumes, wordings this reader does not know) are
-#            counted, not faulted. A Bash phrase counts only at the start of a line in the result's
+#            counted, not faulted. A mismatch is a finding only in an agent the hook checks: one whose
+#            dispatching Agent call had isolation "worktree" from a session outside .claude/worktrees/,
+#            or whose call is not found. In a plain or nested dispatch it is listed as `untracked` and
+#            counted apart: headless (sdk-cli) sessions record a background Bash result with no
+#            toolUseResult, which the function cannot count, but the hook never checks those agents
+#            (2026-12-17: 0 of 28 headless worktree agents on disk ever backgrounded a Bash call). A Bash phrase counts only at the start of a line in the result's
 #            last lines (at most 3 newlines after it): CC writes it there, while quotes in command
 #            output sit mid-line or mid-text (2026-12-12, 7 days: 1,069 field-bearing announcements
 #            all at a line start, 18 quotes all mid-line).
@@ -287,8 +292,10 @@ reduce (inputs | . as $l | (unnul | fromjson? // null) | select(type == "object"
 JQ
 
 # ---- measures 1 and 2: stuck share and launch cross-check -------------------------------------------
-# worktree | other | unknown: the isolation of the Agent call that dispatched agent transcript $1,
-# found by the meta.json toolUseId in the session transcript or a sibling agent's transcript.
+# worktree | nested | other | unknown: the isolation of the Agent call that dispatched agent transcript
+# $1, found by the meta.json toolUseId in the session transcript or a sibling agent's transcript.
+# nested = isolation "worktree" from a session whose cwd is under .claude/worktrees/: the hook skips
+# it (`CWD_FROM_SIDECAR == *".claude/worktrees/"*`), so like `other` it is never checked.
 dispatch_isolation() {
   local meta tuid src got
   meta="${1%.jsonl}.meta.json"
@@ -297,15 +304,17 @@ dispatch_isolation() {
   for src in "$(dirname "$(dirname "$1")").jsonl" "$(dirname "$1")"/agent-*.jsonl; do
     [[ -f "$src" ]] || continue
     got=$(LC_ALL=C grep -a -F -- "\"$tuid\"" "$src" 2>/dev/null | jq -rR --arg t "$tuid" '
-      (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object" and .type == "assistant") | .message.content
+      (if startswith("\u0000") then sub("^\u0000+"; "") else . end) | fromjson? // empty | select(type == "object" and .type == "assistant")
+      | ((.cwd // "") | strings) as $cwd | .message.content
       | select(type == "array") | .[] | select(type == "object" and .type == "tool_use" and .id == $t)
-      | if (.input | type) == "object" and .input.isolation == "worktree" then "worktree" else "other" end' 2>/dev/null)
+      | if (.input | type) == "object" and .input.isolation == "worktree"
+        then (if ($cwd | contains(".claude/worktrees/")) then "nested" else "worktree" end) else "other" end' 2>/dev/null)
     [[ -n "$got" ]] && { echo "${got%%$'\n'*}"; return; }
   done
   echo unknown
 }
 
-N_LAUNCH_T=0 N_STUCK_T=0 N_RELEASED_T=0 N_HANDLED=0 N_WITNESSED=0 N_MISREAD=0 N_NOTERM=0 N_ANN=0 N_MISMATCH=0 N_UNREAD=0 N_UNANN=0
+N_LAUNCH_T=0 N_STUCK_T=0 N_RELEASED_T=0 N_HANDLED=0 N_WITNESSED=0 N_MISREAD=0 N_NOTERM=0 N_ANN=0 N_MISMATCH=0 N_UNREAD=0 N_UNANN=0 N_UNTRACKED=0
 : > "$TMP/stuck.out"; : > "$TMP/mismatch.out"
 if [[ -n "$FN" ]]; then
   while IFS= read -r f; do
@@ -323,6 +332,7 @@ if [[ -n "$FN" ]]; then
     # the second reader
     jq -nrR "$ANNOUNCE_JQ" "$f" > "$TMP/a.rows" 2>/dev/null || { err "announcement reader failed on $rel"; continue; }
     nf=$(grep -c '^F' "$TMP/f.rows"); na=$(grep -c '^A' "$TMP/a.rows")
+    miso=""   # this agent's dispatch isolation, looked up at its first mismatch
     N_ANN=$((N_ANN + na))
     # compare row by row
     while IFS=$'\x1f' read -r kind n id form; do
@@ -336,9 +346,22 @@ if [[ -n "$FN" ]]; then
       elif awk -F'\t' -v n="$n" -v id="$id" '$2 == n && $3 == id {found=1} END {exit !found}' "$TMP/f.rows"; then
         continue
       fi
-      N_MISMATCH=$((N_MISMATCH + 1))
       counted=$(awk -F'\t' -v n="$n" '$2 == n {printf "%s%s", sep, $3; sep=","}' "$TMP/f.rows")
-      printf '  MISMATCH %s announced (%s) at %s:%s · the function counts %s\n' "$id" "$form" "$rel" "$n" "${counted:-nothing}" >> "$TMP/mismatch.out"
+      # Only an agent the hook checks can be harmed by a launch it does not count: a tracked worktree
+      # dispatch, or one whose dispatching call is not found (unknown, so counted). A plain or nested
+      # dispatch is listed, never a finding (2026-12-17: 0 of 28 headless worktree agents on disk
+      # ever backgrounded a Bash call, while every replay reported their sessions' field-less rows).
+      [[ -n "$miso" ]] || miso=$(dispatch_isolation "$f")
+      case "$miso" in
+        other|nested)
+          N_UNTRACKED=$((N_UNTRACKED + 1))
+          printf '  untracked %s announced (%s) at %s:%s · the function counts %s · %s\n' "$id" "$form" "$rel" "$n" "${counted:-nothing}" \
+            "$([[ $miso == nested ]] && echo 'a nested worktree dispatch' || echo 'not a worktree dispatch'): the hook never checks this agent" >> "$TMP/mismatch.out"
+          continue ;;
+      esac
+      N_MISMATCH=$((N_MISMATCH + 1))
+      printf '  MISMATCH %s announced (%s) at %s:%s · the function counts %s · %s\n' "$id" "$form" "$rel" "$n" "${counted:-nothing}" \
+        "$([[ $miso == worktree ]] && echo 'a tracked worktree dispatch' || echo 'dispatching call not found, so counted')" >> "$TMP/mismatch.out"
     done < "$TMP/a.rows"
     N_UNANN=$((N_UNANN + $(awk -F'\t' 'FILENAME == ARGV[1] {split($0, p, "\037"); a[p[2] "\t" p[3]] = 1; next} !(($2 "\t" $3) in a)' "$TMP/a.rows" "$TMP/f.rows" | wc -l)))
     [[ $nf -gt 0 || $na -gt 0 ]] || continue
@@ -376,6 +399,7 @@ if [[ -n "$FN" ]]; then
         case "$iso" in
           worktree) printf '  released by the parent recheck %s in %s\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
           other)    printf '  parent-witnessed %s in %s (not a worktree dispatch: the hook never checks it; the recheck would accept the witness)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
+          nested)   printf '  parent-witnessed %s in %s (a nested worktree dispatch: the hook never checks it; the recheck would accept the witness)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
           *)        printf '  parent-witnessed %s in %s (dispatching call not found: whether the hook rechecks it is unknown; the witness would be accepted)\n' "$id" "$rel" >> "$TMP/stuck.out" ;;
         esac
       done <<<"$live"
@@ -433,7 +457,7 @@ elif [[ $N_ANN -eq 0 ]]; then
   echo "launch: NOT MEASURED — no tool result in the window announces a background id"
   UNMEASURED+=("launch")
 else
-  echo "launch: $N_ANN announcements, $N_MISMATCH not counted by the function · $N_UNREAD async launches without a readable agentId (the function counts one there) · $N_UNANN counted launches with no announcement (resumes, other wordings)"
+  echo "launch: $N_ANN announcements, $N_MISMATCH not counted by the function in agents the hook checks (or whose dispatch is not found) · $N_UNTRACKED not counted in agents it never checks (listed, not a finding) · $N_UNREAD async launches without a readable agentId (the function counts one there) · $N_UNANN counted launches with no announcement (resumes, other wordings)"
   cat "$TMP/mismatch.out"
   [[ $N_MISMATCH -gt 0 ]] && FINDINGS+=("LAUNCH MISMATCH $N_MISMATCH")
 fi

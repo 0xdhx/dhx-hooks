@@ -18,7 +18,9 @@
 #       counts the fixture implies; a launch phrase quoted mid-line in command output is no mismatch;
 #   (c) an empty window prints NOT MEASURED for every measure and exits 4, never 0;
 #   (d) a background-id announcement with no launch the function counts (the toolUseResult-less row
-#       seen on disk), or an async launch neither reader names an id for, is a LAUNCH MISMATCH, exit 1;
+#       seen on disk), or an async launch neither reader names an id for, is a LAUNCH MISMATCH, exit 1,
+#       in an agent the hook checks (a tracked worktree dispatch, or one whose dispatching call is not
+#       found); in a plain or nested worktree dispatch it is listed as untracked and is no finding;
 #   (e) a waiting notice the WAITING pattern fails is a WAITING MISS, exit 1, also when its block
 #       tags were renamed;
 #   (f) statusline sessions with no native (a state file without it, or no state file at all for an
@@ -91,11 +93,11 @@ quoted_in_result() {  # <tool_use_id> <text>
   jq -nc --arg u "$1" --arg t "$2" --arg ts "$T3" '{type: "user", timestamp: $ts, message: {content: [{type: "tool_result", tool_use_id: $u, content: $t}]}, toolUseResult: {stdout: $t}}'
 }
 
-dispatch() {  # <agent file> <dispatch tool_use_id> <worktree|plain> -> meta.json beside it + the parent's Agent call
+dispatch() {  # <agent file> <dispatch tool_use_id> <worktree|plain> [session cwd] -> meta.json beside it + the parent's Agent call
   local iso='{}'
   [[ "$3" == worktree ]] && iso='{"isolation":"worktree"}'
   printf '{"agentType":"general-purpose","toolUseId":"%s"}\n' "$2" > "${1%.jsonl}.meta.json"
-  jq -nc --arg id "$2" --argjson in "$iso" --arg ts "$T0" '{type: "assistant", timestamp: $ts, message: {content: [{type: "tool_use", id: $id, name: "Agent", input: $in}]}}'
+  jq -nc --arg id "$2" --argjson in "$iso" --arg ts "$T0" --arg cwd "${4:-/home/u/repo}" '{type: "assistant", timestamp: $ts, cwd: $cwd, message: {content: [{type: "tool_use", id: $id, name: "Agent", input: $in}]}}'
 }
 queued_row() {  # <text> -> CC's session queue log row (the parent recheck reads it for a Bash launch)
   jq -nc --arg t "$1" --arg ts "$T3" '{type: "queue-operation", operation: "enqueue", timestamp: $ts, content: $t}'
@@ -290,6 +292,35 @@ H=$(new_home d2)
 run "$H" "${SINCE[@]}"
 ck $(( RC == 1 ? 0 : 1 )) "(d) an async launch neither reader can name an id for exits 1 (got $RC)"
 ck "$(has "$OUT" 'MISMATCH ? announced (async)'; echo $?)" "(d) ... reported as a mismatch"
+
+# a field-less launch row counts only in an agent the hook checks (2026-12-17): a plain or nested
+# worktree dispatch is listed as untracked and is no finding; a tracked worktree dispatch still is
+H=$(new_home d3)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home d3"; exit 1; }
+{ tool_use toolu_b20 Bash; bash_launch toolu_b20 bunt0001 nofield; } > "$(agents_dir "$H")/agent-aunt.jsonl"
+dispatch "$(agents_dir "$H")/agent-aunt.jsonl" toolu_d20 plain >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 0 ? 0 : 1 )) "(d) a field-less launch in a plain dispatch is no finding: exit 0 (got $RC)"
+ck "$(has "$OUT" 'untracked bunt0001 announced (running)'; echo $?)" "(d) ... it is listed as untracked"
+ck "$(has "$OUT" 'not a worktree dispatch: the hook never checks this agent'; echo $?)" "(d) ... with the reason"
+ck "$(has "$OUT" '0 not counted by the function in agents the hook checks'; echo $?)" "(d) ... and not counted as a mismatch"
+H=$(new_home d4)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home d4"; exit 1; }
+{ tool_use toolu_b21 Bash; bash_launch toolu_b21 bnst0001 nofield; } > "$(agents_dir "$H")/agent-anst.jsonl"
+dispatch "$(agents_dir "$H")/agent-anst.jsonl" toolu_d21 worktree /home/u/repo/.claude/worktrees/lane >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 0 ? 0 : 1 )) "(d) a field-less launch in a nested worktree dispatch is no finding: exit 0 (got $RC)"
+ck "$(has "$OUT" 'untracked bnst0001 announced (running)'; echo $?)" "(d) ... it is listed as untracked"
+ck "$(has "$OUT" 'a nested worktree dispatch: the hook never checks this agent'; echo $?)" "(d) ... with the nested reason"
+H=$(new_home d5)
+[[ -n "$H" && -d "$H" ]] || { echo "FAIL fixture setup: new_home d5"; exit 1; }
+{ tool_use toolu_b22 Bash; bash_launch toolu_b22 bwt0001 nofield; } > "$(agents_dir "$H")/agent-awt.jsonl"
+dispatch "$(agents_dir "$H")/agent-awt.jsonl" toolu_d22 worktree >> "$(parent_of "$H")"
+run "$H" "${SINCE[@]}"
+ck $(( RC == 1 ? 0 : 1 )) "(d) a field-less launch in a tracked worktree dispatch exits 1 (got $RC)"
+ck "$(has "$OUT" 'MISMATCH bwt0001 announced (running)'; echo $?)" "(d) ... it is a mismatch"
+ck "$(has "$OUT" 'a tracked worktree dispatch'; echo $?)" "(d) ... naming the tracked dispatch"
+ck "$(has "$OUT" 'consumer replay: LAUNCH MISMATCH 1'; echo $?)" "(d) ... slot LAUNCH MISMATCH 1"
 
 # ---- (e) waiting notice the pattern fails ----------------------------------------------------------
 H=$(new_home e)
