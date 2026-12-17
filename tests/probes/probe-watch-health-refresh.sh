@@ -112,6 +112,23 @@ check_if "7b. promoted cache keeps mode 644" [ "$(stat -c %a "$C")" = 644 ]
 LEFT=$(find "$T/cache" -name 'dhx-watch-health.json.cand.*' -o -name 'dhx-watch-health.json.next.*' | wc -l)
 check_if "8. no candidate or next-file temps left ($LEFT)" [ "$LEFT" = 0 ]
 
+# 10. records_elsewhere (2026-12-17, cross-repo services-split item 5) passes through unchanged: the status line and
+# the digest key their "records live on the box" notice on it, so a refresh that dropped it would show a frozen
+# copy's verdict as current. Promoted on success; kept with the previous verdict on a failed refresh.
+cat > "$T/away.cjs" <<'EOF'
+const fs = require('fs'); const i = process.argv.indexOf('--out');
+fs.writeFileSync(process.argv[i + 1], JSON.stringify({ schema_version: 1, computed_at: new Date().toISOString(), timer_stale: true, failing_items: [],
+  records_elsewhere: { reason: 'not-owner', owner: 'dhx-x870e', alias: 'x870e', host: 'h', text: 'records live on dhx-x870e' } }));
+EOF
+AWAY='.records_elsewhere == {reason: "not-owner", owner: "dhx-x870e", alias: "x870e", host: "h", text: "records live on dhx-x870e"}'
+# Its own cache file: case 5's lock holder (`sleep 4`) can outlive the kill and still hold "$C.lock".
+C10="$T/cache/away.json"
+run10() { DHX_WATCH_HEALTH_CACHE="$C10" DHX_WATCH_HEALTH_COMPUTER="$1" DHX_WATCH_HEALTH_TIMEOUT=1 bash "$W" >/dev/null 2>&1; }
+run10 "$T/away.cjs"
+check_if "10. records_elsewhere promoted unchanged with refresh ok" jqok "$AWAY and .refresh == \"ok\"" "$C10"
+run10 "$T/garbage.cjs"
+check_if "10. records_elsewhere kept with the previous verdict on a failed refresh" jqok "$AWAY and .refresh == \"error\"" "$C10"
+
 # 9. wiring
 check_if "9. dispatcher runs it as _dhx_child watch-health" \
   grep -qE '^\[ -e ~/\.claude/dhx-tools/dhx-watch-health\.cjs \] && _dhx_child watch-health bash "\$_DHX_ROOT/scripts/watch-health-refresh\.sh" < /dev/null \|\| true$' "$DISPATCHER"

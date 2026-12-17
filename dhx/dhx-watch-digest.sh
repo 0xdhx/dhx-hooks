@@ -28,6 +28,16 @@
 #     then withheld, so without it a timed-out cache read exactly like a healthy one.)
 #     board:  { status, generated_at (ISO, UTC, seconds) | null, revise: [row], activity: [row + {event}] } }
 #
+# RECORDS ELSEWHERE (2026-12-17, cross-repo docs/provisioning/2026-12-16-dhx-x870e-services-split.md § What has to
+# be built, item 5). When the health cache carries `records_elsewhere` (cross-repo dhx-watch-health.cjs writes it,
+# absent while this machine owns the records; it reads the mark, this script never does), the watch files here are
+# a frozen copy, so nothing is derived from them: `--json` prints { schema, view: {status: "elsewhere"}, rows: [],
+# board: {status: "elsewhere", …, revise: [], activity: []}, health: (no faults, zero counts), records_elsewhere:
+# {reason, owner, alias, host, text} } and text mode prints `text` alone. `text` is the producer's line with
+# control characters blanked and cut at 300, or a stock line naming the owner when it is missing. Any non-null
+# value counts, so a malformed field still hides the frozen rows. Absent: every byte below is unchanged.
+# Pins: tests/probes/probe-watch-health-render.js (f).
+#
 # THE BOARD KEY (2026-11-24, cross-repo shape A; steer-point rulings F1/F2 of
 # reports/2026-11-24-presteer-opsband-revise-count-evidence/). Read from the board snapshot the cross-repo
 # status driver publishes after every poll (watch/status-board.json, schema `dhx-watch-board-snapshot/1`,
@@ -157,6 +167,27 @@ def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == 
   | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
 def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_handle: null, command: null,
   reason: null, caveat: null, text: "hold state unknown — /dhx:schedule health", view_status: $vs};
+def clean: gsub("[[:cntrl:]]"; " ") | gsub("^ +| +$"; "");
+def cstr: str | if . == null then null else clean end;
+def away_doc($r):
+  (if ($r | obj) then $r else {} end) as $o
+  | ($o.owner | cstr) as $owner
+  | ((($o.text | str) // "") | clean | .[0:300]) as $t
+  | { schema: "dhx-watch-banner/1",
+      view: { status: "elsewhere" },
+      rows: [],
+      board: { status: "elsewhere", generated_at: null, revise: [], activity: [] },
+      health: { refresh_stale: null, timer_stale: null, polls_degraded: false, failing_items: [],
+                drift_count: 0, audit_pending: 0 },
+      records_elsewhere: { reason: ($o.reason | cstr), owner: $owner, alias: ($o.alias | cstr), host: ($o.host | cstr),
+        text: (if $t != "" then $t
+               elif $owner != null and $owner != "" then "records live on \($owner); this copy may lag and takes no writes"
+               else "records live on another machine; this copy may lag and takes no writes" end) } };
+
+($hcraw | try fromjson catch null) as $hc0
+| (if ($hc0 | obj) and ($hc0.schema_version == 1 or $hc0.schema_version == "1") and $hc0.records_elsewhere != null
+   then $hc0.records_elsewhere else null end) as $away
+| if $away != null then away_doc($away) else
 
 ($wlraw | try fromjson catch null) as $wl
 | (if ($wl | obj) and ($wl.items | type) == "array" then [$wl.items[] | select(obj)] else [] end) as $items
@@ -271,6 +302,7 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
           failing_items: (if $fresh and ($hc.failing_items | type) == "array" then [$hc.failing_items[] | select(obj)] else [] end),
           drift_count: ([ $items[] | select(.status == "active" and (.last_seen_state == "closed" or .last_seen_state == "merged")) ] | length),
           audit_pending: (if ($wl | obj) and ($wl.audit_pending | type) == "array" then ($wl.audit_pending | length) else 0 end) } ) }
+end
 '
 
 # derive <rows|health-only> — prints the document; non-zero when jq itself failed. health-only feeds
@@ -331,6 +363,7 @@ fi
 # segment, the snooze shortcut (the row id's only copy, and the deployed parser's row key), then the
 # third-party caveat last, so no third-party text sits before the id.
 RENDER='
+if .records_elsewhere != null then .records_elsewhere.text else
 ($stamp_epochs | split("\n") | map(select(length > 0) | ltrimstr("@"))) as $se
 | ($stamp_lines | split("\n") | map(select(length > 0))) as $sl
 | (if ($se | length) == ($sl | length) then [range(0; $se | length) | {($se[.]): $sl[.]}] | add // {} else {} end) as $stamps
@@ -381,6 +414,7 @@ RENDER='
     (if $h.drift_count > 0 then
        "⚠ \($h.drift_count) item(s) closed upstream, still active locally — enable config.auto_close_on_upstream_close to auto-close, or close manually."
      else empty end)
+end
 '
 OUT=""
 if [ -n "$DOC" ]; then
