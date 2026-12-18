@@ -574,6 +574,8 @@
     "csharp-lsp@claude-plugins-official": false,
     "roslyn-lsp@dhx-local": true,
     "desktop-commander@synced": false,
+    "figma@synced": false,
+    "cowork-plugin-management@synced": false,
     "dhx@dhx-skills": true,
     "cc-plugin-privacy@builtin": false,
     "cc-plugin-diff@builtin": false
