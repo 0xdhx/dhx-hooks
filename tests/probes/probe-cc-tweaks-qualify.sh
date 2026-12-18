@@ -19,6 +19,13 @@
 #        deployed mod or managed policy (the 58 drop-in removed) misses the cache
 #   [13] every output line of compare and pin begins `tweaks: `
 #   [14] the folder digest equals scripts/lib/mods-scan.js --digest (the lock's digest) when node is present
+#   [15] vendor text under our edits: a section is cut out of the composed block by the trace's lengths, a tool's
+#        description is read whole, and a block whose joins do not line up is not cut
+#   [16] a change AROUND an anchor that still applies is said (CHANGED, sentence diff), a piece that left is GONE,
+#        unchanged text says nothing; the verdict and exit code do not move
+#   [17] the notice repeats on every compare until `accept`, which records that build's text; a piece with no
+#        text on record is recorded and said; a record for a piece no longer edited is dropped; unreadable
+#        vendor text is said, never silent
 #
 # Run: bash tests/probes/probe-cc-tweaks-qualify.sh
 #
@@ -260,6 +267,81 @@ rc, out = run('compare', fake, '--version', '9.9.9')
 chk('[12] a managed drop-in added or removed misses the cache', rc == 4 and 'bwrap' in out[0], (rc, out))
 rc, out = run('compare', fake)
 chk('usage error: exit 2', rc == 2)
+
+# [15] vendor_texts: cut by the trace's lengths
+VC = {'sections': {'bb': {'replace': []}, 'gone': {'text': None}}, 'tools': {'Agent': {'replace': []}}}
+vt = {'sections': [{'id': 'aa', 'scope': 'shared', 'length': 5}, {'id': 'bb', 'scope': 'session', 'length': 9},
+                   {'id': 'cc', 'scope': 'session', 'length': 4}]}
+block, tools = 'AAAAA\n\nBB /w/x B\n\nCCCC', {'Agent': json.dumps({'name': 'Agent', 'description': 'Old. Keep.'})}
+chk('[15] a section and a tool description are read exactly, scratch paths masked',
+    q.vendor_texts(VC, ['head', block], tools, vt, '/w/x') == {'section:bb': 'BB <work> B', 'tool:Agent': 'Old. Keep.'},
+    q.vendor_texts(VC, ['head', block], tools, vt, '/w/x'))
+chk('[15] sections split over two blocks are cut too',
+    q.vendor_texts(VC, ['AAAAA', 'BB /w/x B\n\nCCCC'], {}, vt) == {'section:bb': 'BB /w/x B'})
+chk('[15] a block of the right length whose joins do not line up is not cut',
+    q.vendor_texts(VC, [block.replace('\n\n', '--')], {}, vt) == {})
+
+# [16] text_lines
+rec = {'section:bb': {'version': '1.0.0', 'text': 'One. Two.'}, 'tool:Agent': {'version': '1.0.0', 'text': 'Old. Keep.'}}
+chk('[16] unchanged text says nothing', q.text_lines(rec, {k: v['text'] for k, v in rec.items()}, set()) == ([], {}, []))
+ls, ch, new = q.text_lines(rec, {'tool:Agent': 'New here. Keep.'}, {'section:bb'})
+chk('[16] a change around a live anchor is CHANGED, with both sentences',
+    "CHANGED tool:Agent: the vendor's text differs from 1.0.0; our edit still applies" in ls and '  - Old.' in ls
+    and '  + New here.' in ls and not any('Keep' in x for x in ls), ls)
+chk('[16] a piece that left is GONE', any(x.startswith('GONE section:bb') and x.endswith('our edit no longer applies') for x in ls), ls)
+chk('[16] both full texts are kept for the changed file', ch['tool:Agent'] == {'from': '1.0.0', 'old': 'Old. Keep.', 'new': 'New here. Keep.'}, ch)
+
+# [16][17] end to end through a cached verdict (no sandbox)
+conf17 = {'sections': {'bb': {'replace': [{'find': 'One.', 'with': '1.'}], 'required': False}},
+          'tools': {'Agent': {'replace': [{'find': 'Keep.', 'with': ''}]}}}
+json.dump(conf17, open(cfg, 'w'))
+run('pin')
+reviewed = str(cfg) + '.reviewed.json'
+
+
+def plant(texts, verdict='PASS', code=0, extra=()):
+    k = q.cache_key(q.sha256_file(fake), q.sha256_file(cfg), q.dir_digest(os.path.join(mp, 'dhx-tweaks')), q.policy_digest(etc))
+    q.atomic_write(os.path.join(cache, 'verdicts', k + '.json'), json.dumps(
+        {'verdict': verdict, 'code': code, 'lines': [f'{verdict} for Claude Code 9.9.9: x', *extra], 'vendor_texts': texts}))
+
+
+T1 = {'section:bb': 'One. Two.', 'tool:Agent': 'Old. Keep.'}
+plant(T1)
+rc, out = run('compare', fake, '--version', '9.9.8')
+chk('[17] first sight records the text and says so', rc == 0 and any(x.startswith("tweaks: RECORDED 9.9.8's") for x in out)
+    and json.load(open(reviewed))['tool:Agent'] == {'version': '9.9.8', 'text': 'Old. Keep.'}, (rc, out))
+rc, out = run('compare', fake, '--version', '9.9.8')
+chk('[17] control: the same text again says nothing more', rc == 0 and len(out) == 1, (rc, out))
+plant({'section:bb': 'One changed. Two.', 'tool:Agent': 'New. Keep.'}, 'OMIT', 0, ["  section:bb: anchor-missing ('One.')"])
+for n in (1, 2):
+    rc, out = run('compare', fake, '--version', '9.9.9')
+    chk(f'[17] compare {n}: the change is said and the exit code stays 0', rc == 0
+        and any('CHANGED tool:Agent' in x and 'still applies' in x for x in out)
+        and any('CHANGED section:bb' in x and 'no longer applies' in x for x in out), (rc, out))
+chk('[13] text lines prefixed', prefixed(out), out)
+full = [x for x in out if 'full texts' in x][0].split(': ')[-1]
+chk('[16] the full-texts file holds old and new', json.load(open(full))['tool:Agent']['new'] == 'New. Keep.')
+rc, out = run('accept', fake, '--version', '9.9.9')
+chk('[17] accept records the new text', rc == 0 and json.load(open(reviewed))['tool:Agent'] == {'version': '9.9.9', 'text': 'New. Keep.'}, (rc, out))
+rc, out = run('compare', fake, '--version', '9.9.9')
+chk('[17] after accept the notice is gone', rc == 0 and not any('CHANGED' in x for x in out), (rc, out))
+plant({'tool:Agent': 'New. Keep.'}, 'HOLD', 5)
+rc, out = run('compare', fake, '--version', '9.9.9')
+chk('[16] a HOLD keeps exit 5 and still names the piece that left', rc == 5 and any('GONE section:bb' in x for x in out), (rc, out))
+before = open(reviewed).read()
+rc, out = run('accept', fake, '--version', '9.9.9')
+chk('[17] accept refuses a build that does not qualify', rc == 5 and open(reviewed).read() == before, (rc, out))
+plant(None)
+rc, out = run('compare', fake, '--version', '9.9.9')
+chk('[17] unreadable vendor text is said', rc == 0 and any('could not read' in x for x in out), (rc, out))
+del conf17['sections']
+json.dump(conf17, open(cfg, 'w'))
+run('pin')
+plant({'tool:Agent': 'New. Keep.'})
+rc, out = run('compare', fake, '--version', '9.9.9')
+chk('[17] a piece we no longer edit is not reported', rc == 0 and len(out) == 1, (rc, out))
+run('accept', fake, '--version', '9.9.9')
+chk('[17] and accept drops its record', set(json.load(open(reviewed))) == {'tool:Agent'})
 
 # [14] digest parity with the lock's digest function
 node = shutil.which('node')

@@ -11,6 +11,7 @@ stage_replay, while nothing live has moved, and keeps the launcher where it is u
 
 CONTRACT (dotfiles bin/ccup depends on it verbatim):
   cc-tweaks-qualify.py compare <staged-binary> --version <ver>
+  cc-tweaks-qualify.py accept <binary> --version <ver>
   cc-tweaks-qualify.py pin
   Config C = ${DHX_TWEAKS_CONFIG:-$HOME/.claude/dhx-tweaks.json}; pin file C + ".sha256" holds the hex
   sha256 of C. `pin` writes it (after the operator reviewed C) and prints it.
@@ -31,7 +32,7 @@ runs twice in print mode with a scratch HOME and CLAUDE_CONFIG_DIR, both with DH
 ids and lengths, never text): arm `empty` (DHX_TWEAKS_CONFIG = a path that does not exist) and arm
 `custom` (DHX_TWEAKS_CONFIG = a scratch copy of the pinned C whose `status` names a scratch file).
 DHX_MODS_OFF is never set. The first main request of each arm is compared in memory; only lengths,
-equality flags and tool names leave the sandbox (results.json), each arm stamped with the sha256 of the
+equality flags, tool names and the vendor's text of the pieces C edits leave the sandbox (results.json), each arm stamped with the sha256 of the
 binary it ran. Outputs are cleared before every run, and a result not stamped with this binary's sha256
 is an ERROR (the lab sketch once read a previous run's results and called a dead harness PASS).
 
@@ -40,6 +41,14 @@ is an ERROR (the lab sketch once read a previous run's results and called a dead
         composed sections are unchanged.
   OMIT  as PASS, except that some optional edits were skipped (named).
   HOLD  a required edit did not apply, or anything above changed that no edit names.
+
+VENDOR TEXT UNDER OUR EDITS. An edit can go on applying while the vendor rewrites the text around it, so a
+PASS alone hides that. Arm `empty` carries the vendor's own text; for each piece C edits (section or tool
+description) `compare` sets it against the text on record in C + ".reviewed.json" ({piece: {version, text}}).
+A difference adds `CHANGED` / `GONE` lines after the verdict, with a sentence diff and the path of a file
+holding both full texts. It NEVER changes the verdict or the exit code, and it repeats on every compare until
+`accept` records that build's text as reviewed (/ccup does, after the operator has judged it). A piece with
+no text on record gets this build's, said in a `RECORDED` line, so run compare right after pinning a new edit.
 
 Verdicts PASS, OMIT and HOLD are cached under ${XDG_CACHE_HOME:-~/.cache}/dhx/cc-tweaks-qualify/, keyed by
 sha256(binary) + sha256(C) + the digest of the deployed mod folder, plus a digest of the managed policy
@@ -53,6 +62,7 @@ written), DHX_TWEAKS_QUALIFY_CACHE (cache dir), DHX_TWEAKS_QUALIFY_TIMEOUT (seco
 Probes: tests/probes/probe-cc-tweaks-qualify.sh (judging on synthetic results),
 tests/probes/probe-cc-tweaks-qualify-live.sh (a real build; opt-in).
 """
+import difflib
 import hashlib
 import http.server
 import json
@@ -175,6 +185,63 @@ def composed_lengths(trace):
     if len(sides) == 2:
         out.add(sides[0] + sides[1] + 2)
     return out
+
+
+def vendor_texts(conf, system, tools, trace, work=''):
+    """{piece: text} for each piece C edits, from arm `empty`'s request. A section is cut out of the composed
+    block by the trace's lengths; a block whose joins are not blank lines is not cut. Pieces not found are left out."""
+    secs, cut = (trace or {}).get('sections') or [], {}
+    by = {sc: [s for s in secs if s.get('scope') == sc] for sc in ('shared', 'session')}
+    for group in (by['shared'] + by['session'], by['shared'], by['session']):
+        total = sum(s['length'] for s in group) + 2 * (len(group) - 1)
+        for block in system if group else []:
+            if len(block) != total:
+                continue
+            pos, got = 0, {}
+            for i, s in enumerate(group):
+                if i and block[pos - 2:pos] != '\n\n':
+                    break
+                got[s['id']] = block[pos:pos + s['length']]
+                pos += s['length'] + 2
+            else:
+                cut = {**got, **cut}
+    out = {}
+    for target in edits_of(conf):
+        kind, name = target.split(':', 1)
+        if kind == 'section':
+            text = cut.get(name)
+        else:
+            try:
+                text = json.loads(tools[name]).get('description')
+            except (KeyError, ValueError):
+                text = None
+        if isinstance(text, str):
+            out[target] = text.replace(work, '<work>') if work else text
+    return out
+
+
+def text_lines(reviewed, texts, skipped):
+    """(lines, changed, new) comparing the vendor's text with the text on record. `skipped`: the targets whose
+    edit did not apply. changed = {piece: {from, old, new}}; new = pieces with nothing on record yet."""
+    lines, changed, new = [], {}, []
+    for target in sorted(set(texts) | set(reviewed)):
+        rec, now = reviewed.get(target), texts.get(target)
+        if rec is None:
+            new.append(target)
+            continue
+        state = 'our edit no longer applies' if target in skipped else 'our edit still applies'
+        if now is None:
+            changed[target] = {'from': rec['version'], 'old': rec['text'], 'new': None}
+            lines.append(f"GONE {target}: not in this check's prompt (it was in {rec['version']}); {state}")
+        elif now != rec['text']:
+            changed[target] = {'from': rec['version'], 'old': rec['text'], 'new': now}
+            lines.append(f"CHANGED {target}: the vendor's text differs from {rec['version']}; {state}")
+            parts = [[x for x in re.split(r'(?<=[.:;?!])\s+|\n', t) if x.strip()] for t in (rec['text'], now)]
+            diff = [d for d in difflib.unified_diff(*parts, lineterm='', n=0) if d[:1] in '+-' and d[:3] not in ('+++', '---')]
+            lines += [f'  {d[0]} {d[1:][:300]}' for d in diff[:24]] or ['  (only spacing changed)']
+            if len(diff) > 24:
+                lines.append(f'  ... {len(diff) - 24} more changed sentences')
+    return lines, changed, new
 
 
 def judge(conf, res, bin_sha):
@@ -428,6 +495,11 @@ def cmd_inner(argv):
             'tool_diff': sorted(k for k in c['tools'] if k in e['tools'] and e['tools'][k] != c['tools'][k]),
             'messages_equal': e['messages'] == c['messages'],
         }
+        try:
+            res['vendor_texts'] = vendor_texts(json.load(open(conf_src)), e['system'], e['tools'],
+                                               arms['empty'].get('trace'), work)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # reported by compare as "could not read"; it never decides the verdict
     with open(out, 'w') as f:
         json.dump(res, f, indent=1)
     return 0
@@ -501,12 +573,78 @@ def cache_key(bin_sha, conf_sha, mod_digest, policy):
                                     sha256_file(SELF)]).encode()).hexdigest()[:24]
 
 
-def cmd_compare(argv):
+def read_reviewed(path):
+    try:
+        d = json.load(open(path))
+        return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get('text'), str) and v.get('version')}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def report_texts(conf, conf_path, ver, texts, lines):
+    """Say what changed in the vendor's text under our edits. Never raises, never decides anything."""
+    if not isinstance(texts, dict):
+        say(["NOTE: could not read the vendor's text under our edits on this build, so changes to it are unknown"])
+        return
+    path, targets = conf_path + '.reviewed.json', set(edits_of(conf))
+    reviewed = {k: v for k, v in read_reviewed(path).items() if k in targets}
+    skipped = {t for t in targets if any(x.startswith(f'  {t}: ') for x in lines)}
+    out, changed, new = text_lines(reviewed, texts, skipped)
+    try:
+        if new:
+            atomic_write(path, json.dumps({**reviewed, **{t: {'version': ver, 'text': texts[t]} for t in new}},
+                                          indent=1, ensure_ascii=False) + '\n')
+            out.append(f"RECORDED {ver}'s vendor text as the reviewed text for: {', '.join(new)}")
+        if changed:
+            full = os.path.join(cache_dir(), 'changed', re.sub(r'[^0-9A-Za-z.-]', '_', ver) + '.json')
+            atomic_write(full, json.dumps(changed, indent=1, ensure_ascii=False) + '\n')
+            out.append(f'full texts, old and new: {full}')
+            out.append('once reviewed: cc-tweaks-qualify.py accept <binary> --version ' + ver)
+    except OSError as e:
+        out.append(f"NOTE: could not write the reviewed-text record: {e.strerror}")
+    if out:
+        say(out)
+
+
+def cmd_accept(argv):
+    if len(argv) != 3 or argv[0].startswith('-') or argv[1] != '--version':
+        print('usage: cc-tweaks-qualify.py accept <binary> --version <ver>', file=sys.stderr)
+        return 2
+    got = {}
+    code = cmd_compare(argv, got)
+    if code or 'texts' not in got:
+        say(['nothing accepted: there is no qualified build to take the text from'])
+        return code or 4
+    if not isinstance(got['texts'], dict):
+        say(['nothing accepted: the vendor text could not be read'])
+        return 4
+    path = config_path() + '.reviewed.json'
+    old, rec = read_reviewed(path), {}
+    for t in edits_of(got['conf']):
+        if t in got['texts']:
+            rec[t] = {'version': argv[2], 'text': got['texts'][t]}
+        elif t in old:
+            rec[t] = old[t]  # not in this check's prompt: keep the last text we did see
+    atomic_write(path, json.dumps(rec, indent=1, ensure_ascii=False) + '\n')
+    say([f"accepted {argv[2]}'s vendor text as reviewed for: {', '.join(sorted(t for t in rec if rec[t]['version'] == argv[2])) or 'nothing'}"])
+    return 0
+
+
+def cmd_compare(argv, got=None):
+    """`got` (accept's): filled with the config and vendor texts instead of reporting on them."""
     if not argv or argv[0].startswith('-') or len(argv) != 3 or argv[1] != '--version':
         print('usage: cc-tweaks-qualify.py compare <staged-binary> --version <ver>', file=sys.stderr)
         return 2
     exe, ver = argv[0], argv[2]
     conf_path = config_path()
+
+    def done(code, lines, texts):
+        say(lines)
+        if got is not None:
+            got.update(conf=conf, texts=texts)
+        else:
+            report_texts(conf, conf_path, ver, texts, lines)
+        return code
     if not os.path.exists(conf_path):
         say(['none configured'])
         return 0
@@ -550,10 +688,12 @@ def cmd_compare(argv):
                           cache_key(bin_sha, conf_sha, mod_digest, policy_digest(etc_override or '/etc/claude-code')) + '.json')
     try:
         c = json.load(open(cached))
-        say([c['lines'][0].replace(f"{c['verdict']} for", f"{c['verdict']} (cached) for", 1)] + c['lines'][1:])
-        return int(c['code'])
+        hit = (int(c['code']), [c['lines'][0].replace(f"{c['verdict']} for", f"{c['verdict']} (cached) for", 1)] + c['lines'][1:],
+               c.get('vendor_texts'))
     except (OSError, ValueError, KeyError, IndexError, TypeError):
-        pass
+        hit = None
+    if hit:
+        return done(*hit)
     if not shutil.which('bwrap'):
         say([f'ERROR for Claude Code {ver}: bwrap is not installed; cannot qualify the build', 'launcher not moved'])
         return 4
@@ -577,11 +717,11 @@ def cmd_compare(argv):
     lines.append(f'checked in {time.time() - t0:.1f}s (binary {bin_sha[:12]}, config {conf_sha[:12]}, '
                  f'mod {(mod_digest or "absent")[7:19]})')
     try:
-        atomic_write(cached, json.dumps({'verdict': verdict, 'code': code, 'lines': lines}))
+        atomic_write(cached, json.dumps({'verdict': verdict, 'code': code, 'lines': lines,
+                                        'vendor_texts': res.get('vendor_texts')}))
     except OSError:
         pass
-    say(lines)
-    return code
+    return done(code, lines, res.get('vendor_texts'))
 
 
 def cmd_pin(argv):
@@ -610,9 +750,11 @@ def main(argv):
         return cmd_inner(argv[1:])
     if len(argv) >= 1 and argv[0] == 'compare':
         return cmd_compare(argv[1:])
+    if len(argv) >= 1 and argv[0] == 'accept':
+        return cmd_accept(argv[1:])
     if len(argv) >= 1 and argv[0] == 'pin':
         return cmd_pin(argv[1:])
-    print('usage: cc-tweaks-qualify.py compare <staged-binary> --version <ver> | pin', file=sys.stderr)
+    print('usage: cc-tweaks-qualify.py compare <staged-binary> --version <ver> | accept <binary> --version <ver> | pin', file=sys.stderr)
     return 2
 
 
