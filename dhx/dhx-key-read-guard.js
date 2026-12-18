@@ -355,14 +355,17 @@
 // date; vendor transform K45). The Read arm now reads the payload cwd before its path test, as Grep and Bash do. A word
 // whose last component is a configured identity's name is resolved against every directory in the set and refused when it
 // lands under a `.ssh` directory (`cat redacted-key-2` in `~/.ssh`, `cd ~/.ssh && cat redacted-key-2`), and
-// `~/.aws/./credentials` is refused as `~/.aws/credentials` is. A Grep glob is refused when it would select a key: a last
+// `~/.aws/./credentials` and `~/.ssh/.` are refused as `~/.aws/credentials` and `~/.ssh` are; so is a name a substitution
+// prints there (`cd ~/.ssh && cat "$(realpath work_key)"`). A Grep glob is refused when it would select a key: a last
 // component spelling a key's `id_<algorithm>` name anywhere; `credentials` (or a wildcard) directly under a written `.aws`; or, under
 // a search root that holds a home's `.ssh` / `.aws`, any pattern matching one of its key files as ripgrep matches it (no
 // `/`: the basename; a `/`: the path from the cwd). The last test asks what the glob SELECTS there, because a configured
 // identity's name can hold an ordinary word: `*test*` selects one from the home directory and none from a repo.
 // Not read (stated): a search of a parent of `.ssh` with no glob, a negated one (`!*.md`) or wildcards alone (`*`,
 // `**/*`), the parent residual K33 states; an identity named outside any `.ssh` directory by its name alone; the glob of
-// an `rg -g` / `grep --include` in a Bash call, which takes the operand tests.
+// an `rg -g` / `grep --include` in a Bash call, which takes the operand tests; a glob bracket that matches a `/`
+// (`.s?h[!x]id_rsa`). A false deny, stated: the directory set never drops a directory, so after a cd into `.ssh` a word
+// equal to an identity's name is a key wherever it stands. Name no key file after an ordinary word or a host alias.
 //
 // A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform
 // K44). The guard resolved a leading `~` (expandHome) but ran its directory tests only on a fragment holding no `$`, and
@@ -1388,15 +1391,22 @@ function namesKeyHomeLed(tok, bare) {
   try { return namesKey(h.text, bare); } finally { homeLedReading = false; fusedFrags = saved; }
 }
 // K45: a word whose last component is a key's basename and which resolves under a `.ssh` directory from a directory in
-// the set. A configured identity's name may hold neither `id_` nor `.ssh`, so KEY_PREFILTER_RE passes it over. The ssh
-// configs are read only when a directory or the word itself holds `.ssh`.
+// the set, or whose last component is `.` / `..` and which resolves to a whole `.ssh` / `.aws` (`cp -r ~/.ssh/. x`). A
+// configured identity's name may hold neither `id_` nor `.ssh`, so KEY_PREFILTER_RE passes it over. The part after a
+// colon is read too, as the name tests read it; a fragment holding a reference is not. The ssh configs are read only when
+// a directory in the set or the word itself holds `.ssh` / `.aws`.
 function identityInDirs(tok) {
-  if (tok.includes('$') || tok.includes('`')) return false;
-  if (!/\.ssh/i.test(tok) && !dirsAll().some((d) => /\.ssh/i.test(d))) return false;
-  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
-    if (frag === '' || /[*?[]/.test(frag)) continue;
-    if (!isKeyBasename(normalizeWindowsBasename(lastSegment(frag)).toLowerCase())) continue;
-    if (dirsResolve(frag).some((abs) => /[\\/]\.ssh[\\/]/i.test(abs))) { secretHit = false; return true; }
+  const near = (t) => /\.(?:ssh|aws)/i.test(t);
+  if (!near(tok) && !dirsAll().some(near)) return false;
+  for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
+    const colon = whole.lastIndexOf(':');
+    for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {
+      if (frag === '' || /[*?[$]/.test(frag)) continue;
+      const keyDir = /[\\/]\.\.?[\\/]*$/.test(frag);
+      if (!keyDir && !isKeyBasename(normalizeWindowsBasename(lastSegment(frag)).toLowerCase())) continue;
+      const re = keyDir ? /[\\/]\.(?:ssh|aws)$/i : /[\\/]\.ssh[\\/]/i;
+      if (dirsResolve(frag).some((abs) => re.test(abs))) { secretHit = false; return true; }
+    }
   }
   return false;
 }
@@ -3172,6 +3182,7 @@ function keyFilesUnder(root) {
 // One glob component against one name. Unlike bash's, ripgrep's `*` matches a leading `.` (the tool searches hidden files).
 const _globComp = new Map();
 function globCompSelects(p, name) {
+  if (patternAtomsAtLeast(p) > name.length) return false;
   let res = _globComp.get(p);
   if (res === undefined) {
     try { res = [globAltToRegex(p, true), globAltToRegex(foldCase(p))]; } catch { res = null; }
@@ -3203,18 +3214,32 @@ function globAltReadsKey(alt, root, files) {
   if (dirs.length && dirs[dirs.length - 1].toLowerCase() === '.aws' && (pure(last) || globCompSelects(last, 'credentials'))) return true;
   if (comps.every(pure)) return false;
   if (!alt.includes('/')) return files.some((f) => globCompSelects(last, path.basename(f)));
+  // Outside the cwd ripgrep matches the absolute path, its empty first component included (`*/home/**`).
+  if (files.some((f) => globPathSelects(comps, f.split('/')))) return true;
   return files.some((f) => [hookCwd, root, '/'].some((d) => {
     const base = d.endsWith('/') ? d : d + '/';
     return f.startsWith(base) && globPathSelects(comps, f.slice(base.length).split('/'));
   }));
 }
-// null, 'key-read' or 'glob-too-complex'. A glob may hold several patterns set apart by blanks or commas: the whole text
-// and each piece are judged.
+// The Grep tool reads blanks, and commas outside braces, as setting patterns apart.
+function commaPieces(p) {
+  const out = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < p.length; i++) {
+    if (p[i] === '{') depth++;
+    else if (p[i] === '}' && depth) depth--;
+    else if (p[i] === ',' && depth === 0) { out.push(p.slice(from, i)); from = i + 1; }
+  }
+  out.push(p.slice(from));
+  return out;
+}
+// null, 'key-read' or 'glob-too-complex'. The whole text and each of its patterns are judged.
 function grepGlobKeyVerdict(grepPath, glob) {
   const root = path.resolve(hookCwd, expandHome(grepPath === '~' ? '~/' : grepPath || '.'));
   const files = keyFilesUnder(root);
-  const pieces = glob.split(/\s+/);
-  const pats = new Set([glob, ...pieces, ...pieces.filter((p) => !p.includes('{')).flatMap((p) => p.split(','))]);
+  const pats = new Set([glob]);
+  for (const w of glob.split(/\s+/)) { pats.add(w); for (const p of commaPieces(w)) pats.add(p); }
   let over = false;
   for (const pat of pats) {
     let alts = null;
@@ -3731,7 +3756,7 @@ function globAltToRegex(alt, variants) {
   let out = '^';
   for (let i = 0; i < cps.length; i++) {
     const ch = cps[i];
-    if (ch === '*') out += '[^/]*';
+    if (ch === '*') { if (!out.endsWith('[^/]*')) out += '[^/]*'; }   // K45: a run is one star
     else if (ch === '?') out += '[^/]';
     else if (ch === '[') {
       const b = parseBracket(cps, i);
@@ -4562,7 +4587,8 @@ function producedKeyName(subs, reading, whole, globbed) {
   if (!Array.isArray(subs)) return null;
   for (let s = 0; s < subs.length; s++) {
     const sub = subs[s];
-    if (!bashPrefilter(sub)) continue;
+    // K45: after a cd into a key directory a substitution's plain name is judged, as with the payload cwd there.
+    if (!bashPrefilter(sub) && !dirsAll().some((d) => /[\\/]\.(?:ssh|aws)(?:[\\/]|$)/i.test(d))) continue;
     const words = [];
     for (const t of tokenizeCharged(sub, reading).tokens) {
       if (t.kind === 'sep') break;

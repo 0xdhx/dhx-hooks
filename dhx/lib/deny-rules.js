@@ -2743,9 +2743,10 @@ function evaluate(command, env = process.env, cwd = undefined) {
       }
     }
     // WRAPPER RULES: a rule naming the wrapper itself, against the command as written from each wrapper on.
+    const leads = ex.wrapped.length ? rules.map((r) => ruleLead(r.rule)) : [];
     for (const w of ex.wrapped) {
       for (const at of w.at) {
-        const named = rules.filter((r) => w.words[at].startsWith(ruleLead(r.rule)));
+        const named = rules.filter((_, k) => w.words[at].startsWith(leads[k]));
         if (!named.length) continue;
         const cand = w.words.slice(at).join(' ');
         const r = named.find((x) => matchRule(x.rule, cand));

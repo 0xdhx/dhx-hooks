@@ -1470,6 +1470,20 @@ k45('ssh -i work_key host in .ssh (key use)', sbash('ssh -i work_key host', sshC
 k45('ssh-add work_key in .ssh (key use)', sbash('ssh-add work_key', sshCwd), 'allow');
 k45('ls -l work_key in .ssh', sbash('ls -l work_key', sshCwd), 'allow');
 k45('cat work_key in the repo', sbash('cat work_key'), 'allow');
+// The whole directory spelled with a dot component, a name a substitution prints after a cd, and a name beside a `$` or
+// after a colon (fresh review of 20f948cb, 2026-12-18).
+k45('cp -r ~/.ssh/. /tmp/x', bash('cp -r ~/.ssh/. /tmp/x'), 'block');
+k45('tar czf - ~/.aws/cli/..', bash('tar czf - ~/.aws/cli/..'), 'block');
+k45('Grep path ~/.ssh/. ', gtool(repo, '~/.ssh/.'), 'block');
+k45('grep -r x sub/.. from .ssh', sbash('grep -r x sub/..', sshCwd), 'block');
+k45('cp work.pub ~/.ssh/. (a destination)', bash('cp work.pub ~/.ssh/.'), 'allow');
+k45('ls ~/.ssh/.', bash('ls ~/.ssh/.'), 'allow');
+k45('ls then cat ~/.ssh/../notes.txt', bash('cat ~/.ssh/../notes.txt'), 'allow');
+k45('cd ~/.ssh && cat "$(realpath work_key)"', sbash('cd ~/.ssh && cat "$(realpath work_key)"'), 'block');
+k45('cd ~/.aws; cat $(echo credentials)', sbash('cd ~/.aws; cat $(echo credentials)'), 'block');
+k45('cd ~/.ssh && cat "$(realpath config)"', sbash('cd ~/.ssh && cat "$(realpath config)"'), 'allow');
+k45('awk naming work_key beside $0, in .ssh', sbash("awk 'BEGIN{while((getline l < \"work_key\")>0) print $0 l}'", sshCwd), 'block');
+k45('socat - FILE:work_key in .ssh', sbash('socat - FILE:work_key', sshCwd), 'block');
 k45('Grep path work_key in .ssh', gtool(sshCwd, 'work_key'), 'block');
 // What a glob selects was checked against `rg --hidden --glob` on a fixture home (2026-12-18).
 k45('Grep glob id_ed25519 from home', gglob(homeDir, homeDir, 'id_ed25519'), 'block');
@@ -1483,6 +1497,11 @@ k45('Grep glob .s\\sh/* from home (an escape)', gglob(homeDir, homeDir, '.s\\sh/
 k45('Grep glob {.aws/credentials,x} from home (a brace across a /)', gglob(homeDir, homeDir, '{.aws/credentials,x}'), 'block');
 k45('Grep glob *.md work_key from home (two patterns)', gglob(homeDir, homeDir, '*.md work_key'), 'block');
 k45('Grep glob *.md,work_key from home (two patterns)', gglob(homeDir, homeDir, '*.md,work_key'), 'block');
+k45('Grep glob *.{ts,tsx},work_key from home (a comma after a brace group)', gglob(homeDir, homeDir, '*.{ts,tsx},work_key'), 'block');
+k45('Grep glob {*.pem,id_*},*.x from home', gglob(homeDir, homeDir, '{*.pem,id_*},*.x'), 'block');
+k45('Grep glob *.{ts,tsx},*.md from home', gglob(homeDir, homeDir, '*.{ts,tsx},*.md'), 'allow');
+k45('Grep glob */**/.s?h/* at home from the repo (an absolute path)', gglob(repo, homeDir, '*/**/.s?h/*'), 'block');
+k45('Grep glob of 40 stars then q (a star run is one star; past the hook timeout before)', gglob(homeDir, homeDir, '*'.repeat(40) + 'q'), 'allow');
 k45('Grep glob .a?s/cred* from home', gglob(homeDir, homeDir, '.a?s/cred*'), 'block');
 k45('Grep glob **/.aws/credentials in the repo', gglob(repo, repo, '**/.aws/credentials'), 'block');
 k45('Grep glob **/.aws/* in the repo', gglob(repo, repo, '**/.aws/*'), 'block');
@@ -1719,7 +1738,7 @@ expectMutant('negative control: without the filled test, d=docker/other; cd "$d/
 expectMutant('negative control: without the assignment test, d=$(echo docker/other); cd "$d/secrets" && cat * is refused', mutant('no-assigned-shows', [NO_ASSIGNED_SHOWS]), sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'block', S);
 
 // K27 negative controls: the substitution's gate, the pattern flag and the assignment reading each decide a cell.
-const KEY_ONLY_SUB_GATE = ['    if (!bashPrefilter(sub)) continue;\n', '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
+const KEY_ONLY_SUB_GATE = ["    if (!bashPrefilter(sub) && !dirsAll().some((d) => /[\\\\/]\\.(?:ssh|aws)(?:[\\\\/]|$)/i.test(d))) continue;\n", '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
 const NO_PRODUCED_PATTERN = ["namesKey(w.text, whole === true && (w.globBare === true || expanded))) return w.text;", "namesKey(w.text)) return w.text;"];
 const NO_ASSIGNED_OPERAND = ['      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n', ''];
 expectMutant('negative control: with the key-class gate on the substitution, cat $(echo <secret>) passes', mutant('key-only-sub-gate', [KEY_ONLY_SUB_GATE]), sbash('cat $(echo docker/secrets/openai_api_key)'), 'allow');
