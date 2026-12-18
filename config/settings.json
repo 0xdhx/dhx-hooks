@@ -293,6 +293,9 @@
       "serverName": "claude.ai Remote Desktop Commander"
     },
     {
+      "serverName": "claude-artifacts"
+    },
+    {
       "serverUrl": "https://mcp.desktopcommander.app/mcp"
     },
     {
