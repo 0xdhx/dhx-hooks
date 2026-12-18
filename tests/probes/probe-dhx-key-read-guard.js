@@ -30,6 +30,8 @@
 //    (ripgrep, for a Grep glob) could match one — a leading `]`, a POSIX class and a mixed-case
 //    range BLOCK, a reversed range (pytest node ids) ALLOWS — checked against real bash, over every
 //    case spelling of a key name, and at the translator itself for escapes and range ends.
+//    Since 2026-12-18 also (K45): a key named without its directory (from the payload cwd or after a cd) BLOCKS through
+//    every tool, and a Grep glob BLOCKS when it selects a key under its root: `*work*` selects one from home, none in a repo.
 // 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row + 2026-09-29 container row +
 //    2026-10-08 configured-secret-files row + 2026-10-09 operand-roles row + 2026-10-27
 //    bracket-glob row.
@@ -1439,6 +1441,88 @@ expect('container: compose.yaml env_file: (no name in the text)', cbash('docker 
 expect('container: docker inspect renders Config.Env', cbash('docker inspect web'), 'allow');
 expect('container: exec env in a running container', cbash('docker exec web env'), 'allow');
 
+// A key named without its directory, and a Grep glob selecting one (K45, 2026-12-18). Every BLOCK cell not marked PIN
+// exits 0 on d5e99976b's build: the Read arm never read the payload cwd, an identity's name (`work_key`, no `id_`) was
+// seen only beside `.ssh` in the same word, and a Grep glob was judged only beside the text `.ssh` / `.aws`.
+console.log('--- K45: a key named without its directory; a Grep glob selecting one ---');
+const homeDir = path.join(tmp, 'home');
+const rtool = (cwd, file_path) => ({ tool_name: 'Read', cwd, tool_input: { file_path } });
+const gglob = (cwd, p, glob) => ({ tool_name: 'Grep', cwd, tool_input: { pattern: 'x', ...(p === undefined ? {} : { path: p }), glob } });
+const k45 = (label, payload, want, re) => expect(`K45: ${label}`, payload, want, re || (want === 'block' ? K : undefined), homeEnv);
+k45('Read credentials in .aws', rtool(awsCwd, 'credentials'), 'block');
+k45('Read ../.ssh/../.aws/./credentials from .ssh', rtool(sshCwd, '../.ssh/../.aws/./credentials'), 'block');
+k45('Read work_key in .ssh', rtool(sshCwd, 'work_key'), 'block');
+k45('Read ../work_key from a dir under .ssh', rtool(path.join(sshCwd, 'sub'), '../work_key'), 'block');
+k45('Read <home>/.aws/./credentials (an absolute path, not normalized)', read(homeDir + '/.aws/./credentials'), 'block');
+k45('Read secrets/other.txt from docker (resolves into the secret dir)', rtool(path.dirname(secDir), 'secrets/other.txt'), 'block', S);
+k45('Read openai_api_key in the secret dir (PIN)', rtool(secDir, 'openai_api_key'), 'block', S);
+k45('Read config in .ssh', rtool(sshCwd, 'config'), 'allow');
+k45('Read work_key.pub in .ssh', rtool(sshCwd, 'work_key.pub'), 'allow');
+k45('Read config in .aws', rtool(awsCwd, 'config'), 'allow');
+k45('Read work_key in the repo (no .ssh on the path)', rtool(repo, 'work_key'), 'allow');
+k45('Read credentials in the repo', rtool(repo, 'credentials'), 'allow');
+k45('cat work_key in .ssh', sbash('cat work_key', sshCwd), 'block');
+k45('cd ~/.ssh && cat work_key', sbash('cd ~/.ssh && cat work_key'), 'block');
+k45('base64 < work_key in .ssh', sbash('base64 < work_key', sshCwd), 'block');
+k45('cat ~/.aws/cli/../credentials', bash('cat ~/.aws/cli/../credentials'), 'block');
+k45('cat work_key.pub config in .ssh', sbash('cat work_key.pub config', sshCwd), 'allow');
+k45('ssh -i work_key host in .ssh (key use)', sbash('ssh -i work_key host', sshCwd), 'allow');
+k45('ssh-add work_key in .ssh (key use)', sbash('ssh-add work_key', sshCwd), 'allow');
+k45('ls -l work_key in .ssh', sbash('ls -l work_key', sshCwd), 'allow');
+k45('cat work_key in the repo', sbash('cat work_key'), 'allow');
+// The whole directory spelled with a dot component, a name a substitution prints after a cd, and a name beside a `$` or
+// after a colon (fresh review of 20f948cb, 2026-12-18).
+k45('cp -r ~/.ssh/. /tmp/x', bash('cp -r ~/.ssh/. /tmp/x'), 'block');
+k45('tar czf - ~/.aws/cli/..', bash('tar czf - ~/.aws/cli/..'), 'block');
+k45('Grep path ~/.ssh/. ', gtool(repo, '~/.ssh/.'), 'block');
+k45('grep -r x sub/.. from .ssh', sbash('grep -r x sub/..', sshCwd), 'block');
+k45('cp work.pub ~/.ssh/. (a destination)', bash('cp work.pub ~/.ssh/.'), 'allow');
+k45('ls ~/.ssh/.', bash('ls ~/.ssh/.'), 'allow');
+k45('ls then cat ~/.ssh/../notes.txt', bash('cat ~/.ssh/../notes.txt'), 'allow');
+k45('cd ~/.ssh && cat "$(realpath work_key)"', sbash('cd ~/.ssh && cat "$(realpath work_key)"'), 'block');
+k45('cd ~/.aws; cat $(echo credentials)', sbash('cd ~/.aws; cat $(echo credentials)'), 'block');
+k45('cd ~/.ssh && cat "$(realpath config)"', sbash('cd ~/.ssh && cat "$(realpath config)"'), 'allow');
+k45('awk naming work_key beside $0, in .ssh', sbash("awk 'BEGIN{while((getline l < \"work_key\")>0) print $0 l}'", sshCwd), 'block');
+k45('socat - FILE:work_key in .ssh', sbash('socat - FILE:work_key', sshCwd), 'block');
+k45('Grep path work_key in .ssh', gtool(sshCwd, 'work_key'), 'block');
+// What a glob selects was checked against `rg --hidden --glob` on a fixture home (2026-12-18).
+k45('Grep glob id_ed25519 from home', gglob(homeDir, homeDir, 'id_ed25519'), 'block');
+k45('Grep glob **/.s?h/id_ed25519 from home', gglob(homeDir, homeDir, '**/.s?h/id_ed25519'), 'block');
+k45('Grep glob work_key from home', gglob(homeDir, homeDir, 'work_key'), 'block');
+k45('Grep glob *work* from home, path omitted', gglob(homeDir, undefined, '*work*'), 'block');
+k45('Grep glob *work* at ~ from the repo', gglob(repo, '~', '*work*'), 'block');
+k45('Grep glob *work* at /', gglob(repo, '/', '*work*'), 'block');
+k45('Grep glob .s*/** from home', gglob(homeDir, homeDir, '.s*/**'), 'block');
+k45('Grep glob .s\\sh/* from home (an escape)', gglob(homeDir, homeDir, '.s\\sh/*'), 'block');
+k45('Grep glob {.aws/credentials,x} from home (a brace across a /)', gglob(homeDir, homeDir, '{.aws/credentials,x}'), 'block');
+k45('Grep glob *.md work_key from home (two patterns)', gglob(homeDir, homeDir, '*.md work_key'), 'block');
+k45('Grep glob *.md,work_key from home (two patterns)', gglob(homeDir, homeDir, '*.md,work_key'), 'block');
+k45('Grep glob *.{ts,tsx},work_key from home (a comma after a brace group)', gglob(homeDir, homeDir, '*.{ts,tsx},work_key'), 'block');
+k45('Grep glob {*.pem,id_*},*.x from home', gglob(homeDir, homeDir, '{*.pem,id_*},*.x'), 'block');
+k45('Grep glob *.{ts,tsx},*.md from home', gglob(homeDir, homeDir, '*.{ts,tsx},*.md'), 'allow');
+k45('Grep glob */**/.s?h/* at home from the repo (an absolute path)', gglob(repo, homeDir, '*/**/.s?h/*'), 'block');
+k45('Grep glob of 40 stars then q (a star run is one star; past the hook timeout before)', gglob(homeDir, homeDir, '*'.repeat(40) + 'q'), 'allow');
+k45('Grep glob .a?s/cred* from home', gglob(homeDir, homeDir, '.a?s/cred*'), 'block');
+k45('Grep glob **/.aws/credentials in the repo', gglob(repo, repo, '**/.aws/credentials'), 'block');
+k45('Grep glob **/.aws/* in the repo', gglob(repo, repo, '**/.aws/*'), 'block');
+k45('Grep glob **/.aws/** in the repo', gglob(repo, repo, '**/.aws/**'), 'block');
+k45('Grep glob id_rsa in the repo (a key name anywhere, as Read)', gglob(repo, repo, 'id_rsa'), 'block');
+k45('Grep glob id_rsa.old in the repo', gglob(repo, repo, 'id_rsa.old'), 'block');
+const ALTS65 = `{${Array.from({ length: 65 }, (_, i) => `a${i}`)}}`;
+k45('Grep glob of 65 alternatives from home', gglob(homeDir, homeDir, ALTS65), 'block', /more than 64/);
+k45('Grep glob **/.ssh/* in the repo (PIN)', gglob(repo, repo, '**/.ssh/*'), 'block');
+k45('Grep glob of 65 alternatives in the repo', gglob(repo, repo, ALTS65), 'allow');
+k45('Grep glob *work* in the repo (selects no key there)', gglob(repo, repo, '*work*'), 'allow');
+k45('Grep glob work_key in the repo', gglob(repo, repo, 'work_key'), 'allow');
+k45('Grep glob id_*.py in the repo', gglob(repo, repo, 'id_*.py'), 'allow');
+k45('Grep glob *.{ts,tsx} from home', gglob(homeDir, homeDir, '*.{ts,tsx}'), 'allow');
+k45('Grep glob id_* from home (selects the keys there; in a repo it stays allowed)', gglob(homeDir, homeDir, 'id_*'), 'block');
+k45('Grep glob id_ed25519.pub from home', gglob(homeDir, homeDir, 'id_ed25519.pub'), 'allow');
+k45('Grep glob .ssh/config from home', gglob(homeDir, homeDir, '.ssh/config'), 'allow');
+k45('Grep glob .aws/config from home', gglob(homeDir, homeDir, '.aws/config'), 'allow');
+k45('Grep glob repos/** from home', gglob(homeDir, homeDir, 'repos/**'), 'allow');
+k45('Grep glob !**/.aws/** from home (it excludes)', gglob(homeDir, homeDir, '!**/.aws/**'), 'allow');
+k45('Grep glob ** from home (wildcards alone: the parent residual, stated)', gglob(homeDir, homeDir, '**'), 'allow');
 console.log('--- K7: a hook-internal error fails CLOSED (2026-10-13; HP-088) ---');
 expect('empty stdin denies (internal error)', '', 'block', /internal error/);
 {
@@ -1553,7 +1637,7 @@ expectMutant('negative control: ending a span at the next ), the case-pattern ce
 // K23 negative controls: each rule decides its cell, and the leading-dot rule the `*/credentials` ALLOW cell.
 const NO_AWS_GLOB = ["    return /(^|[\\\\/])\\.aws[\\\\/][^\\\\/]*$/.test(lower) && alts.some((a) => patternSelectsName(a, 'credentials'));\n", '    return false;\n'];
 const NO_AWS_DIR_PATTERN = ['          if (keyDirPatternSelects(abs)) { secretHit = false; return true; }\n', ''];
-const NO_CREDENTIALS_IN_DIRS = ['  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', '  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || dotRootNamesProtected(tok);\n'];
+const NO_CREDENTIALS_IN_DIRS = ['  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || identityInDirs(tok) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n', '  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || identityInDirs(tok) || dotRootNamesProtected(tok);\n'];
 const NO_SUB_LEAF = ['      const built = subBuiltCredentials(w);\n      if (built !== null) return secretRead(built);\n', ''];
 const NO_LEAF_GATE = ['  if (credentialsLeafGate(command)) return true;\n', ''];
 const NO_DOT_RULE = ["  if (name[0] === '.' && p[0] !== '.' && p[0] !== '[' && !p.startsWith('\\\\.') && !/dotglob|GLOBIGNORE/.test(bashCommandText)) return false;\n", ''];
@@ -1654,7 +1738,7 @@ expectMutant('negative control: without the filled test, d=docker/other; cd "$d/
 expectMutant('negative control: without the assignment test, d=$(echo docker/other); cd "$d/secrets" && cat * is refused', mutant('no-assigned-shows', [NO_ASSIGNED_SHOWS]), sbash('d=$(echo docker/other); cd "$d/secrets" && cat *'), 'block', S);
 
 // K27 negative controls: the substitution's gate, the pattern flag and the assignment reading each decide a cell.
-const KEY_ONLY_SUB_GATE = ['    if (!bashPrefilter(sub)) continue;\n', '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
+const KEY_ONLY_SUB_GATE = ["    if (!bashPrefilter(sub) && !dirsAll().some((d) => /[\\\\/]\\.(?:ssh|aws)(?:[\\\\/]|$)/i.test(d))) continue;\n", '    if (!KEY_PREFILTER_RE.test(sub)) continue;\n'];
 const NO_PRODUCED_PATTERN = ["namesKey(w.text, whole === true && (w.globBare === true || expanded))) return w.text;", "namesKey(w.text)) return w.text;"];
 const NO_ASSIGNED_OPERAND = ['      const held = assignedProducedName(w, reading);\n      if (held !== null) return secretRead(held);\n', ''];
 expectMutant('negative control: with the key-class gate on the substitution, cat $(echo <secret>) passes', mutant('key-only-sub-gate', [KEY_ONLY_SUB_GATE]), sbash('cat $(echo docker/secrets/openai_api_key)'), 'allow');
@@ -1790,6 +1874,13 @@ expectMutant('negative control: without the K43 empty reading, cat ~/${U}.aws/cr
 // K44 negative control: the reading of a word led by a plain `$HOME` as `~`.
 const NO_K44_HOME = ['  if (namesKeyHomeLed(tok, bare)) return true;\n', ''];
 expectMutant('negative control: without the K44 home reading, cat $HOME/.a?s/credentials passes', mutant('no-k44-home', [NO_K44_HOME]), bash('cat $HOME/.a?s/credentials'), 'allow');
+// K45 negative controls: the Read arm's cwd, the identity reading and the glob reading.
+const NO_K45_CWD = ["        // K45: a relative path resolves against the payload cwd, as the Grep and Bash arms read it.\n        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n", ''];
+const NO_K45_IDENTITY = ['function identityInDirs(tok) {\n', 'function identityInDirs(tok) {\n  return false;\n'];
+const NO_K45_GLOB = ["        const keyVerdict = glob === '' ? null : grepGlobKeyVerdict(grepPath, glob);\n", '        const keyVerdict = null;\n'];
+expectMutant('negative control: without the payload cwd, Read credentials in .aws passes', mutant('no-k45-cwd', [NO_K45_CWD]), rtool(awsCwd, 'credentials'), 'allow');
+expectMutant('negative control: without the identity reading, cat work_key in .ssh passes', mutant('no-k45-identity', [NO_K45_IDENTITY]), sbash('cat work_key', sshCwd), 'allow');
+expectMutant('negative control: without the glob reading, Grep glob id_rsa in the repo passes', mutant('no-k45-glob', [NO_K45_GLOB]), gglob(repo, repo, 'id_rsa'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

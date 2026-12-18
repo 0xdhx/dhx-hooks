@@ -1763,6 +1763,22 @@ expect("ED-D1 FIX eval -- 'git reset --hard' (allowed before)", "eval -- 'git re
 expect('ED-D2 FIX eval -- with unquoted operands', 'eval -- git reset --hard', 'block', /git reset --hard\*/);
 expect("ED-D4 PIN command -- / exec -- / bash -c --", "command -- git reset --hard; exec -- git reset --hard; bash -c -- 'git reset --hard'", 'block', /git reset --hard\*/);
 expect("ED-D5 PIN eval -- 'git status' stays allowed", "eval -- 'git status'", 'allow');
+// WRAPPER RULES (2026-12-18): a rule naming a wrapper the extractor strips. Every block cell was allowed on d5e99976b.
+const wrapRules = path.join(tmp, 'wrapper-rules.json');
+fs.writeFileSync(wrapRules, JSON.stringify({ permissions: { deny: ['Bash(sudo *)', 'Bash(env -i fakecmdW1)', 'Bash(timeout:*)'] } }));
+const wr = (label, command, want, re) => expect(`WR ${label}`, command, want, re, wrapRules);
+wr("bash -c 'sudo ls'", "bash -c 'sudo ls'", 'block', /`Bash\(sudo \*\)` matches `sudo ls`\s+\(reached\s+via\s+bash -c\)/);
+wr('sudo ls', 'sudo ls', 'block', /Bash\(sudo \*\)/);
+wr("sudo behind another wrapper: eval 'nohup sudo -u x ls'", "eval 'nohup sudo -u x ls'", 'block', /Bash\(sudo \*\)/);
+wr('sudo -i in a body (a root shell, no command behind it)', "bash -c 'sudo -i'", 'block', /Bash\(sudo \*\)/);
+wr('sudo -D /tmp ls (the command is a body behind a cd)', 'sudo -D /tmp ls', 'block', /Bash\(sudo \*\)/);
+wr('find -exec sudo rm', 'find . -exec sudo rm {} +', 'block', /Bash\(sudo \*\)/);
+wr('an exact rule', "bash -c 'env -i fakecmdW1'", 'block', /Bash\(env -i fakecmdW1\)/);
+wr('a legacy prefix rule', "bash -c 'nice timeout 5 ls'", 'block', /Bash\(timeout:\*\)/);
+wr('another wrapper', "bash -c 'nohup nice ls'", 'allow');
+wr('the word as an argument', "bash -c 'echo sudo ls; man sudo; grep -r sudo .'", 'allow');
+wr('env with other arguments', "bash -c 'env -i fakecmdW2'", 'allow');
+expect('WR no wrapper rule in the list', "bash -c 'sudo ls'", 'allow');
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);

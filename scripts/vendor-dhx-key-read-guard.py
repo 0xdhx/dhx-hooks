@@ -101,6 +101,8 @@ K43 gives a pattern word holding `.ssh` / `.aws` / `id_` the pattern tests too (
 reads again with a reference leading a component before a `.` read as the empty text (`cat ~/${U}.aws/credentials`).
 K44 judges a word once more with each plain `$HOME` / `${HOME}` leading it (or after a `=` / `:`) before a `/` read as `~`,
 through every reading `~` takes (`cat $HOME/.a?s/credentials`), the word's quoting record carried over.
+K45 resolves the Read tool's path against the payload cwd, judges a name written without its directory from every directory in
+the set (`redacted-key-2` in `~/.ssh`, `~/.aws/./credentials`), and judges a Grep glob by the key files it selects under its root.
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -6824,6 +6826,168 @@ function namesKeyHomeLed(tok, bare) {
 }
 """
 out = once(out, "function namesKeyAsWritten(tok, bare) {\n", K44_FN + "function namesKeyAsWritten(tok, bare) {\n", 'K44-fn')
+
+# K45: A KEY NAMED WITHOUT ITS DIRECTORY, AND A GREP GLOB SELECTING ONE (2026-12-18; hooks docs/decisions.md row of that
+# date). Three shapes read a key with exit 0. (1) The Read arm never read the payload cwd, so a relative path resolved
+# against the hook process's own (`credentials` in `~/.aws`). (2) A configured identity whose name holds no `id_` passed
+# KEY_PREFILTER_RE unless `.ssh` was in the same word, so `cat redacted-key-2` in `~/.ssh` (or after a cd there) read it
+# through any tool; and `~/.aws/./credentials` missed the textual `.aws/credentials` test. (3) The Grep arm judged a glob
+# only beside the text `.ssh` / `.aws`, and then for SSH names alone (`id_ed25519` from home, `**/.aws/credentials`).
+K45_HEADER = r"""// A KEY NAMED WITHOUT ITS DIRECTORY, AND A GREP GLOB SELECTING ONE (dhx, 2026-12-18 — hooks docs/decisions.md row of that
+// date; vendor transform K45). The Read arm now reads the payload cwd before its path test, as Grep and Bash do. A word
+// whose last component is a configured identity's name is resolved against every directory in the set and refused when it
+// lands under a `.ssh` directory (`cat redacted-key-2` in `~/.ssh`, `cd ~/.ssh && cat redacted-key-2`), and
+// `~/.aws/./credentials` and `~/.ssh/.` are refused as `~/.aws/credentials` and `~/.ssh` are; so is a name a substitution
+// prints there (`cd ~/.ssh && cat "$(realpath work_key)"`). A Grep glob is refused when it would select a key: a last
+// component spelling a key's `id_<algorithm>` name anywhere; `credentials` (or a wildcard) directly under a written `.aws`; or, under
+// a search root that holds a home's `.ssh` / `.aws`, any pattern matching one of its key files as ripgrep matches it (no
+// `/`: the basename; a `/`: the path from the cwd). The last test asks what the glob SELECTS there, because a configured
+// identity's name can hold an ordinary word: `*test*` selects one from the home directory and none from a repo.
+// Not read (stated): a search of a parent of `.ssh` with no glob, a negated one (`!*.md`) or wildcards alone (`*`,
+// `**/*`), the parent residual K33 states; an identity named outside any `.ssh` directory by its name alone; the glob of
+// an `rg -g` / `grep --include` in a Bash call, which takes the operand tests; a glob bracket that matches a `/`
+// (`.s?h[!x]id_rsa`). A false deny, stated: the directory set never drops a directory, so after a cd into `.ssh` a word
+// equal to an identity's name is a key wherever it stands. Name no key file after an ordinary word or a host alias.
+//
+"""
+out = once(out, "// A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform\n",
+           K45_HEADER + "// A WORD LED BY A PLAIN $HOME READ AS ~ (dhx, 2026-11-28 — hooks docs/decisions.md row of that date; vendor transform\n",
+           'K45-header')
+out = once(out, "        const filePath = typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '';\n"
+                "        if (namesKey(filePath)) emitBlock('key-read', tool, filePath);\n",
+           "        const filePath = typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '';\n"
+           "        // K45: a relative path resolves against the payload cwd, as the Grep and Bash arms read it.\n"
+           "        hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n"
+           "        if (namesKey(filePath)) emitBlock('key-read', tool, filePath);\n", 'K45-read-cwd')
+out = once(out, "  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n",
+           "  if (!key && !sec) return (bare === true && patternNamesProtected(tok)) || identityInDirs(tok) || credentialsInDirs(tok) || dotRootNamesProtected(tok);\n",
+           'K45-in-dirs')
+out = once(out, "  // K43: a pattern word holding `.ssh` / `.aws` / `id_` takes the pattern tests too (`~/.ssh*/*` selects `.ssh`).\n",
+           "  // K45: the resolved path too (`~/.aws/./credentials`, an identity's name beside a protected word).\n"
+           "  if (identityInDirs(tok) || credentialsInDirs(tok)) return true;\n"
+           "  // K43: a pattern word holding `.ssh` / `.aws` / `id_` takes the pattern tests too (`~/.ssh*/*` selects `.ssh`).\n",
+           'K45-resolved')
+# A run of stars is one star: each `[^/]*` more multiplies the backtracking (`*` x16 then `q` ran past 60 s).
+out = once(out, "    if (ch === '*') out += '[^/]*';\n", "    if (ch === '*') { if (!out.endsWith('[^/]*')) out += '[^/]*'; }   // K45: a run is one star\n", 'K45-star-run')
+IDENTITY_FN = r"""// K45: a word whose last component is a key's basename and which resolves under a `.ssh` directory from a directory in
+// the set, or whose last component is `.` / `..` and which resolves to a whole `.ssh` / `.aws` (`cp -r ~/.ssh/. x`). A
+// configured identity's name may hold neither `id_` nor `.ssh`, so KEY_PREFILTER_RE passes it over. The part after a
+// colon is read too, as the name tests read it; a fragment holding a reference is not. The ssh configs are read only when
+// a directory in the set or the word itself holds `.ssh` / `.aws`.
+function identityInDirs(tok) {
+  const near = (t) => /\.(?:ssh|aws)/i.test(t);
+  if (!near(tok) && !dirsAll().some(near)) return false;
+  for (const whole of tok.split(/[\s"'`()=;,<>]+/)) {
+    const colon = whole.lastIndexOf(':');
+    for (const frag of colon === -1 ? [whole] : [whole, whole.slice(colon + 1)]) {
+      if (frag === '' || /[*?[$]/.test(frag)) continue;
+      const keyDir = /[\\/]\.\.?[\\/]*$/.test(frag);
+      if (!keyDir && !isKeyBasename(normalizeWindowsBasename(lastSegment(frag)).toLowerCase())) continue;
+      const re = keyDir ? /[\\/]\.(?:ssh|aws)$/i : /[\\/]\.ssh[\\/]/i;
+      if (dirsResolve(frag).some((abs) => re.test(abs))) { secretHit = false; return true; }
+    }
+  }
+  return false;
+}
+"""
+out = once(out, "function namesKeyAsWritten(tok, bare) {\n", IDENTITY_FN + "function namesKeyAsWritten(tok, bare) {\n", 'K45-identity-fn')
+GREP_FN = r"""// K45: the key files under `root` a Grep glob is matched against: every key name in the `.ssh`, and `credentials` in the
+// `.aws`, of this home and of each home whose `.ssh/config` the guard reads (the Windows side). [] when root holds none.
+function keyFilesUnder(root) {
+  const homes = new Set([os.homedir()]);
+  for (const c of guardConfig().sshConfigs) {
+    const d = path.dirname(path.resolve(expandHome(c)));
+    if (path.basename(d) === '.ssh') homes.add(path.dirname(d));
+  }
+  const held = (dir) => root === '/' || dir.startsWith(root + '/');
+  const out = [];
+  for (const h of homes) {
+    if (held(path.join(h, '.ssh'))) for (const n of keyProbes()) out.push(path.join(h, '.ssh', n));
+    if (held(path.join(h, '.aws'))) out.push(path.join(h, '.aws', 'credentials'));
+  }
+  return out;
+}
+// One glob component against one name. Unlike bash's, ripgrep's `*` matches a leading `.` (the tool searches hidden files).
+const _globComp = new Map();
+function globCompSelects(p, name) {
+  if (patternAtomsAtLeast(p) > name.length) return false;
+  let res = _globComp.get(p);
+  if (res === undefined) {
+    try { res = [globAltToRegex(p, true), globAltToRegex(foldCase(p))]; } catch { res = null; }
+    _globComp.set(p, res);
+  }
+  return res === null || res[0].test(name) || res[1].test(name.toLowerCase());
+}
+// A glob's components against a path's, `**` standing for any number of them.
+function globPathSelects(ps, cs) {
+  if (ps.filter((p) => p !== '**').length > cs.length) return false;
+  let at = [true, ...cs.map(() => false)];
+  for (const p of ps) {
+    let any = false;
+    at = p === '**' ? at.map((v) => (any = any || v)) : at.map((v, j) => j > 0 && at[j - 1] && globCompSelects(p, cs[j - 1]));
+  }
+  return at[cs.length];
+}
+const GLOB_KEY_TEXT_RE = /id_(?:rsa|dsa|ecdsa|ed25519)/i;
+// Does one brace-free alternative select a key? `files` is keyFilesUnder(root).
+function globAltReadsKey(alt, root, files) {
+  if (alt[0] === '!') return false;
+  const comps = alt.split('/').filter((c) => c !== '');
+  if (!comps.length) return false;
+  const pure = (c) => /^[*?]+$/.test(c);
+  const last = comps[comps.length - 1];
+  // Anywhere, only a component spelling an algorithm (`id_rsa`, `id_ed25519*`): `id_*` is an ordinary glob in a code repo.
+  if (GLOB_KEY_TEXT_RE.test(last) && ((KEY_BASENAME_RE.test(last.toLowerCase()) && !/\.pub$/i.test(last)) || globAltSelectsKey(last, ''))) return true;
+  const dirs = comps.slice(0, -1).filter((c) => c !== '**');
+  if (dirs.length && dirs[dirs.length - 1].toLowerCase() === '.aws' && (pure(last) || globCompSelects(last, 'credentials'))) return true;
+  if (comps.every(pure)) return false;
+  if (!alt.includes('/')) return files.some((f) => globCompSelects(last, path.basename(f)));
+  // Outside the cwd ripgrep matches the absolute path, its empty first component included (`*/home/**`).
+  if (files.some((f) => globPathSelects(comps, f.split('/')))) return true;
+  return files.some((f) => [hookCwd, root, '/'].some((d) => {
+    const base = d.endsWith('/') ? d : d + '/';
+    return f.startsWith(base) && globPathSelects(comps, f.slice(base.length).split('/'));
+  }));
+}
+// The Grep tool reads blanks, and commas outside braces, as setting patterns apart.
+function commaPieces(p) {
+  const out = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < p.length; i++) {
+    if (p[i] === '{') depth++;
+    else if (p[i] === '}' && depth) depth--;
+    else if (p[i] === ',' && depth === 0) { out.push(p.slice(from, i)); from = i + 1; }
+  }
+  out.push(p.slice(from));
+  return out;
+}
+// null, 'key-read' or 'glob-too-complex'. The whole text and each of its patterns are judged.
+function grepGlobKeyVerdict(grepPath, glob) {
+  const root = path.resolve(hookCwd, expandHome(grepPath === '~' ? '~/' : grepPath || '.'));
+  const files = keyFilesUnder(root);
+  const pats = new Set([glob]);
+  for (const w of glob.split(/\s+/)) { pats.add(w); for (const p of commaPieces(w)) pats.add(p); }
+  let over = false;
+  for (const pat of pats) {
+    let alts = null;
+    try { alts = expandBraces(pat); } catch (e) { if (!(e instanceof RangeError)) throw e; }
+    if (alts === null) over = over || files.length > 0 || GLOB_KEY_TEXT_RE.test(pat);
+    else if (alts.some((a) => globAltReadsKey(a, root, files))) return 'key-read';
+  }
+  return over ? 'glob-too-complex' : null;
+}
+"""
+out = once(out, "// Grep tool: a glob selecting a protected name, or a glob whose directory part names a listed\n",
+           GREP_FN + "// Grep tool: a glob selecting a protected name, or a glob whose directory part names a listed\n", 'K45-grep-fn')
+out = once(out, "    if (!bashPrefilter(sub)) continue;\n",
+           "    // K45: after a cd into a key directory a substitution's plain name is judged, as with the payload cwd there.\n"
+           "    if (!bashPrefilter(sub) && !dirsAll().some((d) => /[\\\\/]\\.(?:ssh|aws)(?:[\\\\/]|$)/i.test(d))) continue;\n", 'K45-sub-gate')
+out = once(out, "        if (glob !== '' && /\\.ssh|\\.aws/i.test(grepPath + ' ' + glob)) {\n",
+           "        // K45: the key files the glob selects; the text test below stands for a `.ssh` outside every known home.\n"
+           "        const keyVerdict = glob === '' ? null : grepGlobKeyVerdict(grepPath, glob);\n"
+           "        if (keyVerdict) { secretHit = false; emitBlock(keyVerdict, tool, glob); }\n"
+           "        if (glob !== '' && /\\.ssh|\\.aws/i.test(grepPath + ' ' + glob)) {\n", 'K45-grep-call')
 
 TOK_DST =DST.parent / 'lib' / 'shell-tokenize.js'
 

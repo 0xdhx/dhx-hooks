@@ -18,6 +18,12 @@
 // here and not there). A rule holding quotes or backslashes is compared in that same dequoted
 // form as well.
 //
+// WRAPPER RULES (2026-12-18): the extractor strips a wrapper (sudo, env, timeout, nohup …) and lists the command
+// behind it, so a rule naming the wrapper (statforge's `Bash(sudo *)`) matched nothing here, and `bash -c 'sudo ls'`
+// ran: CC's matcher reads no body. Each wrapped command is now also matched as written from each wrapper on
+// (`timeout 5 sudo ls`, then `sudo ls`). Stated residual: a rule naming a wrapper AND the command behind it
+// (`Bash(sudo rm *)`) is not matched against an argument known only at run time (`bash -c 'sudo $X /'`).
+//
 // UNKNOWN ARGUMENTS (operator ruling 2026-10-07): a body command whose word `unresolvedAt` is
 // only known at runtime (an env value, a `$( )` result, a positional the body can shift) is
 // refused when a wildcard or `X:*` rule could still match with that word unknown — its literal
@@ -316,6 +322,13 @@ function loadBashDenyRules(file, optional = false) {
     out.push({ raw, rule });
   }
   return out;
+}
+
+// The literal start of a rule's first word ('' when it may start with anything): a cheap test before a
+// wrapper's whole command is joined and matched.
+function ruleLead(rule) {
+  const text = rule.type === 'prefix' ? rule.prefix : rule.type === 'exact' ? rule.command : rule.pattern;
+  return typeof text !== 'string' ? '' : /^[^\s*'"\\]*(?=[\s*]|$)/.exec(text.trim())?.[0] || '';
 }
 
 // The literal text a rule's command must start with: before the first unescaped `*` of a
@@ -2632,7 +2645,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
   aliasSteps = 0;
   targetMeter = null;
   try {
-    const ex = extractCommands(command, { provenance: true });
+    const ex = extractCommands(command, { provenance: true, wrapperForms: true });
     // PROVENANCE: an empty command word runs nothing, so it is no command. Such a record is its string's last: no index moves.
     ex.commands = ex.commands.filter((c) => !c.noRun);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
@@ -2727,6 +2740,17 @@ function evaluate(command, env = process.env, cwd = undefined) {
         if (matchRule(r.rule, cand)) {
           return { code: 'rule', rule: r.raw, reason: ruleReason(r, cand, c.via, r.file) };
         }
+      }
+    }
+    // WRAPPER RULES: a rule naming the wrapper itself, against the command as written from each wrapper on.
+    const leads = ex.wrapped.length ? rules.map((r) => ruleLead(r.rule)) : [];
+    for (const w of ex.wrapped) {
+      for (const at of w.at) {
+        const named = rules.filter((_, k) => w.words[at].startsWith(leads[k]));
+        if (!named.length) continue;
+        const cand = w.words.slice(at).join(' ');
+        const r = named.find((x) => matchRule(x.rule, cand));
+        if (r) return { code: 'rule', rule: r.raw, reason: ruleReason(r, cand, w.via, r.file) };
       }
     }
     for (const c of ex.commands) {

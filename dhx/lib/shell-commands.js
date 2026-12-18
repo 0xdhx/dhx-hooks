@@ -51,6 +51,9 @@
 //             fragment on a body's head (`emptyForm`: bash keeps an empty command word), a quoted brace word bash leaves
 //             as written (`braceAsWritten`), each only in the exact shapes those name, because three review rounds found every
 //             general form of them wrong. Rulings: the 2026-11-05 provenance section of docs/decisions.md.
+//   wrapperForms  (deny-rules.js alone; 2026-12-18) the result carries `wrapped: [{ words, at, via }]`: for each
+//             command written behind wrappers stripPrefixes removes, its words as written and the index each wrapper
+//             starts at, so a deny rule naming the wrapper itself (`Bash(sudo *)`) can be matched. Records unchanged.
 //   fillTopLevel  top-level commands are filled exactly as body commands are (ARGUMENT slots
 //             below: argForms / expandWord, alternative forms as `alt`), so `F=--force; git push
 //             origin main $F` reads `--force` (operator ruling R2). argForms never fills the
@@ -960,6 +963,7 @@ function stripPrefixesOnce(words, acc, envDashOff) {
     if (CLAUSE_KEYWORDS.has(w[0].text) && !w[0].generated) return { words: [], pathAssign };
     const t = w.map((x) => x.text);
     const head = baseName(t[0]);
+    if (acc.heads) acc.heads.push(words.length - w.length);
     if (head === 'nohup') {
       let n = 1;
       while (n < t.length && t[n] === '--') n++;
@@ -1696,6 +1700,7 @@ class Extractor {
     this.scope = '0';
     this.scopeSeq = 0;
     this.redirects = [];
+    this.wrapped = [];   // wrapperForms; a reading rolled back leaves its entry (an extra refusal at most)
     this.reads = [];
     // pathHints: NAME → { expr, chain, cond } from its latest top-level assignment, or HINT_BAD.
     // hintCtx is the top-level segment being walked (its chain and whether it can dominate).
@@ -4773,12 +4778,21 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
     this.commandWords(words, ctx, via, depth, inBody, false);
   }
 
+  // wrapperForms: where each wrapper this command is written behind starts (`heads`, stripPrefixesOnce's suffixes of
+  // `words`), the last one left out when it is the command itself.
+  recordWrapped(words, heads, st, via) {
+    const own = st.body === undefined && !st.viaTag && !st.lookup && (st.words || []).length ? words.length - st.words.length : -1;
+    const at = heads.filter((k) => k !== own);
+    if (at.length) this.wrapped.push({ words: words.map((x) => x.text), at, via });
+  }
+
   // command() after its prelude (a pending tail attached, brace readings taken). envDashOff: env `-` read as before
   // 2026-11-25 (ENV - in command()).
   commandWords(words, ctx, via, depth, inBody, envDashOff) {
     this.recordAssignments(words);
-    const acc = {};
+    const acc = this.opts.wrapperForms ? { heads: [] } : {};
     const st = stripPrefixes(words, acc, envDashOff);
+    if (acc.heads) this.recordWrapped(words, acc.heads, st, via);
     this.recordPositionals(st.words || []);
     for (const v of acc.outs || []) this.redirects.push({ ...this.redirectRecord(v, /[$`]/.test(v)), head: words.length ? words[0].text : '', via });
     if (st.outer) this.commands.push({ words: st.outer.map((x) => x.text), via, scope: this.scope });
@@ -6851,6 +6865,7 @@ function extractOnce(str, opts) {
   }
   const r = { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects, overflow: ex.overflow };
   if (ex.opts.readTargets) r.reads = ex.reads;
+  if (ex.opts.wrapperForms) r.wrapped = ex.wrapped;
   return r;
 }
 
