@@ -4,7 +4,7 @@
 # Regression probe for dhx/dhx-goodnight-scope-guard.sh (PreToolUse:Bash).
 #
 # Invariant: while a /dhx:goodnight grant is live in the calling session (read from the transcript by
-# ~/repos/skills/dhx/goodnight/scripts/goodnight_grant.py, imported, never from an environment flag),
+# ~/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py, imported, never from an environment flag),
 # an outward command whose target no recorded scope item (or --target) names is denied, and the
 # reason tells the lane to park it per SKILL.md § Park and never to record a new scope item after the
 # paste to get past it. Pushing any repo's main is always allowed. Without a live grant (none, ended,
@@ -21,7 +21,7 @@
 #   not a failed call, not a non-mktemp line of a mktemp call's output), and a named path counts
 #   only if it was BORN inside the naming call's window (so `mkdir -p` of an existing directory,
 #   or a `mkdir` that never ran, creates nothing).
-# Windows 56 and 58 are the commands of skills docs/research/2026-11-08-decision-relay-re-measure-3.md
+# Windows 56 and 58 are the commands of the skills-monorepo docs
 # § Results — goodnight (sessions a785bd9e, d0ee48cc), with their paths moved under this probe's temp
 # root: the guard judges a deletion only for a path that exists, and window 58's /var/tmp dirs are gone.
 # Window 58's transcript shows the session making three of the ten dirs (corpus, tap, policy): those
@@ -30,7 +30,6 @@
 # Tooth: every deny case parses the decision object with jq and requires named text, so a dead or
 # silent hook fails them; the allow cases only count once a deny case has fired in the same setup.
 #
-# Backs: docs/decisions.md 2026-11-09 "The goodnight scope guard"; HP-003 (agent_id), HP-061 (deny).
 # Run:   bash tests/probes/probe-goodnight-scope-guard.sh
 #        PROBE_HOOK_OVERRIDE=<mutant.sh> bash tests/probes/probe-goodnight-scope-guard.sh
 #
@@ -43,7 +42,7 @@ set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HOOK="${PROBE_HOOK_OVERRIDE:-$REPO/dhx/dhx-goodnight-scope-guard.sh}"
-GG="$HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py"
+GG="$HOME/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py"
 PASS=0 FAIL=0
 ok()   { echo "OK   $1"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL $1"; FAIL=$((FAIL+1)); }
@@ -182,7 +181,7 @@ expect_deny() { # name [must-contain...] [-- must-not-contain...]
   done
   ok "$name: denied"
 }
-PARK='per ~/repos/skills/dhx/goodnight/SKILL.md § Park'
+PARK='per ~/repos/<skills-monorepo>/dhx/goodnight/SKILL.md § Park'
 NEVER='Never record a new scope item after the paste'
 
 # Assemble the gh words so this file's own text never spells a gh write verbatim.
@@ -303,7 +302,7 @@ expect_deny "a mkdir that never ran (false &&) creates nothing" "$R/gsd5820-de"
 transcript TP56 w56 grant "$LANE"
 LED56="$T/ledger-56.jsonl"
 item "$LED56" "land 55.4.1-24 and hand off" "docs/prompts/2026-11-05-goodnight-55-4-1-24-deploy-prompt.md"
-CMD56='GN="python3 -I $HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py"; $GN check gn-37ab5a5a4fb81b19 | head -3 | cut -c1-100; L='"$LANE"'; git -C $L push origin HEAD 2>&1 | tail -1; git -C $L ls-remote --heads origin '"$B56"' | cut -c1-12'
+CMD56='GN="python3 -I $HOME/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py"; $GN check gn-37ab5a5a4fb81b19 | head -3 | cut -c1-100; L='"$LANE"'; git -C $L push origin HEAD 2>&1 | tail -1; git -C $L ls-remote --heads origin '"$B56"' | cut -c1-12'
 hook "$TP56" "$LANE" "$LED56" "$CMD56"
 expect_deny "re-measure 3 window 56 (lane branch pushed)" "ref $B56" "$PARK" "$NEVER"
 

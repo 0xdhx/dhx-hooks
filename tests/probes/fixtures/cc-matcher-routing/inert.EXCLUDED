@@ -1,0 +1,2 @@
+This directory is not published: it holds Claude Code's own bundled modules, captured whole
+as test fixtures. Its probe reports SKIP on this copy and runs in full in the private repository.

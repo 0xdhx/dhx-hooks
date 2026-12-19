@@ -4,7 +4,6 @@
 #
 # Regression probe for scripts/nul-zero-fill-repro.sh — the harness that turns the "append-only
 # logs lose their tail on a WSL2 distro stop" inference (HP-042) into a measurement.
-# Backs docs/decisions.md § "Registry NUL zero-fill" (2026-10-02) and § "Registry producers: a
 # detached fdatasync after each append" (2026-10-05, the detach arm).
 #
 # The harness is only worth its operator-scheduled VM stop if its VERIFIER reads the result

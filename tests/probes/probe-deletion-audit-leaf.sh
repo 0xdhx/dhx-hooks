@@ -13,17 +13,16 @@
 # broken oracle (no surface) and a refusing leaf (rc 1) must each make this probe RED.
 # Cases 16-17: a private-index landing's candidate is read against DHX_LANDING_BASE when its
 # base moved, and an unusable base is ignored with one warning line.
-# Body mirrors ~/repos/skills/tests/probe-pre-commit-deletion-audit.sh cases 1-14 and 16-17;
+# Body mirrors ~/repos/<skills-monorepo>/tests/probe-pre-commit-deletion-audit.sh cases 1-14 and 16-17;
 # its case 15 (the git-safe consumer) is skills-owned and stays there.
 #
-# Backs: docs/decisions.md 2026-09-14 port row and its 2026-10-03 report-only row. Contract
-# (skills-repo rulings): ~/repos/skills DEC-2026-10-21-deletion-audit-reads-the-landing-base;
-#        ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion;
-#        ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
-#        ~/repos/skills/docs/decisions/2026-09-06-u0-patch-is-the-deletion-authority.md
+# (skills-repo rulings): ~/repos/<skills-monorepo> DEC-2026-10-21-deletion-audit-reads-the-landing-base;
+#        ~/repos/<skills-monorepo> DEC-2026-10-03-deletion-audit-report-only-conversion;
+#        the skills-monorepo docs
+#        the skills-monorepo docs
 #
 # WHY THIS PROBE EXISTS. The leaf is the ONLY runtime surface of the deletion-naming floor in
-# this repo. Check 4 in ~/repos/skills/dhx-shared/verification/hooks/modify.md asserts that
+# this repo. Check 4 in ~/repos/<skills-monorepo>/dhx-shared/verification/hooks/modify.md asserts that
 # PROSE EXISTS in dhx/hooks/SKILL.md — it cannot observe whether a commit's deletion set was
 # shown. If this probe goes green while the leaf is broken, nothing else in the corpus reds.
 #
@@ -341,7 +340,7 @@ check_lacks "$ERR" "$SURFACE" "case 14 control: ...emits no surface"
 
 # --- Case 16: a private-index landing whose base MOVED reads its candidate against DHX_LANDING_BASE ---
 # The landing builds its candidate on OLD16 in a private index and runs the chain itself, as
-# ~/repos/skills/docs/git-peer-safe-landing.md does; a peer commit lands in between. Against the
+# ~/repos/<skills-monorepo>/docs/git-peer-safe-landing.md does; a peer commit lands in between. Against the
 # live HEAD the candidate "deletes" the peer's additions and "un-deletes" its removals (the
 # 2026-10-03 hooks landing: 9 files / 89 deletions surfaced for 16). Against the base it is exactly
 # the landing's own change. Every candidate read is pinned by a cell that reds when THAT read goes

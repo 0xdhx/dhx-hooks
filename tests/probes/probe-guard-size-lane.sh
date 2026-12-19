@@ -25,7 +25,6 @@
 #   parent without the sentinel (bare `$(head -c 524289)`) reds B1, allowing in 0.03 s. A feeder that keeps
 #   the hook's stderr reds P2 (the guard's pipes stay open behind a quiet stdin).
 #
-# Backs: docs/decisions.md 2026-11-01 "size lane" row; HP-088; HP-091.
 # Run:   bash tests/probes/probe-guard-size-lane.sh
 #
 # SUITE_TIMEOUT: 240

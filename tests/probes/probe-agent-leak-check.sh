@@ -28,7 +28,6 @@
 #   - exactly one present → DETECTION GAP
 #   - malformed .meta.json (or missing required field per D-10) → DETECTION GAP
 #
-# Backs: docs/decisions.md 2026-04-19 agent-leak-check row + 2026-04-20
 #        detection-gap invariant row + 2026-05-08 BG-AGENT-1 migration row
 #        + 2026-12-12 attachment-notice / TaskStop terminal row ([22a]-[22h])
 #        + 2026-12-12 parent-recheck row ([23a]-[23m])
@@ -709,7 +708,7 @@ OUT=$(post_input "$SID" "$TMP" exec-fk "$(mk_agent toolu_fk)" | "$POST" 2>/dev/n
 
 # === [18] a stop while an async child agent is still live claims nothing ===
 # A subagent's own Agent() returns "Async agent launched" at once and its turn ends with
-# the child running; SubagentStop fires at that turn end (forgefinder live_children()
+# the child running; SubagentStop fires at that turn end (acme-app live_children()
 # semantics, decisions.md 2026-10-27). Live until a terminal <task-notification>.
 SID="${SESSION_TAG}-async"
 pre_input "$SID" "$TMP" worktree exec-as toolu_as1 | "$PRE" >/dev/null 2>&1

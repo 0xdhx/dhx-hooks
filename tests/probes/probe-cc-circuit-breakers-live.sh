@@ -11,7 +11,6 @@
 # later commit until someone re-pinned (42 worker attempts on 8 days). The monitor's wiring and its
 # behaviour on synthetic executables stay in probe-cc-circuit-breakers-wiring.sh, in the hermetic tier.
 #
-# Backs: docs/decisions.md 2026-09-04 row (the circuit-breaker drift monitor) and the 2026-11-26 row
 # moving the installed-build cells out of the tier that blocks delivery.
 #
 # Cell:

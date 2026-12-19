@@ -111,7 +111,7 @@ assert "[parity-] gate with different session_id does NOT match marker → exit 
 
 # ---- ARMS: every guarded prefix arm of the gate must be keyable by the writer. ----
 # The fixture above is a gsd-core/ path, the one shape both halves always agreed on
-# (reports/done/2026-08-01-draft-buffer-escape-valve-unreachable-outside-gsd-core.md).
+# (private report 2026-08-01-draft-buffer-escape-valve-unreachable-outside-gsd-core).
 # Here the arms are READ FROM THE GATE'S OWN case block and pinned to an expected
 # set, so a new arm reds this probe until the writer and this list both learn it —
 # the 2026-07-15 agents/skills/commands widen landed with no writer change and no

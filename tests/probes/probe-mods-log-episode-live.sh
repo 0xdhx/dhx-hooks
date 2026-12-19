@@ -57,9 +57,8 @@
 # Never a silent pass: no binary, no namespace, a launch failure, a timeout, or a missing episode
 # is a FAIL with its own message. CC's own exit code is expected to be non-zero and is ignored.
 #
-# Backs docs/decisions.md "Live mods log-episode probe" (2026-10-03). Runs on commits staging
 # scripts/lib/mods-scan.js (check #8b), in the live tier, and on every CC bump via /ccup
-# (~/repos/skills/personal/ccup/references/per-bump-checks.md § "1. Detect").
+# (~/repos/<skills-monorepo>/personal/ccup/references/per-bump-checks.md § "1. Detect").
 set -uo pipefail
 # The episode deadline scales with the runner's load factor (tier-load brief AC-2).
 . "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh"

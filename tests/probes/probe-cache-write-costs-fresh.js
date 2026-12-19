@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Probe: the cache-write cost file was measured on a recent enough Claude Code.
 //
-// Backs: docs/decisions.md 2026-11-10 N15 row (operator ruling N15 F2: structure in the
 //        validation worker — probe-cache-write-costs-shape.js — and a re-measure cadence here,
 //        in the live tier, where a red never blocks hook delivery).
 //

@@ -53,7 +53,6 @@
 #       cannot be set reports the cell SKIP (unexercised), never a pass.
 #   Every cell: the runner prints no bash job notice (`line N: PID Killed …`).
 #
-# Backs: docs/decisions.md 2026-10-22 "run-probes.sh bounds every probe: a memory-capped
 #        dhx-cap-probe scope, and a hard kill after its grace"; brief
 #        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
 #        AC1 (cells a, e) and AC2 (cells b, f); the nested-unit exception ruled at its close

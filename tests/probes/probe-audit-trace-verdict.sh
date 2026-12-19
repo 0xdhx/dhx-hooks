@@ -18,7 +18,6 @@
 # print SKIP. Since 2026-10-19 both also leave no RAM-scratch mount point
 # (audit-probe-fixtures-ram.*) in their TMPDIR: the RAM-side twin of the out-dir leak check.
 #
-# Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
 # SAFE_FOR_LIVE: yes   (runs synthetic scripts whose mktemp calls land in a probe-owned TMPDIR)
 # HERMETIC_TIER: yes   (2.8 s standalone at load 1.0 on 2026-10-19; the 42 s at load 14 on 2026-10-18 was the engine's
 #                      start-up socket scan, 2.2 s per call x 14 calls, fixed 2026-10-19 — so the runner's 30 s default)

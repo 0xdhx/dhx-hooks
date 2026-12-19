@@ -6,7 +6,7 @@
 // WHY: a plan can need the lane's own HEAD, dispatch a grader through the Agent tool (gsd-executor has
 // none), or be held until its release, and execute-phase.md consults the shared check before work
 // starts. A check the orchestrator runs is one it can skip, so this hook is the independent backstop on
-// the one path it can see. Rulings: ~/repos/skills docs/decisions/2026-11-05-plan-placement-and-hold-
+// the one path it can see. Rulings: ~/repos/<skills-monorepo> docs/decisions/2026-11-05-plan-placement-and-hold-
 // admission.md, and 2026-11-29-execute-bare-run-stops.md clause 8 (a refusal holds back only the
 // refused plan and its dependents).
 //
@@ -35,7 +35,7 @@
 //                                       `met` is never printed
 //
 // THE TAG GRAMMAR IS NOT OURS: GSD's ~/.claude/hooks/lib/dispatch-identity.js owns it, and THE RULES ARE
-// NOT OURS EITHER: the evaluator lives in ~/repos/skills. This hook holds neither a regex nor a field.
+// NOT OURS EITHER: the evaluator lives in ~/repos/<skills-monorepo>. This hook holds neither a regex nor a field.
 //
 // A denied dispatch still reaches dhx-dispatch-record.js, which runs beside this hook and cannot see
 // the refusal, so a refused plan can show one `OBSERVED:` line with no executor behind it.

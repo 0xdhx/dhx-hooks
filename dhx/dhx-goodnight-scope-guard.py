@@ -4,11 +4,11 @@ Patterns: HP-003, HP-061, HP-107, HP-108
 
 While a /dhx:goodnight grant is live in the CALLING session, refuses an outward command that no
 recorded scope item targets, and tells the lane to park the step. Outside a live grant it does
-nothing: it is not a general outward guard. Brief: ~/repos/skills/.planning/backlog/
+nothing: it is not a general outward guard. Brief: ~/repos/<skills-monorepo>/.planning/backlog/
 2026-10-29-goodnight-outward-command-scope-guard.md; ruling DEC-2026-11-08-goodnight-revise-answer-
 record-and-scope-guard (skills docs/decisions/). Row: docs/decisions.md 2026-11-09.
 
-THE GRANT is read the way ~/repos/skills/dhx/goodnight/scripts/goodnight_grant.py reads it, by
+THE GRANT is read the way ~/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py reads it, by
 importing that file (DHX_GOODNIGHT_GRANT_PY overrides the path; never an environment flag for the
 grant itself): read_grant() over the payload's transcript_path, invocation_id(session_id, grant),
 scope_records(invocation) from the ledger (GOODNIGHT_LEDGER honoured by the script). Live means what
@@ -74,10 +74,10 @@ import sys
 from typing import NoReturn
 
 HOME = os.path.expanduser("~")
-GG_DEFAULT = os.path.join(HOME, "repos/skills/dhx/goodnight/scripts/goodnight_grant.py")
+GG_DEFAULT = os.path.join(HOME, "repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py")
 HERE = os.path.dirname(os.path.realpath(__file__))
 EXTRACTOR = os.path.join(HERE, "lib", "shell-commands.js")
-PARK = "~/repos/skills/dhx/goodnight/SKILL.md § Park"
+PARK = "~/repos/<skills-monorepo>/dhx/goodnight/SKILL.md § Park"
 SHARED_ROOTS = {"/", "/tmp", "/var", "/var/tmp", "/home", "/dev/shm", "/run", "/opt", "/usr", HOME,
                 os.path.join(HOME, "repos"), os.path.join(HOME, ".claude"), os.path.join(HOME, ".cache"),
                 os.path.join(HOME, ".local"), os.path.join(HOME, ".local/state"), os.path.join(HOME, ".ccs")}

@@ -23,7 +23,6 @@
 #       an older loader reads STALE and is upgraded, and a foreign hook is refused and left alone;
 #   (g) pre-merge-commit is installed too.
 #
-# Backs: docs/decisions.md 2026-10-31 "commit gate runs from a base-commit snapshot"; brief
 #        .planning/backlog/2026-10-16-hermetic-tier-reds-under-peer-load-below-the-oversubscription-line.md AC-4
 #        (the gate-script half: the probe suite itself waits for the commit-time ruling).
 #

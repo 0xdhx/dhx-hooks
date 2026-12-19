@@ -30,9 +30,8 @@
 # The live half — CC actually replacing an exit-0 result and routing a failure raw
 # past the hook — is the HP-074 observer, .inactive/probe-posttooluse-updatedtooloutput-contract.sh.
 #
-# Backs: docs/decisions.md 2026-10-02 "pkg-install reducer moves to PostToolUse" row
 #   (+ the 2026-05-31 package-install output-reducer row), HP-040, HP-074.
-# Mirrors the forgefinder ff-test-output-filter.test.js assertion template (17 cases).
+# Mirrors a sibling repo's ff-test-output-filter.test.js assertion template (17 cases).
 #
 # How to run: bash tests/probes/probe-pkg-install-filter.sh
 # Output: OK/FAIL per assertion + "N passed, M failed" summary; non-zero on any fail.

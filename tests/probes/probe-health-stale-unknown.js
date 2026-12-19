@@ -20,7 +20,6 @@
 // RED against the pre-change wrapper: every case expecting `health:?`, and the stale-
 // sidecar `symlinks:?` case, fail (stale `ok` shown as `ok`).
 //
-// Backs docs/decisions.md 2026-09-26 statusline health-staleness row.
 // Run: node tests/probes/probe-health-stale-unknown.js
 
 // SAFE_FOR_LIVE: yes   (uses `_make-fake-home` (mktemp + HOME + CLAUDE_CONFIG_DIR override per spawn); fixture manifest inside the tmp home; never reads or writes live `~/.cache/dhx`)

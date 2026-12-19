@@ -4,9 +4,9 @@
 # Write-time advisory: a new pending todo with no `## Worth` section, in a repo whose
 # pre-commit runs the skills worth-verdict-row leaf (leaf 14), will be refused at commit.
 #
-# Why it exists: leaf 14 (~/repos/skills/scripts/hooks/pre-commit.d/14-worth-verdict-rows.sh)
+# Why it exists: leaf 14 (~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/14-worth-verdict-rows.sh)
 # refuses an ADDED .planning/todos/pending/*.md that carries no `## Worth` section holding a
-# ```worth row (~/repos/skills/dhx-shared/references/worth-bar.md § The row). The dhx doors
+# ```worth row (~/repos/<skills-monorepo>/dhx-shared/references/worth-bar.md § The row). The dhx doors
 # write that section; the GSD-native writers do not — gsd-core workflows add-todo.md
 # (`.planning/todos/pending/${date}-${slug}.md`), note.md's promote path
 # (`.planning/todos/pending/{id}.md`) and explore.md's todo route
@@ -14,7 +14,7 @@
 # hook tells Claude between the two calls, so the row is written before the commit is tried.
 # It is deliberately NOT a gsd-core patch (no gsd-local-patches fork to keep in step) and NOT
 # a PreToolUse deny: leaf 14 stays the one hard gate, and a repo without it is never touched.
-# Skills brief: ~/repos/skills/.planning/backlog/2026-11-24-gsd-native-todo-writers-lack-the-worth-row-leaf-14-requires.md
+# Skills brief: ~/repos/<skills-monorepo>/.planning/backlog/2026-11-24-gsd-native-todo-writers-lack-the-worth-row-leaf-14-requires.md
 #
 # Fires only when ALL hold (each mirrors what leaf 14 itself judges):
 #   1. file_path is a top-level `.planning/todos/pending/<name>.md` of the repo it lives in
@@ -128,7 +128,7 @@ SLUG=${BASE%.md}
 ADVISORY="⚠ worth-row: $BASE has no '## Worth' section"
 ADVISORY+=$'\n'"  $REPO_NAME runs pre-commit leaf 14, which refuses committing it. Before committing, add a"
 ADVISORY+=$'\n'"  '## Worth' section holding a \`\`\`worth fenced row, per § The row of"
-ADVISORY+=$'\n'"  ~/repos/skills/dhx-shared/references/worth-bar.md"
+ADVISORY+=$'\n'"  ~/repos/<skills-monorepo>/dhx-shared/references/worth-bar.md"
 ADVISORY+=$'\n'"  Header 'W1 $SLUG as of $REPO_NAME@<short-sha>', then verdict, grounds, evidence,"
 ADVISORY+=$'\n'"  checked, path and origin lines."
 ADVISORY+=$'\n'"  The verdict needs REAL evidence, not a placeholder: at least one"

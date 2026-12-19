@@ -4,7 +4,7 @@
 # Patterns: HP-022, HP-023, HP-067
 #
 # WHY. The 2026-09-25 compaction-fidelity study (cross-repo
-# docs/research/2026-09-25-compaction-fidelity-corpus-study.md) found a rare summary that cites the
+# the project docs) found a rare summary that cites the
 # `<analysis>` block CC deletes before the summary is used. Telling the summariser not to is
 # prevention by obedience. A PreCompact hook's plain stdout is appended to the summariser prompt as
 # "Additional Instructions: <stdout>" (HP-067 — UNDOCUMENTED, observed on 2.1.282), so the lines

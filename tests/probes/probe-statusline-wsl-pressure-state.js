@@ -24,7 +24,6 @@
 //
 // Side-effects on real $HOME are zero — each spawn runs in an isolated tmpdir.
 //
-// Backs docs/decisions.md 2026-12-09 wsl-pressure current-state row. Same runtime-assumption
 // class as readWslProbeBroken / readWslPressure (file-read segment, no new HP). Structural twin of
 // probe-statusline-wsl-probe-broken.js.
 // Run: node tests/probes/probe-statusline-wsl-pressure-state.js

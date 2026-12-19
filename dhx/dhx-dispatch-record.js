@@ -7,7 +7,7 @@
 // so `/dhx:plan 14 --surgical` closed on `/dhx:execute 14 — selects 14-32` while an executor was
 // still running 14-32 (barca, 2026-10-24). A running and a crashed executor leave the same disk
 // trace, and GSD's dispatch sentinel records `"plan":null`. Nothing said which plan was handed out.
-// Ruling: ~/repos/skills docs/decisions/2026-10-24-footer-spawn-record-and-execute-gate.md (F1).
+// Ruling: ~/repos/the skills-monorepo docs (F1).
 //
 // WHAT: when a `gsd-executor` dispatch carries GSD's `[gsd:dispatch phase="…" plan="…"]` marker
 // (both execute-phase dispatch templates embed it in the prompt), append ONE JSON line to
@@ -31,7 +31,7 @@
 // plan counts: the prose fallback returns plan null by design (a different id namespace).
 // Module absent or unloadable → write nothing.
 //
-// Readers: ~/repos/skills dhx-shared/lib/dispatch-record.cjs (the fence facts in run-facts.sh and
+// Readers: ~/repos/<skills-monorepo> dhx-shared/lib/dispatch-record.cjs (the fence facts in run-facts.sh and
 // plan-set-delta.cjs `select`, and /dhx:execute's Pre-spawn audit). The path and field names above
 // are the contract between the two repos.
 //

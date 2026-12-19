@@ -2,7 +2,6 @@
 # probe-session-start-posture-silent.sh — the REAL SessionStart dispatcher no longer prints the posture
 # alarms (GSD secret-guard watch, key coverage, global-file coverage), on a machine where all three
 # checks would alarm; the global-file audit still runs there for its pre-filter file write.
-# Backs docs/decisions.md 2026-11-21 posture-timer row (design note § 4a rows 6, 21, 22; § 5 F3): those
 # alarms go to the hub from the hourly timer (scripts/dhx-posture-watch.sh, probe-posture-watch.sh).
 #
 # THE FIXTURE MACHINE (a fixture HOME bound into the sandbox): a settings file that registers no GSD

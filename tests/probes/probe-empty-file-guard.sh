@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# tests/probes/probe-empty-file-guard.sh — PORT of ~/repos/skills/tests/probe-pre-commit-empty-file-guard.sh
+# tests/probes/probe-empty-file-guard.sh — PORT of ~/repos/<skills-monorepo>/tests/probe-pre-commit-empty-file-guard.sh
 #
 # Regression probe for the empty-file guard:
 #   scripts/hooks/pre-commit                          (run-parts dispatcher)
 #   scripts/hooks/pre-commit.d/25-empty-file-guard.sh (the leaf under test)
 #
-# Contract: ~/repos/skills/docs/decisions/2026-10-03-landing-blob-contract-and-truncated-audit-withholds-token.md
+# Contract: the skills-monorepo docs
 #
 # WHY THIS PROBE EXISTS. The leaf is the only thing that stops a commit turning a tracked
 # non-empty file EMPTY — the shape of skills 0286ebf8a, which emptied a 7,986-line file through a

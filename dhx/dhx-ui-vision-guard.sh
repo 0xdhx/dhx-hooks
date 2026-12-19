@@ -71,7 +71,7 @@ HAS_LOCKED=$(grep -cP '^\|[^|]+\|[^|]*#[0-9a-fA-F]{3,8}' "$VISION_FILE" 2>/dev/n
 # Side effect: create z-gsdui if it doesn't exist, from canonical only.
 ZGSDUI_DIR="$PROJECT_ROOT/.claude/skills/z-gsdui"
 RULES_FILE="$ZGSDUI_DIR/rules/design-vision-authority.md"
-CANON_DIR="${DHX_ZGSDUI_CANONICAL_DIR:-$HOME/repos/skills/dhx/z-gsdui}"
+CANON_DIR="${DHX_ZGSDUI_CANONICAL_DIR:-$HOME/repos/<skills-monorepo>/dhx/z-gsdui}"
 SCAFFOLD_STATE="The z-gsdui project skill is in place."
 if [ ! -f "$RULES_FILE" ]; then
   if [ -r "$CANON_DIR/SKILL.md" ] && [ -r "$CANON_DIR/rules/design-vision-authority.md" ] \

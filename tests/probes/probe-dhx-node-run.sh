@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # probe-dhx-node-run.sh — dhx/dhx-node-run.sh picks the first node that can actually start, and
 # fails with exit 127 (a denial under onFailure:"block") only when none can.
-# Backs: docs/decisions.md 2026-10-13 row "dhx-key-read-guard fails closed"; HP-088.
 # Run: bash tests/probes/probe-dhx-node-run.sh
 # SAFE_FOR_LIVE: yes   (mktemp fixture dirs only: fake nvm trees of symlinks to the real node, a fake shim; runs the launcher under env -i with fixture PATH/NVM_DIR/HOME; writes nothing outside the mktemp dir)
 set -u

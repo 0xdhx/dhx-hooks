@@ -12,7 +12,6 @@
 # allowed; every allow is silent, a met admission hold included. A routed specialist counts as an
 # executor through the plan's own agent_hint.
 #
-# Backs: docs/decisions.md 2026-11-05 "plan admission" row and 2026-11-29 row; skills
 #        DEC-2026-11-05-plan-placement-and-hold-admission (F4),
 #        DEC-2026-11-29-execute-bare-run-stops (clause 8), phase 60.1 D-15.
 #

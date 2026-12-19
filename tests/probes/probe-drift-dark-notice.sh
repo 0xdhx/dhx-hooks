@@ -21,7 +21,7 @@
 #                                  $HOME/.local/state; a STUCK at the wrong depth is not read
 #   [g] suppression + dispatcher wiring (static)
 #   [h] contract round-trip      -> a marker produced by the WRITER's own library prints
-#                                  byte-for-byte (SKIP, named, when ~/repos/skills is absent)
+#                                  byte-for-byte (SKIP, named, when ~/repos/<skills-monorepo> is absent)
 #   [i] --session (the dispatcher's form, design note F6 2026-11-21): a skills session (or a
 #       lane sharing its git common dir) -> ONE line; another repo -> silent; a cwd git cannot
 #       place, no cwd, or a skills repo git cannot place -> ONE line; two markers -> one line
@@ -42,7 +42,7 @@ _T10=$(probe_scaled 10)
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="${HOOK:-$REPO/dhx/dhx-drift-dark-notice.sh}"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
-WRITER_LIB="${DHX_DRIFT_WRITER_LIB:-$HOME/repos/skills/tests/lib/drift-dark-marker.sh}"
+WRITER_LIB="${DHX_DRIFT_WRITER_LIB:-$HOME/repos/<skills-monorepo>/tests/lib/drift-dark-marker.sh}"
 PASS=0; FAIL=0
 ok()  { printf 'OK   %s\n' "$1"; PASS=$((PASS+1)); }
 bad() { printf 'FAIL %s\n     %s\n' "$1" "${2:-}"; FAIL=$((FAIL+1)); }

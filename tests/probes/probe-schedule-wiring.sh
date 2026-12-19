@@ -53,7 +53,6 @@
 # RESIDUAL (not closable from this repository): a probe can assert what a hook EMITS, never
 # that Claude Code RENDERS it. See HP-055's "Why this is an observation" for the standing note.
 #
-# Backs docs/decisions.md 2026-08-22 "/dhx:schedule delivery legs wired" row.
 # B9-B10 back the 2026-08-22 "One digest-tool policy at every /dhx:schedule computing site" row.
 # A1 backs the 2026-12-03 "per-prompt schedule leg retired" row (2026-12-11: [S1] deleted with the stub).
 # A10-A11, A13, B6, B7b, B12-B14 back the 2026-08-23 "reference writers emit per-occurrence

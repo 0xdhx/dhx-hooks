@@ -45,7 +45,6 @@
 //      stdout under caller TZ=Asia/Tokyo / UTC / America/Los_Angeles: the zone is the hook's
 //      STAMP_ZONE, never the process TZ (HP-068). A control proves the caller TZ reaches children.
 //
-// Backs docs/decisions.md 2026-05-28 watch action-required banner-consumer row
 // + the 2026-09-04 Gap 7 / AC9 row + the 2026-09-25 DEC-4 absolute-stamp row
 // + the 2026-09-26 stamp-convergence row.
 // Hermetic: each spawn points DHX_WATCH_DIR at a throwaway mktemp dir holding only a

@@ -40,7 +40,6 @@
 # liveness canary must deny before any allow-arm counts, so a dead harness cannot
 # pass the silent arms.
 #
-# Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row, the 2026-10-09
 #        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
 #        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
 #        sits; a backslash-newline continuation is removed; a redirection's `&`

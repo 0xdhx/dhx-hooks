@@ -14,7 +14,6 @@
 # Tooth: the pre-change guard (dbbe2066) fails the cost cell (2.3 s > 1.2 s) and passes the two
 #   semantic cells.
 #
-# Backs: docs/decisions.md 2026-10-15 dhx-git-destructive-guard prefilter-strip row.
 # Run:   bash tests/probes/probe-git-guard-prefilter-cost.sh
 #
 # SAFE_FOR_LIVE: yes   (synthetic stdin only; GIT_DIR=/nonexistent so no git call reads a repo; the hook

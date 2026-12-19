@@ -18,7 +18,6 @@
 # vocabulary — an inverted predicate (ask-on-read) reds the silent arms and
 # a deleted one reds the ask arms (README § "A guard has two layers").
 #
-# Backs: docs/decisions.md 2026-09-19 dhx-global-claude-md-write-ask row, the
 #        2026-10-01 "per-segment rework" section (companion to the
 #        `permissions.ask` Edit(path) rules, hooks 29aacddb), and the 2026-10-14
 #        dhx_shlex backslash-newline row: the pre-change lexer fails the two

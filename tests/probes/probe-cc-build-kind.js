@@ -2,7 +2,6 @@
 // Probe: scripts/lib/cc-build-kind.js classifies a Claude Code executable from Bun's embedded
 // module table, positively in both directions, and never returns `aot` for anything else.
 //
-// Backs: docs/decisions.md 2026-12-10 row "binary-reading probes skip only on a positive
 // ahead-of-time verdict" (operator picks F1 "Skip when compiled", F2 "1 split").
 //
 // Invariant: `aot` only when the table parses AND carries ≥1 JavaScript-loader module AND every

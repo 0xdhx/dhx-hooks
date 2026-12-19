@@ -33,7 +33,6 @@
 # the record files and the logged ACTION. A liveness canary must deny before any
 # silent arm counts, so a dead harness cannot pass them.
 #
-# Backs: docs/decisions.md 2026-10-13 dhx-mini-orphan-guard row and the 2026-10-14
 #        registration-rebuild row; HP-090.
 # Run:   bash tests/probes/probe-mini-orphan-guard.sh
 #        PROBE_HOOK_OVERRIDE=<mutant.sh> PROBE_SCAN_OVERRIDE=<mutant.py> bash tests/probes/probe-mini-orphan-guard.sh

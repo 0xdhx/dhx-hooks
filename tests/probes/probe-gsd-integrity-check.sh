@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # probe-gsd-integrity-check.sh — scripts/lib/gsd-integrity.sh + its health.json wiring.
 #
-# Backs docs/decisions.md 2026-10-06 manifest-integrity row. The classifier answers "do the
 # gsd-shipped files under ~/.claude/hooks/ + scripts/ still hold the bytes the installer
 # wrote?" against gsd-file-manifest.json — the detection half the canonical-mirror gate
 # cannot provide (a shell write such as the 2026-07-14 `ln -sf` clobber never reaches it).

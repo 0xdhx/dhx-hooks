@@ -3,7 +3,6 @@
 # main's mods (scripts/install-managed-mods.sh step 0, `--rollback`), and `deploy-managed-mods.sh
 # check` names a downgrade (`opt: OLDER`) instead of plain DRIFT.
 #
-# Backs: docs/decisions.md 2026-10-22 "The managed-mods install refuses a commit older than main's
 # mods" row; brief .planning/backlog/2026-10-21-install-managed-mods-installs-an-older-commit-over-newer-dep.md.
 #
 # A fixture repo carries the code under test (copied from this tree) and a one-plugin marketplace

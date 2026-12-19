@@ -35,7 +35,6 @@
 #  13. cost: one check over 20 budgeted logs of 20 samples stays under 50 ms (scaled by load;
 #      the spawning form it replaced measured 437 ms at load 74)
 #
-# Backs docs/decisions.md 2026-09-19 watch-digest residuals row (R2) and the 2026-11-21
 # SessionStart budgets row.
 # Run: bash tests/probes/probe-session-start-child-timing.sh
 

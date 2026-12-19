@@ -25,7 +25,6 @@
 #   P      FAST PATH: a payload naming no pending todo runs no jq and no git (PATH-stub call
 #          log), while a pending-todo payload does (control); malformed JSON exits 0 silent.
 #
-# Backs: docs/decisions.md 2026-11-24 todo worth-row write-time advisory row + skills brief
 # .planning/backlog/2026-11-24-gsd-native-todo-writers-lack-the-worth-row-leaf-14-requires.md.
 #
 # Run: bash tests/probes/probe-todo-worth-row-check.sh

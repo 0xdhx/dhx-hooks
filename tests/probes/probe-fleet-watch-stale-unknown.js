@@ -22,7 +22,6 @@
 // RED against the pre-change wrapper: every case expecting `conv:?` or `watch:?`, and
 // the stale-with-faults watch case.
 //
-// Backs docs/decisions.md 2026-09-26 fleet/watch-health staleness row.
 // Run: node tests/probes/probe-fleet-watch-stale-unknown.js
 
 // SAFE_FOR_LIVE: yes   (uses `_make-fake-home` (mktemp + HOME + CLAUDE_CONFIG_DIR override per spawn); the fleet timer stamp and the watch computer marker are planted inside the tmp home; never reads or writes live `~/.cache/dhx`)

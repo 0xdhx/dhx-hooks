@@ -3,7 +3,6 @@
 # reference-transaction trigger, and the readers that judge it (scripts/lib/dhx-delivery.sh
 # dd_health, the health check's hooks_delivery and hooks_wiring root, the statusline token).
 #
-# Backs: docs/decisions.md 2026-10-09 "dhx hooks delivered from a commit-bound deployed copy" row, and
 #        the 2026-10-31 "validated activation" row (main = recorded, current = validated).
 #
 # The validation worker's tier is stubbed (DHX_WORKER_TIER_CMD writes the verdict named in $TIERV, or

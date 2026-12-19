@@ -21,7 +21,6 @@
 #   re-read test) reds M1 and M2; a chars-only meter reds M3. Keeping the pass the budget stopped reds N1 (it
 #   holds no commands, so a deny the last whole pass earned is lost). A per-word copy in argForms reds L1; a pass the budget stopped midway, kept, reds N2.
 #
-# Backs: docs/decisions.md 2026-11-01 "step budget" row; HP-091.
 # Run:   bash tests/probes/probe-extractor-step-budget.sh
 #
 # SUITE_TIMEOUT: 120

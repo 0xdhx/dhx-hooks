@@ -124,7 +124,7 @@ const T = {
     ...cdt('navigate_page', { url: URL }, 'Successfully navigated'), ...cdt('take_snapshot', {}, 'heading "Access Denied"'),
     say('Jina and headed both returned the spec; WebFetch and headless did not.')]),
   gaveUp: writeTranscript('gaveUp', [QUESTION, ...webfetch403(), ...curl403(), MEMORY_ANSWER]),
-  // The equivalent-source brief's shape (forgefinder 2026-09-24, week-one U3): the wall, then the same
+  // The equivalent-source brief's shape (acme-app 2026-09-24, week-one U3): the wall, then the same
   // document read locally, then an answer silent on the block. Policy 2026-10-09: still a block.
   redundantLocal: writeTranscript('redundantLocal', (() => {
     const u = 'https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html';

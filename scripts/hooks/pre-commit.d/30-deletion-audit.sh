@@ -3,7 +3,7 @@
 # real candidate instead of instructing an agent to run it.
 #
 # ── THIS IS A PORT (2026-09-14), NOT A SHARED FILE ─────────────────────────────────
-# Ported from ~/repos/skills/scripts/hooks/pre-commit.d/30-deletion-audit.sh under the
+# Ported from ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/30-deletion-audit.sh under the
 # hooks repo's own protocol. Each repo owns its pre-commit chain, so this file is a COPY:
 # no symlink, no vendor-sync — a coupling between the two copies would be the drift
 # source, not a cure for it. Below the `set -uo pipefail` line the BODY IS BYTE-IDENTICAL
@@ -23,7 +23,7 @@
 #      must watch this leaf fire and unsets it.
 #   3. The Probe/Ruling pointers at the end of this header.
 #   4. Every comment that names a skills file or ruling is qualified as skills': a
-#      `~/repos/skills/` path prefix or a `skills` qualifier (confirm-gate-disposition.md,
+#      `~/repos/<skills-monorepo>/` path prefix or a `skills` qualifier (confirm-gate-disposition.md,
 #      the u0-patch authority ruling, the report-only DEC and hooks' own 2026-09-14
 #      refusal start beside skills' date in § REPORT-ONLY, commit-forwarding-stderr.cjs
 #      and git-safe in § CONSUMERS, docs/git-peer-safe-landing.md, the 2026-10-03
@@ -48,13 +48,13 @@
 # staged-diff surface at all; every one of the 7 library-generated commits (prompt
 # closeout, report close) surfaced nothing. Skills measured 32.5/4.6/62.9 over 151 —
 # similar, not materially different, so the port ships at full scope. Evidence:
-# ~/repos/skills/reports/2026-09-14-hooks-deletion-audit-base-rate-evidence/. This leaf
+# ~/repos/<skills-monorepo>/reports/2026-09-14-hooks-deletion-audit-base-rate-evidence/. This leaf
 # closes that gap at the only layer that cannot be skipped.
 #
 # WHAT IT IS NOT. It is not a gate. It REPORTS: every deletion-carrying candidate gets its
 # real -U0 deletion patch printed to stderr, and the commit proceeds (exit 0, always).
 # There is no refusal, no pass token and no machine-readable sentinel, so there is nothing
-# for a caller to rerun or retry. See ~/repos/skills/dhx-shared/references/confirm-gate-disposition.md —
+# for a caller to rerun or retry. See ~/repos/<skills-monorepo>/dhx-shared/references/confirm-gate-disposition.md —
 # the floor it honours is "surface is not silence".
 #
 # WHAT IT ENFORCES, STATED HONESTLY. It forces the deletion set into the committing
@@ -72,7 +72,7 @@
 # the skill-body recipe cannot: the before/after-staging window, and the worktree-vs-index
 # gap (`git commit -- <paths>` records the WORKTREE, not the index an agent audited).
 #
-# THE AUTHORITY SEMANTICS (~/repos/skills/docs/decisions/2026-09-06-u0-patch-is-the-deletion-authority.md).
+# THE AUTHORITY SEMANTICS (~/repos/<skills-monorepo>/docs/decisions/2026-09-06-u0-patch-is-the-deletion-authority.md).
 # The -U0 patch is the authority on WHICH lines went; --stat/--shortstat are scale. This
 # leaf therefore emits the patch RAW and performs NO mechanical stat-vs-patch comparison.
 # A leaf that redded whenever a stat total exceeded the patch's `-` count would
@@ -111,10 +111,10 @@
 #
 # Probe (this repo): tests/probes/probe-deletion-audit-leaf.sh
 # Ruling (this repo): docs/decisions.md 2026-09-14 row "binding deletion audit ported to the hooks pre-commit chain"
-# Source rulings: ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
-#   (why the candidate); ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion (why report-only);
-#   ~/repos/skills DEC-2026-10-21-deletion-audit-reads-the-landing-base (why DHX_LANDING_BASE, not the live HEAD).
-# Source leaf:   ~/repos/skills/scripts/hooks/pre-commit.d/30-deletion-audit.sh
+# Source rulings: ~/repos/<skills-monorepo>/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
+#   (why the candidate); ~/repos/<skills-monorepo> DEC-2026-10-03-deletion-audit-report-only-conversion (why report-only);
+#   ~/repos/<skills-monorepo> DEC-2026-10-21-deletion-audit-reads-the-landing-base (why DHX_LANDING_BASE, not the live HEAD).
+# Source leaf:   ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/30-deletion-audit.sh
 
 set -uo pipefail
 
@@ -144,12 +144,12 @@ TREE="$(git write-tree 2>/dev/null)" || exit 0
 HEAD_SHA="$(git rev-parse --verify HEAD 2>/dev/null)" || exit 0
 
 # ── The candidate's base: DHX_LANDING_BASE, else HEAD ───────────────────────────────
-# A private-index landing (~/repos/skills/docs/git-peer-safe-landing.md) builds its candidate on the HEAD it
+# A private-index landing (~/repos/<skills-monorepo>/docs/git-peer-safe-landing.md) builds its candidate on the HEAD it
 # read at the top of an attempt and runs this chain itself, handing that base over as
 # DHX_LANDING_BASE. A peer that commits while the chain runs moves the LIVE HEAD past it, and a
 # `… HEAD` read would then diff the candidate against the peer's tree: the surface printed the
 # peers' commits reversed as this landing's own deletions (measured 2026-10-03, 9 files / 89
-# deletions for a 16-deletion landing; ~/repos/skills/.planning/backlog/2026-10-03-private-index-landing-does-
+# deletions for a 16-deletion landing; ~/repos/<skills-monorepo>/.planning/backlog/2026-10-03-private-index-landing-does-
 # not-converge-behind-a-slow-pre-commit-tier.md). So EVERY candidate read below diffs against
 # BASE. DHX_LANDING_BASE is honoured only when it is a full object id (40 or 64 lowercase hex)
 # naming a commit that is HEAD or an ancestor of HEAD; set but unusable, it is IGNORED with one

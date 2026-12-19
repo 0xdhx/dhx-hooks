@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ── THIS IS A PORT (2026-10-03), NOT A SHARED FILE ─────────────────────────────────
-# Copied from ~/repos/skills/scripts/hooks/pre-commit.d/25-empty-file-guard.sh. Each repo owns its
+# Copied from ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/25-empty-file-guard.sh. Each repo owns its
 # pre-commit chain, so this is a COPY: no symlink, no vendor-sync. Below the `set -uo pipefail` line
 # the BODY IS BYTE-IDENTICAL to the skills leaf — `diff` the two files; any body difference is a
 # defect. The measurement in WHY THE PREDICATE covered this repo too (the counts below name it).
@@ -49,7 +49,7 @@
 # Pure git plumbing, no helper tool — nothing here is loaded from the working tree but this file.
 #
 # Probe: tests/probes/probe-empty-file-guard.sh
-# Ruling: ~/repos/skills/docs/decisions/2026-10-03-landing-blob-contract-and-truncated-audit-withholds-token.md
+# Ruling: ~/repos/<skills-monorepo>/docs/decisions/2026-10-03-landing-blob-contract-and-truncated-audit-withholds-token.md
 
 set -uo pipefail
 

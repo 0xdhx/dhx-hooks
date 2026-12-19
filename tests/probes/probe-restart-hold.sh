@@ -23,7 +23,6 @@
 #   I. FAIL-OPEN: malformed stdin, no CLAUDE_PID, a typed prompt with nothing held: rc 0, no stdout.
 #   J. PRUNE: SessionStart removes the state of a process that has exited.
 #
-# Backs docs/decisions.md 2026-12-05 "restart hold" row; HP-117.
 # Run: bash tests/probes/probe-restart-hold.sh
 
 set -uo pipefail

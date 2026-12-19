@@ -34,7 +34,6 @@
 #   run 5 over a with --deadline 61: no pass can start → UNVERIFIED by name, summary printed
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
-# Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26), the
 # 2026-10-13 Post-Audit Refinements row (pass R's declared-skip class) and the 2026-12-12 row on
 # the audit's case environment.
 # SAFE_FOR_LIVE: yes   (everything runs in a mktemp repo; the audit clones THAT repo under bwrap)

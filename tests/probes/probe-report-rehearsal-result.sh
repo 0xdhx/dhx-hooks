@@ -24,7 +24,6 @@
 # runs for real against a recording stand-in for curl placed first on PATH in a mktemp
 # dir, so no network is touched and the config curl would have read is captured.
 #
-# Backs: docs/decisions.md 2026-11-17 rehearsal-reader row.
 #
 # Run: bash tests/probes/probe-report-rehearsal-result.sh
 #

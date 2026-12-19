@@ -602,7 +602,7 @@
     "dhx-skills": {
       "source": {
         "source": "directory",
-        "path": "/home/dhx/repos/skills"
+        "path": "/home/dhx/repos/<skills-monorepo>"
       }
     }
   },

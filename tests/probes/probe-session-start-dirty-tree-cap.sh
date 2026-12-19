@@ -2,8 +2,7 @@
 # probe-session-start-dirty-tree-cap.sh — the post-deploy bar's worst-case dirty-tree fixture: with the
 # dirty-tree block at its 2048-byte session-start cap, the REAL SessionStart dispatcher's whole stdout
 # stays under the 10,000 characters past which Claude Code persists it behind a 2 KB preview (HP-080).
-# Backs docs/decisions.md 2026-11-21 dirty-tree cap row (design note
-# docs/research/2026-11-21-sessionstart-content-and-channels-design-note.md § 4a row 3, § 5 F4 and F5).
+# the project docs § 4a row 3, § 5 F4 and F5).
 #
 # THE FIXTURE MACHINE (a fixture HOME bound into the sandbox): ~/repos/cross-repo is a git repo with 300
 # untracked files (an allowlisted shared tree, so dhx-dirty-tree.sh asks dhx-who for the owner map), and

@@ -8,7 +8,6 @@
 # worktree lane too — and every other dispatch writes nothing. On every path the hook exits 0 with
 # empty stdout: it never blocks and never injects context.
 #
-# Backs: docs/decisions.md 2026-10-24 "dispatch record" row; skills
 #        DEC-2026-10-24-footer-spawn-record-and-execute-gate (F1).
 #
 # Run: bash tests/probes/probe-dispatch-record.sh

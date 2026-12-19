@@ -5,7 +5,7 @@
 # Companion to dhx-worktree-write-guard.sh. Blocks Bash tool calls that write
 # outside their worktree into the main checkout when cwd is inside a CC-managed worktree —
 # closes the shell-fallback channel of anthropics/claude-code #36182 (third
-# incident, 2026-04-19, reports/2026-04-19-worktree-leak-gh-36182-third-incident.md).
+# incident class, 2026-04-19 — gh#36182 worktree-leak).
 #
 # The write-guard only covers Edit|Write|MultiEdit. When CC's read-before-edit
 # enforcement rejects an Edit, agents fall back to `sed -i`, `tee`, `>`, etc.,
@@ -89,11 +89,11 @@
 # The env -C branch below does not consult it (no caller uses env -C; operator ruling).
 #
 # VARIABLE TARGETS stay unjudged: `hold` still writes through $HOLD_FILE, so it passes by the
-# run-time gap, not by the allowlist. The CAPTURE drain spells its target `~/repos/skills/…`
+# run-time gap, not by the allowlist. The CAPTURE drain spells its target `~/repos/<skills-monorepo>/…`
 # (unquoted, so judged) since 2026-10-13. Closing the variable gap is now safe for the allowlisted
 # files — they would land on the allowlist — but it is its own change and needs its own replay.
 # Scope note: `git` is NOT a write-verb here, so git-safe / `git -C "$ROOT"` are unaffected.
-# History: reports/done/2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes.md
+# History: private report 2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes
 
 set -euo pipefail
 
@@ -236,7 +236,7 @@ if [[ "$HAS_WRITE_VERB" == "1" ]]; then
   # `env -C <root>` never produces "$MAIN_ROOT/" and evaded detection. Catch
   # `env -C <MAIN_ROOT>` as a bare/quoted directory token (incl. `env -i -C` and
   # multi-space), provided it is NOT the WT_ROOT form. The trailing space|quote|end
-  # boundary keeps a sibling repo (/repos/forge vs /repos/forgefinder) from
+  # boundary keeps a sibling repo (/repos/forge vs /repos/forgeworks) from
   # false-matching, and an `env -C <root>/subpath` absolute form stays on the
   # existing path (already caught via the literal "$MAIN_ROOT/").
   if grep -qE "(^|[[:space:]])env([[:space:]]+-[^[:space:]]*)*[[:space:]]+-C[[:space:]]+[\"']?${MAIN_ESC}[\"']?([[:space:]]|\$)" <<< "$CMD" \

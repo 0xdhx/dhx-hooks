@@ -57,7 +57,6 @@
 #   reap that waits for a descendant out of the group) and L1 (no `bytes` in the record); F7 and F13 are
 #   green there.
 #
-# Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
 #   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
 #   it execs the guarded command"; docs/decisions.md 2026-10-29 "the user-share veto gains a minor-fault
 #   escape"; docs/decisions.md 2026-10-30 "guard_deadline records every cut"; docs/decisions.md 2026-10-30

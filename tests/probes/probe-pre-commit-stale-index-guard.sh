@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # tests/probes/probe-pre-commit-stale-index-guard.sh — PORT of
-# ~/repos/skills/tests/probe-pre-commit-stale-index-guard.sh, plus two cells only a port needs.
+# ~/repos/<skills-monorepo>/tests/probe-pre-commit-stale-index-guard.sh, plus two cells only a port needs.
 #
 # Regression probe for the stale shared-index residue guard:
 #   scripts/hooks/pre-commit                            (run-parts dispatcher)
 #   scripts/hooks/pre-commit.d/01-stale-index-guard.sh  (the leaf under test — a PORT; the body
 #                                                        below `set -uo pipefail` is the skills one)
 #
-# Backs: docs/decisions.md 2026-10-15 stale-index guard port row.
-# Contract (skills ruling): ~/repos/skills/docs/decisions/2026-10-15-stale-index-guard-and-recipe-heal.md
-# Design record: ~/repos/cross-repo/docs/research/2026-10-14-stale-shared-index-residue.md
+# Contract (skills ruling): the skills-monorepo docs
+# Design record: the cross-repo knowledge base
 #
 # WHY THIS PROBE EXISTS. The leaf is the only thing that stops a whole-index commit (bare, -a, -i)
 # from committing the residue a private-index landing left in this shared tree's index, which
@@ -34,7 +33,7 @@
 #
 # SAFE_FOR_LIVE: yes   (every commit lands in a mktemp fixture or a mktemp `git clone --shared`
 #                       of this repo; the live repo is only read — `git log`, `rev-parse`, a
-#                       read-tree into a mktemp index — and ~/repos/skills is only read via
+#                       read-tree into a mktemp index — and ~/repos/<skills-monorepo> is only read via
 #                       `git show main:<leaf>`)
 # RUNTIME: ~10s with no outstanding RED commit; see SUITE_TIMEOUT
 # SUITE_TIMEOUT: 90  (2026-10-22: the two WIRING commits that pass the whole real chain each run
@@ -49,7 +48,7 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PROBE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$PROBE_DIR/../.." && pwd)
-SKILLS_REPO="${DHX_SKILLS_REPO:-$HOME/repos/skills}"
+SKILLS_REPO="${DHX_SKILLS_REPO:-$HOME/repos/<skills-monorepo>}"
 # A suite run inside a real `git commit` would hand the fixture's git the OUTER commit's index.
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR DHX_STALE_INDEX_OK
 

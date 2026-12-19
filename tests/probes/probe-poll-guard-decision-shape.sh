@@ -25,7 +25,6 @@
 # reds the 6 deny decision cells and nothing else (4 passed, 6 failed); a mutant that drops
 # hookEventName from the allow object only reds the warn cell and nothing else (9 / 1).
 #
-# Backs: docs/decisions.md 2026-10-09 dhx-poll-guard deny-shape row.
 # Run:   bash tests/probes/probe-poll-guard-decision-shape.sh
 #        PROBE_HOOK_OVERRIDE=<copy.sh> bash tests/probes/probe-poll-guard-decision-shape.sh
 #

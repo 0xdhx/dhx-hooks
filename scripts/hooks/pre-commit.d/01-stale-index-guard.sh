@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ── THIS IS A PORT (2026-10-15), NOT A SHARED FILE ─────────────────────────────────
-# Copied from ~/repos/skills/scripts/hooks/pre-commit.d/01-stale-index-guard.sh (canonical, skills
+# Copied from ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/01-stale-index-guard.sh (canonical, skills
 # 562f1ba34). Each repo owns its pre-commit chain, so this is a COPY: no symlink, no vendor-sync.
 # Below the `set -uo pipefail` line the BODY IS BYTE-IDENTICAL to the skills leaf, and
 # tests/probes/probe-pre-commit-stale-index-guard.sh reds on any difference. A body change lands in
@@ -9,7 +9,7 @@
 # SHARED-INDEX RESIDUE: entries a private-index landing left behind, which revert landed commits.
 #
 # WHY THIS EXISTS. A commit landed through a private index (GIT_INDEX_FILE + commit-tree +
-# update-ref CAS — ~/repos/skills/docs/git-peer-safe-landing.md) never writes the SHARED index.
+# update-ref CAS — ~/repos/<skills-monorepo>/docs/git-peer-safe-landing.md) never writes the SHARED index.
 # Until something re-syncs it, the shared index still holds the pre-landing entries: an `M` whose staged blob is an
 # OLDER committed version of the path (git status `MM`), a `D` for every path the landing added
 # (`D ` + `??`), an `A` for a path it deleted or renamed away. Scoped commits never see them; any
@@ -81,7 +81,7 @@
 # is staged: a residue refusal must not wait behind it, nor the 30- deletion audit report on it.
 #
 # Probe: tests/probes/probe-pre-commit-stale-index-guard.sh (body parity + this chain's wiring)
-# Ruling: ~/repos/skills/docs/decisions/2026-10-15-stale-index-guard-and-recipe-heal.md
+# Ruling: ~/repos/<skills-monorepo>/docs/decisions/2026-10-15-stale-index-guard-and-recipe-heal.md
 # Port row: docs/decisions.md 2026-10-15 stale-index guard port
 
 set -uo pipefail

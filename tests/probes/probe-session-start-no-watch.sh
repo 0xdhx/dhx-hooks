@@ -4,7 +4,6 @@
 # watchlist holds inbox rows and whose outbox holds pending notices (brief AC4a; design note F1 + F2,
 # operator ruling 2026-11-21: the board and the history copy leave session start, the hub router is the
 # outbox's reader of record, opsband toasts recent events from its own read).
-# Backs docs/decisions.md 2026-11-21 F1/F2 row.
 #
 # THE FIXTURE (a watch dir bound READ-WRITE into the sandbox, so a cursor write would land and be seen):
 # a watchlist with one awaiting_us row and one PR-ready row, a fresh signals view listing the ready row,

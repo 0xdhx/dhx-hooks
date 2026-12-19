@@ -2,7 +2,6 @@
 # probe-plugin-links-health.sh — scripts/lib/plugin-links.sh + health.json `plugin_links` + its
 # statusline token.
 #
-# Backs docs/decisions.md 2026-12-12 plugin-links ambient-warning row. Claude Code writes
 # installed_plugins.json by temp file + rename(2), which replaces a CCS lane's managed
 # `plugins/<entry>` link with a private file; CCS then reconciles newer-wins at that lane's next
 # launch and lanes silently diverge. Before this, only `/dhx:sym` audit ran the detector.
@@ -146,7 +145,7 @@ w1=$(tok DIVERGED:9999:abcdefg,hijklmn); w2=$(tok DIVERGED:9999:abcdefghijklmnop
 chk "[token] worst cases render and stay within the 76-char ceiling" \
   "$([[ $w1 == '⚠ plugin-links:9999 '* && $w2 == '⚠ plugin-links:9999 '* ]] && echo $(( ${#w1} <= 76 && ${#w2} <= 76 )))" "1"
 # shellcheck disable=SC2016  # the backticks are literal heading text
-recipe=$(grep -c '^## `claude plugin update` reported success and the other instances still show the old version' "$HOME/repos/skills/docs/troubleshooting.md" 2>/dev/null)
+recipe=$(grep -c '^## `claude plugin update` reported success and the other instances still show the old version' "$HOME/repos/<skills-monorepo>/docs/troubleshooting.md" 2>/dev/null)
 if [[ -n "$recipe" && "$recipe" != 0 ]]; then
   chk "[token] the recipe section the token names exists in skills docs/troubleshooting.md" "$recipe" "1"
 else

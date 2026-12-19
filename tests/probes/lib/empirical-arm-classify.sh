@@ -64,7 +64,6 @@
 #       by probe-plugin-cache-staleness.sh's write-result guard, so the rule
 #       exists once.
 #
-# Backs: docs/decisions.md 2026-09-19 (H5 row: the arm needs credentials; D4 row: control re-key),
 #        2026-09-24 (re-stamp only on a verdict change),
 #        2026-09-29 (Stop dispatch at `[ERROR]` level since 2.1.284);
 #        tests/probes/probe-empirical-arm-oracle.sh.

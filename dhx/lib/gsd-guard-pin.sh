@@ -2,9 +2,9 @@
 # dhx/lib/gsd-guard-pin.sh — the ONE comparison between the live GSD secret-read guard and its
 # reviewed pin (config/gsd-secret-guard-baseline.json). Every reader calls this instead of hashing on
 # its own: dhx/dhx-gsd-secret-guard-watch.sh, tests/probes/probe-gsd-secret-guard-watch.sh [18], and
-# ~/repos/skills scripts/lib/sym-core.sh (`guard_pin`, the /dhx:sym gsd-update after-install check;
+# ~/repos/<skills-monorepo> scripts/lib/sym-core.sh (`guard_pin`, the /dhx:sym gsd-update after-install check;
 # its pre-install shadow tier runs [18] against each staged install). Ruling: docs/decisions.md
-# 2026-11-30 row; skills docs/decisions/2026-11-30-sym-guard-pin-version-free.md.
+# 2026-11-30 row; the skills-monorepo docs.
 # Patterns: HP-114 (the installer stamps exactly one `// gsd-hook-version: <v>` line into the guard and
 #           none into its lib/ files)
 #

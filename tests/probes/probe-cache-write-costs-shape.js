@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Probe: the cache-write cost file is whole and well-formed.
 //
-// Backs: docs/decisions.md 2026-11-10 N15 row (one cache-write cost model, read from
 //        config/cache-write-costs.json by the cold-return gate mod; operator ruling N15 F2:
 //        structure is checked here, in the validation worker, freshness in the live tier by
 //        probe-cache-write-costs-fresh.js).

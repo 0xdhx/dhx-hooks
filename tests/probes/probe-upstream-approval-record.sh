@@ -26,7 +26,6 @@
 # arm counts. Mutant recorded 2026-12-03: an analyzer without the `afkTimeoutMs` refusal
 # reds "line 2 (record-refused:afk)".
 #
-# Backs: docs/decisions.md 2026-12-03 dhx-upstream-approval-record row; HP-116.
 # Run:   bash tests/probes/probe-upstream-approval-record.sh
 #        PROBE_HOOK_OVERRIDE=<mutant.sh> bash tests/probes/probe-upstream-approval-record.sh
 #        (the mutant's .py sits beside it)

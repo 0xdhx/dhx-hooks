@@ -16,7 +16,6 @@
 # The runner half (each probe starts with DHX_PROBE_LOAD_FACTOR) is case I of
 # probe-run-probes-load-budget.sh.
 #
-# Backs: docs/decisions.md 2026-10-31 "validated activation" row (AC-2 half).
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tests/probes/lib/load-factor.sh

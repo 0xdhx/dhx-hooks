@@ -15,7 +15,6 @@
 #                                       cloned, and the UNVERIFIED line names the retry
 #   run 4  every clone fails         → UNVERIFIED (rc 3), 2 clones: the sizing clone and its one
 #                                       retry; no case ran, and the line says the sizing clone failed
-# Backs docs/decisions.md 2026-10-15 "a failed per-case clone is retried once" row (cross-repo's
 # daily selftest went RED on one bad pack read in one clone of 233).
 # Mutant hook: PROBE_AUDIT_OVERRIDE=<path> runs that audit script instead of the live one.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.

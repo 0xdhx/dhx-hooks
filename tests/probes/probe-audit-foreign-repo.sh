@@ -51,7 +51,6 @@
 # Nothing here starts a unit, a container, a tmux window or a Windows process: every read is a query.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
-# Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row and the two
 # 2026-10-15 rows that cut out-of-sandbox spawners (the user service manager; Docker, tmux, interop).
 # SAFE_FOR_LIVE: yes   (everything runs in mktemp repos; the audit clones THOSE repos under bwrap)
 # HERMETIC_TIER: yes   (14.8 s standalone at load 1.0 on 2026-10-19 with the RAM-scratch runs; 36 s at load 14 on

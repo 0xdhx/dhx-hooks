@@ -31,7 +31,6 @@
 # bytes and exit status are identical with logging on, off and unwritable, the
 # .drops line on a failed append, rotation and the file mode.
 #
-# Backs: docs/decisions.md 2026-10-08 dhx-bash-rm-prompt-deny section, the
 #        2026-12-12 ask-log row; HP-084.
 # Run:   bash tests/probes/probe-bash-rm-prompt-deny.sh
 #        PROBE_HOOK_OVERRIDE=<mutant.sh> bash tests/probes/probe-bash-rm-prompt-deny.sh

@@ -62,7 +62,6 @@
 #      cannot recur). A 10-way concurrent SessionEnd burst under that stuck sync
 #      returns promptly with 10 intact rows.
 #
-# Backs: docs/decisions.md 2026-06-08 session-registry-producer row +
 #        docs/decisions.md 2026-06-09 UserPromptSubmit-backfill producer-fix row +
 #        docs/decisions.md 2026-09-18 end-reason sidecar instrument row +
 #        docs/decisions.md 2026-10-02 end-reason instrument retirement row +

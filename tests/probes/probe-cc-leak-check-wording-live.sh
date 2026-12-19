@@ -8,7 +8,6 @@
 # later commit until someone re-pinned (35 worker attempts on 9 days). The pin's behaviour on
 # synthetic builds stays in probe-cc-leak-check-wording-pin.sh, in the hermetic tier.
 #
-# Backs: docs/decisions.md 2026-10-28 row (the leak-check CC-wording pin) and the 2026-11-26 row
 # moving the installed-build cells out of the tier that blocks delivery.
 #
 # Cell:

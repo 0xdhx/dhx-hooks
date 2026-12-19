@@ -102,7 +102,7 @@ if [[ "$STOP_TRANSCRIPT" == *.jsonl ]]; then
 fi
 
 # Live background work in the stopping agent's own transcript — the semantics of
-# forgefinder .claude/hooks/ff-subagent-complete.sh live_children(), not sourced from it.
+# acme-app .claude/hooks/ff-subagent-complete.sh live_children(), not sourced from it.
 # A launch is a user-entry tool_result row whose toolUseResult (an object; MCP results are an
 # array or a string) carries one of three structured fields: status "async_launched" with a
 # string agentId (an async Agent; a Workflow launch carries a taskId and no agentId), a string
@@ -706,7 +706,7 @@ left uncommitted, and every command swap was considered and rejected by
 cross-AI council (2026-05-08). Route by the "Concurrent sessions (shared
 working trees)" section of cross-repo CLAUDE.md. The canonical deny-history
 record is not reachable from this tree; read it at
-  /home/dhx/repos/cross-repo/docs/research/2026-05-08-git-reset-hard-worktree-deny-history.md
+  the cross-repo knowledge base
 
 If expected (agent intentionally wrote to shared state), no action needed.
 WARNING

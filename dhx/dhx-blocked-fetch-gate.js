@@ -7,7 +7,7 @@
 // stopped "rather than work around the block" and answered from memory — both numbers wrong.
 // A backstop has to fire at the GIVE-UP moment, which is Stop / SubagentStop. A PostToolUse
 // additionalContext nudge was rejected: it busts the prompt-cache prefix on history rebuild
-// (~22k-token rewrite, docs/research/economics/2026-08-14-community-solutions-landscape.md)
+// (~22k-token rewrite, the project docs)
 // and Bash-output 403 matching false-positives (211 unrelated lines / 30 days, Fable count).
 // Decision row: docs/decisions.md 2026-10-02 blocked-fetch gate.
 //
@@ -59,7 +59,7 @@
 // unlogged stops in week one). Enforcing a whole-task window measured 1 true / 6 false added fires,
 // so it only logs: when the task window (from the last task prompt, skipping compaction summaries
 // and interruption notices) reaches a different verdict, a `shadow: <verdict> … enforced=<verdict>`
-// line records it for the next readout. Readout: docs/research/2026-10-09-blocked-fetch-gate-one-week-readout.md
+// line records it for the next readout. Readout: the project docs
 //
 // FAIL OPEN: any exception → log + exit 0. Silent when nothing was blocked. Tail-reads at most
 // DHX_BLOCKED_FETCH_GATE_MAX_BYTES (default 4 MiB) — never slurps an 80 MB JSONL.
@@ -77,7 +77,7 @@ const LOG = process.env.DHX_BLOCKED_FETCH_GATE_LOG || path.join(os.homedir(), '.
 const SENTINEL_DIR = process.env.DHX_BLOCKED_FETCH_GATE_DIR
   || path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'dhx-blocked-fetch-gate');
 const WEB_GET = '~/.claude/dhx-tools/web-get';
-const PLAYBOOK = '~/repos/cross-repo/docs/research/2026-06-18-web-fetch-data-extraction-toolkit.md';
+const PLAYBOOK = 'the cross-repo knowledge base';
 
 const BLOCK_CODES = new Set([401, 403, 429, 503]);
 const BLOCK_MARKER = /Access Denied|Just a moment\.\.\.|Just a moment|verify you are human|Attention Required! \| Cloudflare|cf-chl-|Request unsuccessful\. Incapsula|Pardon Our Interruption/i;

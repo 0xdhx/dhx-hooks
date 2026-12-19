@@ -7,7 +7,6 @@
 # dhx/lib/pytest-plugin/dhx_test_gate_ignore.py, so scratch, fixture and cache
 # trees under a gitignored path are not collected; and subdir discovery never
 # anchors on a gitignored config.
-# Backs docs/decisions.md 2026-10-14 ambient-pytest gitignored-paths row.
 #
 # Real pytest (SKIP when the host has none — the recorder arms still run):
 #   [1] a gitignored tree with a broken __init__.py + test module does not block

@@ -21,7 +21,6 @@
 #   (e) RUN_PROBES_HOSTMEM=off prints no [HOST-MEMORY] line;
 #   (f) a clean run with an empty journal prints no [HOST-MEMORY] line (silent on the happy path).
 #
-# Backs: docs/decisions.md 2026-10-31 "run-probes names earlyoom kills"; incident
 #        reports/2026-10-28-tier-mass-sigterm/README.md.
 #
 # DHX_PROBE_RUN_PROBES=<path> runs the cells against a candidate runner. Needs a host that can cap

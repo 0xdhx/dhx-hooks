@@ -8,7 +8,6 @@
 # entry never costs the plugin its other hooks (live: on 2.1.332 a malformed entry under this key
 # fails the whole plugin, "Registered 0 hooks", measured 2026-11-26).
 #
-# Backs: docs/decisions.md 2026-11-26 row "Skill inline shell goes through the six Bash hooks"
 # (operator ruling "Register now (Recommended)", reports/2026-11-25-presteer-cc-2-1-332-adoption-evidence/).
 #
 # Cells:

@@ -21,7 +21,6 @@
 # whose common git dir is outside $HOME/repos/hooks (a probe's mktemp clone on `main`). A missing
 # cross-repo lib passes, silently with no mark and with one WARN line with a mark.
 #
-# Backs: docs/decisions.md 2026-12-17 row "hooks main refuses commits on a machine that is not the records
 # owner"; contract: ~/repos/cross-repo/scripts/lib/records-owner.cjs header.
 #
 # MUTATION CONTROLS (in-probe): the leaf with its refusal verdict stubbed to allow lets the refused commit

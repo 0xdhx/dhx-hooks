@@ -1,6 +1,5 @@
 // Probe: per-segment self-diagnosis sigil + JSONL log + rotation.
 //
-// Backs: docs/decisions.md 2026-04-26 statusline self-diag row; 2026-10-16 child-process write
 // barrier row (§§ 2-4 no longer sleep a fixed 50 ms before counting lines).
 //
 // Invariants exercised:

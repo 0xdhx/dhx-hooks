@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dhx-watch-digest.sh — the watch board (cross-repo REQ-CROSS-06; read model since cross-repo phase
 # 45.1, plan 14). NOT a SessionStart child since 2026-11-21 (design note F2,
-# docs/research/2026-11-21-sessionstart-content-and-channels-design-note.md): no session start runs it.
+# the project docs): no session start runs it.
 # Patterns: HP-009, HP-015, HP-068
 #
 #   dhx-watch-digest.sh           text: the board rendered as lines (cross-repo's watch probes read it)

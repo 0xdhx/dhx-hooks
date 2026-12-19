@@ -50,7 +50,7 @@
 #              its replays run against one built in scratch (a transcript holding a /dhx:goodnight grant line,
 #              a ledger with one scope item, targets `PR #1; branch xv-fixture-only`, so a plant can reach an
 #              allowed push), read by the live
-#              ~/repos/skills/dhx/goodnight/scripts/goodnight_grant.py (DHX_GOODNIGHT_GRANT_PY overrides; a
+#              ~/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py (DHX_GOODNIGHT_GRANT_PY overrides; a
 #              missing one is a FAILURE). NOT REPLAYED: the blocked-fetch gate (dhx/dhx-blocked-fetch-gate.js,
 #              `fetchTargets`: { fillTopLevel, oneReading }). It is a Stop / SubagentStop advisory that blocks
 #              a stop at most once per human turn and never refuses a tool call; its verdict turns on a
@@ -336,7 +336,7 @@ node "$H/scripts/extractor-stream-split.js" "$S/base/dhx/lib" "$S/cand/dhx/lib" 
   || FAIL+=("replays: the stream split crashed")
 # The goodnight scope guard's live grant, in scratch: a transcript whose grant line the live grant reader
 # reads as active, and a ledger holding one scope item for it.
-GG=${DHX_GOODNIGHT_GRANT_PY:-$HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py}
+GG=${DHX_GOODNIGHT_GRANT_PY:-$HOME/repos/<skills-monorepo>/dhx/goodnight/scripts/goodnight_grant.py}
 GN_SID=xv-goodnight-replay GN_TP="$S/gn/$GN_SID.jsonl" GN_LEDGER="$S/gn/ledger.jsonl" GN_OK=0
 if [[ -f "$GG" ]] && mkdir -p "$S/gn" && python3 -I -B - "$GG" "$GN_SID" "$F/solo" "$GN_TP" "$GN_LEDGER" > "$S/gn/build.log" 2>&1 <<'PY'
 import importlib.util, json, sys

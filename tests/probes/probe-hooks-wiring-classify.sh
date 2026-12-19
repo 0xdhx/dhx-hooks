@@ -2,11 +2,10 @@
 # Probe: the hooks_wiring classifier NAMES what it counts — scripts/lib/hooks-wiring.sh rows,
 # read through scripts/hooks-wiring-status.sh and counted by dhx/dhx-health-check.sh.
 #
-# Backs: docs/decisions.md 2026-09-25 hooks_wiring classifier-lib row (the /dhx:sym repair arc).
 # Companion: tests/probes/probe-hooks-wiring.sh pins the COUNT contract; this probe pins the ROWS,
 # the causes, and that the two consumers agree. The repair round trip (plant → name → repair →
 # clear) runs the shipped repair block and lives in the skills repo:
-# ~/repos/skills/tests/probe-sym-repair-hooks-wiring-roundtrip.sh.
+# ~/repos/<skills-monorepo>/tests/probe-sym-repair-hooks-wiring-roundtrip.sh.
 #
 # Invariants exercised:
 #   [1] Every cause is named: MISSING_LINK, WRONG_TARGET, REAL_FILE, SCRIPT_MISSING, UNPARSED —

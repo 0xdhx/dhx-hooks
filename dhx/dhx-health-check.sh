@@ -9,7 +9,7 @@
 # /proc orphan sweep ~170 ms, the rest ~250 ms. The three prune sweeps cost 126-180 s on top
 # of that until they were held to -maxdepth 1 the same day: ~/.cache/dhx had grown to 1.34 M
 # entries of other tools' scratch, every one walked three times per session start (design
-# note docs/research/2026-11-21-sessionstart-latency-design-note.md section 1). The
+# note the project docs section 1). The
 # destination check added below is ~10ms (two readlink forks per item); the
 # one-fork batched form is refused because it costs the PROFILE_LINK_ITEMS list line that
 # probe-gsd-roots-resolve.sh pins against list staleness. The plugin_links sweep (2026-12-12)
@@ -295,7 +295,7 @@ fi
 # itself. An UNSTAMPED file is refused, not trusted — written before this
 # change, unknown provenance, and unknown provenance is what the stamp ends.
 # Refusal costs nothing: it falls through to the lane-local jq check below.
-# Producer + schema: ~/repos/skills/docs/decisions/2026-09-15-sym-health-lane-stamp.md
+# Producer + schema: the skills-monorepo docs
 plugin_keys=""
 sym_health="$CACHE_DIR/sym-health.json"
 if [[ -f "$sym_health" ]]; then

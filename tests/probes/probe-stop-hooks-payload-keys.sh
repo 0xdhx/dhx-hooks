@@ -36,7 +36,6 @@
 #     Stop arm's `.bogus_key` read is flagged and the SessionStart arm's `.source`
 #     read is not. Without it, a scoper that dropped the Stop arm would pass.
 #
-# Backs: docs/decisions.md 2026-09-30 execute-flow hooks retirement row.
 # Run: bash tests/probes/probe-stop-hooks-payload-keys.sh
 
 # SAFE_FOR_LIVE: yes  (static read of the manifest, hook sources and a fixture; no writes)

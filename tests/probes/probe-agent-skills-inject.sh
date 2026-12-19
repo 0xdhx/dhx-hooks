@@ -24,7 +24,6 @@
 #      and byte count that match the context actually emitted. Added 2026-11-05 because a
 #      correctly configured z-gsdui delivered only its one-sentence stub and logged injected.
 #
-# Backs docs/decisions.md 2026-09-25 "SubagentStart agent-skills injector" row; HP-065.
 # Run: bash tests/probes/probe-agent-skills-inject.sh
 
 set -uo pipefail

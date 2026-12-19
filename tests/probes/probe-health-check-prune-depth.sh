@@ -6,7 +6,7 @@
 # Bug class: `find "$CACHE_DIR" -name <pattern> -mtime +N -delete` with no -maxdepth walked
 # the whole cache. On 2026-11-21 the cache held 1.34 M entries, 99.3% of them below depth 1 in
 # other tools' scratch trees, and the three walks were 99.3% of a 126-180 s health-check run
-# (instrumented read-only copy, docs/research/2026-11-21-sessionstart-latency-design-note.md
+# (instrumented read-only copy, the project docs
 # section 1). Every target file is written at depth 1 by construction, so the depth limit loses
 # nothing.
 #

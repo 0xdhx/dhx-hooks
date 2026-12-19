@@ -4,10 +4,10 @@
 # Pre-commit check — an ADDED backlog brief, pending todo or skills actionable must carry an
 # evidenced worth verdict row, and an added worth-bar decline line must carry its row on one line
 # (2026-11-23).
-# Canonical: ~/repos/skills/scripts/hooks/pre-commit.d/14-worth-verdict-rows.sh
-# Contract:  ~/repos/skills/dhx-shared/references/worth-bar.md (§ The row, § Recording a decline)
-# Ruling:    ~/repos/skills/docs/decisions/2026-11-23-worth-bar-required-verdict-rows.md
-# Spec:      ~/repos/skills/docs/research/2026-11-23-worth-bar-required-verdict-rows-spec.md § Enforcement
+# Canonical: ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/14-worth-verdict-rows.sh
+# Contract:  ~/repos/<skills-monorepo>/dhx-shared/references/worth-bar.md (§ The row, § Recording a decline)
+# Ruling:    ~/repos/<skills-monorepo>/docs/decisions/2026-11-23-worth-bar-required-verdict-rows.md
+# Spec:      ~/repos/<skills-monorepo>/docs/research/2026-11-23-worth-bar-required-verdict-rows-spec.md § Enforcement
 #
 # Items: staged (added, copied or modified) .planning/backlog/*.md (top level, not BACKLOG.md),
 # .planning/todos/pending/*.md and reports/skills/<skill>/actionable/*.md. An item is ADDED when its
@@ -59,7 +59,7 @@
 # judged; an actionable moved into ANOTHER skill's reports/skills/<skill>/ is judged as new there.
 #
 # This leaf is REPO-NEUTRAL and is installed byte-identical across the fleet by
-# ~/repos/skills/scripts/recurrence-gate-install.sh. Do not add repo-local claims here; fix the
+# ~/repos/<skills-monorepo>/scripts/recurrence-gate-install.sh. Do not add repo-local claims here; fix the
 # canonical and re-run the installer. The transcript root is
 # ${DHX_WORTH_TRANSCRIPT_ROOT:-$HOME/.ccs/shared/context-groups/default/projects}.
 #
@@ -553,7 +553,7 @@ if violations:
     w("\n"
       "Every added brief, pending todo and skills actionable carries its worth verdict row, and every\n"
       "added decline line carries the whole row on one line. Fix the item and commit again:\n"
-      "  read ~/repos/skills/dhx-shared/references/worth-bar.md § The row (the `worth` fenced block under\n"
+      "  read ~/repos/<skills-monorepo>/dhx-shared/references/worth-bar.md § The row (the `worth` fenced block under\n"
       "  '## Worth': header, verdict, grounds, evidence, checked, path, origin) and § Recording a decline\n"
       "  ([declined: worth bar — <ground> — <decisive assertion> — checked <population> — reopen when <x>]).\n"
       "  `git add` the item and commit again.\n"

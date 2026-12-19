@@ -29,7 +29,7 @@
 # (a sampled auto compaction ran 75s), and the marker misses some auto compactions (12 of 77
 # same-agent, cause open), so the transcript read-back is the second signal; anything short of
 # proven coverage allows. The window stays 120s: duplicates beyond it cost ~1K tok/week
-# (docs/research/2026-11-03-read-dedup-guard-2-window-remeasure.md).
+# (the project docs).
 # The changed-file diff-substitute (Guard 1) was CLOSED on the same check-in data (25%
 # gate rate vs >=40%; ~273K tok/mo vs >=1.5M) — do not add it back without new data.
 #

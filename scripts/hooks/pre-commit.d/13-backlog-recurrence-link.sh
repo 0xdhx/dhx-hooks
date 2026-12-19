@@ -3,9 +3,9 @@
 #
 # Pre-commit check — a NEWLY ADDED backlog brief must carry the recorded result of
 # /dhx:capture's recurrence-link search (2026-10-14).
-# Canonical: ~/repos/skills/scripts/hooks/pre-commit.d/13-backlog-recurrence-link.sh
-# Contract:  ~/repos/skills/dhx/capture/references/recurrence-link.md (R1–R5)
-# Ruling:    ~/repos/skills/docs/decisions/2026-10-14-defect-class-recurrence-revise-routing-and-gate.md
+# Canonical: ~/repos/<skills-monorepo>/scripts/hooks/pre-commit.d/13-backlog-recurrence-link.sh
+# Contract:  ~/repos/<skills-monorepo>/dhx/capture/references/recurrence-link.md (R1–R5)
+# Ruling:    ~/repos/<skills-monorepo>/docs/decisions/2026-10-14-defect-class-recurrence-revise-routing-and-gate.md
 #
 # Why: the 2026-09-23 defect-class trial found most briefs never pass through the
 # search. Of 590 briefs added fleet-wide 2026-09-24..10-14, 412 never went through
@@ -43,7 +43,7 @@
 # parent is still judged.
 #
 # This leaf is REPO-NEUTRAL and is installed byte-identical across the fleet by
-# ~/repos/skills/scripts/recurrence-gate-install.sh. Do not add repo-local claims
+# ~/repos/<skills-monorepo>/scripts/recurrence-gate-install.sh. Do not add repo-local claims
 # here; fix the canonical and re-run the installer.
 #
 # Fail-mode (mirrors 11-backlog-strict-yaml.sh):
@@ -268,7 +268,7 @@ if violations:
     w("\n"
       "Every new brief records /dhx:capture's search for an earlier brief with the same\n"
       "failure mechanism. Run the search, then fix the brief and commit again:\n"
-      "  read ~/repos/skills/dhx/capture/references/recurrence-link.md (R1–R5) — no\n"
+      "  read ~/repos/<skills-monorepo>/dhx/capture/references/recurrence-link.md (R1–R5) — no\n"
       "  need to invoke the capture skill. State the invariant from the brief's body,\n"
       "  search all four buckets, then write recurs_with: and one of:\n"
       "    Shares the invariant \"<s>\" with <path> (searched <N> briefs; terms searched: <t>; Explore pass)\n"

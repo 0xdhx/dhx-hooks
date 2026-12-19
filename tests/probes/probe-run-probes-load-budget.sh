@@ -25,7 +25,6 @@
 #   - each probe starts with DHX_PROBE_LOAD_FACTOR = f sampled at its launch (case I),
 #     the reading AC-2's in-probe timing cells scale by.
 #
-# Backs: docs/decisions.md 2026-10-11 "run-probes.sh load-aware deadline extension"
 #        reports/2026-10-10-probe-tier-load-census/runner-design.md
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped sandbox

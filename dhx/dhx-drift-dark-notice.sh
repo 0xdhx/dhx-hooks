@@ -8,13 +8,13 @@
 #  startup|resume|clear|compact, which is the cadence the notice wants. Plain stdout
 #  reaching model context is the session-start.sh dispatcher's own stated contract.)
 #
-# WHY: ~/repos/skills' drift detector (the CPU-regression tripwire `bash tests/run.sh`
+# WHY: ~/repos/<skills-monorepo>' drift detector (the CPU-regression tripwire `bash tests/run.sh`
 # runs) went dark for FIFTEEN days in Sept 2026, and the only surface that said so was
 # a health line printed to whoever ran the suite. Brief:
-# ~/repos/skills/.planning/backlog/2026-08-21-drift-store-expiry-is-announced-only-to-whoever-reads-the-health-line.md
+# ~/repos/<skills-monorepo>/.planning/backlog/2026-08-21-drift-store-expiry-is-announced-only-to-whoever-reads-the-health-line.md
 # Operator ruling 2026-10-01: run.sh WRITES a machine-local marker; this leaf READS it.
 #
-# THE FILE CONTRACT (writer: ~/repos/skills/tests/lib/drift-dark-marker.sh):
+# THE FILE CONTRACT (writer: ~/repos/<skills-monorepo>/tests/lib/drift-dark-marker.sh):
 #   ${XDG_STATE_HOME:-$HOME/.local/state}/dhx-drift/*/STUCK — zero or more files, one
 #   per (machine, repo) pool dir. Plain text, at most 4 lines, each complete and ready
 #   to print; the first starts "DRIFT DETECTOR DARK". Lifecycle is the WRITER's: it
@@ -51,7 +51,7 @@
 #                                       ` (+N more markers)` when there are more. It writes no seen
 #                                       state: the line repeats each skills session while dark.
 #   "In the skills repo" is judged exactly as opsband's skillsPlace does: the git common directory
-#   of the payload's `cwd` against that of ~/repos/skills (DHX_DRIFT_SKILLS_REPO overrides), each from
+#   of the payload's `cwd` against that of ~/repos/<skills-monorepo> (DHX_DRIFT_SKILLS_REPO overrides), each from
 #   `git -C <dir> rev-parse --path-format=absolute --git-common-dir` under a 2 s bound. Equal is
 #   inside; both answered and different is outside; anything else (no cwd, no jq, a failed or slow
 #   git call) is unidentifiable and prints. Only the --session form spawns anything.
@@ -115,7 +115,7 @@ _dd_common() {  # <dir> -> its git common dir, absolute, canonical; empty on any
 _dd_cwd=""
 command -v jq >/dev/null 2>&1 && _dd_cwd=$(printf '%s' "$_dd_input" | jq -r '.cwd // empty | strings' 2>/dev/null)
 _dd_mine=$(_dd_common "$_dd_cwd")
-_dd_skills=$(_dd_common "${DHX_DRIFT_SKILLS_REPO:-$HOME/repos/skills}")
+_dd_skills=$(_dd_common "${DHX_DRIFT_SKILLS_REPO:-$HOME/repos/<skills-monorepo>}")
 if [ -n "$_dd_mine" ] && [ -n "$_dd_skills" ] && [ "$_dd_mine" != "$_dd_skills" ]; then exit 0; fi
 if [ "${#_dd_heads[@]}" -gt 1 ]; then
   printf '%s (+%d more markers)\n' "${_dd_heads[0]}" "$(( ${#_dd_heads[@]} - 1 ))"

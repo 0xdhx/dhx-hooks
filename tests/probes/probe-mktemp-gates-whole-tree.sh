@@ -12,7 +12,6 @@
 # directory, is a violation on every path — including branches this host SKIPs, which the
 # daily traced audit cannot see — with the same two kinds of control.
 #
-# Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25) and "Probe fixture
 # builders blocked on every path" row (2026-09-26).
 # SAFE_FOR_LIVE: yes   (reads tracked files and in-memory strings only; writes nothing)
 # HERMETIC_TIER: yes   (~3 s: bash parses every probe once, 8 at a time — measured 2026-09-26)

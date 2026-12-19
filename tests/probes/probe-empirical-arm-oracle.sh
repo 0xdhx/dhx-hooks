@@ -59,7 +59,6 @@
 #      dispatchers, and nothing else is linked. NEGATIVE CONTROL: the pre-fix arm
 #      leaves the sandbox home bare, and every resolve cell reds
 #
-# Backs docs/decisions.md 2026-09-19 "prompt-type Stop hooks block for real on
 # 2.1.278; the D-01 arm needs credentials" row, the 2026-09-24 re-stamp-
 # only-on-a-verdict-change row (§ 11), and the 2026-09-29 `[ERROR]`-level
 # Stop-dispatch row (§ 12).

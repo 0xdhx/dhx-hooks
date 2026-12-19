@@ -8,7 +8,7 @@
 #
 # ONE ADVISORY LINE when the typed prompt names a `docs/prompts/…\.md` handoff that ANOTHER session
 # is already executing. Never blocks, never asks, never exits non-zero on a hit. Ruling:
-#   ~/repos/skills/docs/decisions/2026-09-19-duplicate-prompt-launch-surface-never-gate.md
+#   the skills-monorepo docs
 #   (§ Decision item 4; § Overturn window names what re-opens it).
 # Origin: 2026-09-19, two sessions launched on one handoff 91 min apart; the second found the
 # first by hand in ~10 minutes (commit trailers, a transcript mtime, a growing evidence file).
@@ -22,10 +22,10 @@
 # the bg-jobs helper runs CONCURRENTLY with the transcript scan, and every child `timeout` is cut
 # from what is left. Until 2026-09-25 the stages ran back to back with their own fixed timeouts
 # (4s + up to 12x2s + 2s); at load 173 the helper alone took 3.9-4.3s and CC killed the hook at 5s
-# (reports/2026-09-25-duplicate-launch-timeout-leaked-update-workers.md). Idle: helper ~1.6s.
+# (private report 2026-09-25-duplicate-launch-timeout-leaked-update-workers). Idle: helper ~1.6s.
 #
 # ROW SOURCES (both PRIMARY on-disk; no process table):
-#   1. Background jobs — `~/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh` (working jobs from
+#   1. Background jobs — `~/repos/<skills-monorepo>/scripts/dhx-history/enumerate-bg-jobs.sh` (working jobs from
 #      ~/.ccs/instances/<lane>/jobs/<id>/state.json; column 11 = the prompt/command the job is on).
 #      CALLED, never copied (distribution-copy drift class). Absent, exit 3, or timeout → no rows.
 #   2. Interactive sessions — not in that list. Covered by the sessions beside this one's own
@@ -37,7 +37,7 @@
 #      12 large candidates took 3.4-3.8 s of the 4 s deadline (0.7-1.5 s after; load 22-32).
 #      Where the default read aborts on a row it cannot index, the flag still prints the real
 #      signal, so the hook answers where it used to report unknown (skills
-#      docs/decisions/2026-10-17-history-signal-only-stop-early-read.md). A worktree session on the same handoff lives under a different slug and is NOT seen
+#      the project docs). A worktree session on the same handoff lives under a different slug and is NOT seen
 #      here (bg jobs are, across every cwd). Stated residual, not a bug.
 #      LIVENESS IS THE LAST EVENT, NEVER THE MTIME (2026-10-02). CC appends untimestamped
 #      `ai-title` / `agent-name` / `cost-state` / `last-prompt` / `bridge-session` rows to a
@@ -101,7 +101,7 @@
 #
 # TEST SEAMS (hermetic; production sets none):
 #   DHX_SKIP_DUPLICATE_LAUNCH=1   kill switch
-#   DHX_DUP_LAUNCH_HELPER=<path>  row-source helper (default ~/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh;
+#   DHX_DUP_LAUNCH_HELPER=<path>  row-source helper (default ~/repos/<skills-monorepo>/scripts/dhx-history/enumerate-bg-jobs.sh;
 #                                 extract-recent-signal.sh and last-active.sh are resolved beside it)
 #   DHX_DUP_LAUNCH_ACTIVE=<path>  session-activity reader (default last-active.sh beside the helper)
 #   DHX_BG_JOBS_ROOT / DHX_BG_JOBS_NOW   pass through to the helper (fixture jobs root / clock)
@@ -189,7 +189,7 @@ trap _settle_marker EXIT
 
 MIN_GAP="${DHX_DUP_LAUNCH_MIN_GAP:-600}"
 [[ "$MIN_GAP" =~ ^[0-9]+$ ]] || MIN_GAP=600
-HELPER="${DHX_DUP_LAUNCH_HELPER:-$HOME/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh}"
+HELPER="${DHX_DUP_LAUNCH_HELPER:-$HOME/repos/<skills-monorepo>/scripts/dhx-history/enumerate-bg-jobs.sh}"
 SIGNAL="$(dirname "$HELPER")/extract-recent-signal.sh"
 LAST_ACTIVE="${DHX_DUP_LAUNCH_ACTIVE:-$(dirname "$HELPER")/last-active.sh}"
 JOBS_ROOT="${DHX_BG_JOBS_ROOT:-$HOME/.ccs/instances}"

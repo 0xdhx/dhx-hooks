@@ -13,7 +13,7 @@ once for the ignored entries under the invocation directory (`git ls-files
 pytest_ignore_collect from a set:
 
 - O(1) per visited path. pytest's own `--ignore` re-resolves every value on every
-  path it visits (cost = visited paths x entries: 156 entries took forgefinder's
+  path it visits (cost = visited paths x entries: 156 entries took acme-app's
   collection from 1.3 s to 8.6 s), and a long list overflows the exec limit.
 - Every entry counts, whatever its extension: a tracked conftest.py may collect
   non-.py files, and git prints an ignored directory SYMLINK without a slash.

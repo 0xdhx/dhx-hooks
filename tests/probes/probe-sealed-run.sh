@@ -42,7 +42,6 @@
 #       probe run that counted no probe is red; a slow probe is left to the tier only when another probe covers
 #       the path. A change under a folder the jail never holds runs nothing and says so.
 #
-# Backs: docs/decisions.md 2026-10-31 "sealed-run.sh: a same-path jail runs a command against a
 #        candidate's exact bytes"; launcher docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md
 #        step 1; reports/2026-10-22-commit-tier-design-round/README.md findings 1, 4, 7, 8.
 #        (j): docs/decisions.md 2026-12-12 "The hermetic tier can test a linked worktree".

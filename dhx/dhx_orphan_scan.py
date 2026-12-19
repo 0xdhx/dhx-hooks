@@ -2,7 +2,7 @@
 Patterns: HP-009, HP-061, HP-090
 
 The contract it checks is `/dhx:discuss mini`'s, in
-~/repos/skills/dhx/discuss/references/discuss-mini.md: every fork row on the
+~/repos/<skills-monorepo>/dhx/discuss/references/discuss-mini.md: every fork row on the
 DECIDE widget traces to a row of the brief's assumption sweep. The sweep is a
 block of rows `premise`, `lever`, `generalization`, `trigger`, `topic-scope`;
 each settles its class or routes a residue to fork ids (`→ F2`,
